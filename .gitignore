@@ -1,0 +1,13 @@
+# Rust build output
+/target/
+
+# Archived older installers (keep only the current release in dist/)
+/dist/历史版本/
+*.wixpdb
+*.pdb
+
+# Local scratch
+*.log
+_test_*
+.DS_Store
+Thumbs.db

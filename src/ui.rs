@@ -1,0 +1,1794 @@
+use crate::download::{self, DlProgress};
+use crate::jobs::{Job, JobStatus, Jobs, Payload};
+use crate::model::*;
+use crate::state::{self, EnvStatus, ScanData};
+use crate::theme::{self, Palette};
+use crate::util;
+use eframe::egui::{
+    self, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, Rect, RichText, ScrollArea,
+    Sense, Stroke, Ui, Vec2,
+};
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+pub const ICON_RGBA: &[u8] = include_bytes!("../assets/icon_256.rgba");
+const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
+pub const VERSION: &str = "1.1.0";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    All,
+    Update,
+    Installed,
+    Missing,
+    Env,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ToastKind {
+    Info,
+    Ok,
+    Warn,
+    Err,
+}
+
+struct Toast {
+    text: String,
+    kind: ToastKind,
+    born: Instant,
+}
+
+#[derive(Clone)]
+struct AddForm {
+    name: String,
+    category: String,
+    new_cat: String,
+    winget: String,
+    cmd: String,
+    github: String,
+    gh_asset: String,
+    download: String,
+    path: String,
+    desc: String,
+    install_after: bool,
+}
+
+impl Default for AddForm {
+    fn default() -> Self {
+        AddForm {
+            name: String::new(),
+            category: String::new(),
+            new_cat: String::new(),
+            winget: String::new(),
+            cmd: String::new(),
+            github: String::new(),
+            gh_asset: String::new(),
+            download: String::new(),
+            path: String::new(),
+            desc: String::new(),
+            install_after: false,
+        }
+    }
+}
+
+enum ProbeState {
+    Idle,
+    Running,
+    Done(Vec<download::Probe>),
+}
+
+pub struct App {
+    base: Catalog,
+    custom: CustomFile,
+    entries: Vec<Entry>,
+    categories: Vec<Category>,
+    settings: Settings,
+    settings_backup: Settings,
+
+    sys_light: bool,
+    dark: bool,
+    pal: Palette,
+    last_theme_poll: Instant,
+
+    view: View,
+    cat: Option<String>,
+    search: String,
+
+    scan: Option<ScanData>,
+    scanning: bool,
+    scan_tx: Sender<ScanData>,
+    scan_rx: Receiver<ScanData>,
+    rescan_flag: Arc<AtomicBool>,
+
+    jobs: Arc<Jobs>,
+    jobs_open: bool,
+
+    toasts: Vec<Toast>,
+
+    add_open: bool,
+    add: AddForm,
+    settings_open: bool,
+    probe_state: ProbeState,
+    probe_rx: Option<Receiver<Vec<download::Probe>>>,
+}
+
+fn bold(text: impl Into<String>, size: f32, color: Color32) -> RichText {
+    RichText::new(text).size(size).color(color).family(FontFamily::Name("bold".into()))
+}
+fn reg(text: impl Into<String>, size: f32, color: Color32) -> RichText {
+    RichText::new(text).size(size).color(color)
+}
+fn mono(text: impl Into<String>, size: f32, color: Color32) -> RichText {
+    RichText::new(text).size(size).color(color).family(FontFamily::Monospace)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Btn {
+    Primary,
+    Soft,
+    Ghost,
+    Warn,
+    Danger,
+}
+
+fn button(ui: &mut Ui, pal: &Palette, label: &str, kind: Btn) -> egui::Response {
+    let (fill, stroke, fg) = match kind {
+        Btn::Primary => (pal.accent, Color32::TRANSPARENT, pal.accent_text),
+        Btn::Soft => (pal.accent_bg, Color32::TRANSPARENT, pal.accent),
+        Btn::Ghost => (pal.panel_hover, pal.border, pal.text2),
+        Btn::Warn => (pal.warn_bg, Color32::TRANSPARENT, pal.warn),
+        Btn::Danger => (pal.danger_bg, Color32::TRANSPARENT, pal.danger),
+    };
+    let b = egui::Button::new(reg(label, 12.5, fg))
+        .fill(fill)
+        .stroke(Stroke::new(1.0, stroke))
+        .corner_radius(CornerRadius::same(9))
+        .min_size(Vec2::new(0.0, 28.0));
+    ui.add(b)
+}
+
+fn pill(ui: &mut Ui, text: &str, bg: Color32, fg: Color32) {
+    egui::Frame::new()
+        .fill(bg)
+        .corner_radius(CornerRadius::same(20))
+        .inner_margin(Margin::symmetric(8, 3))
+        .show(ui, |ui| {
+            ui.label(reg(text, 11.0, fg));
+        });
+}
+
+fn cat_chip(ui: &mut Ui, text: &str, bg: Color32, fg: Color32, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same((size * 0.3) as u8), bg);
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        text,
+        FontId::new(size * 0.46, FontFamily::Name("bold".into())),
+        fg,
+    );
+}
+
+fn progress_bar(ui: &mut Ui, pal: &Palette, frac: f32, width: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 6.0), Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(3), pal.border);
+    let w = rect.width() * frac.clamp(0.0, 1.0);
+    if w > 0.5 {
+        let r = Rect::from_min_size(rect.min, Vec2::new(w.max(4.0).min(rect.width()), rect.height()));
+        ui.painter().rect_filled(r, CornerRadius::same(3), pal.accent);
+    }
+}
+
+fn cat_char(name: &str) -> String {
+    name.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "·".into())
+}
+
+fn winget_args(kind: &str, id: &str, force: bool) -> Vec<String> {
+    let mut a: Vec<String> = vec![
+        kind.to_string(),
+        "--id".into(),
+        id.to_string(),
+        "-e".into(),
+        "--accept-package-agreements".into(),
+        "--accept-source-agreements".into(),
+        "--disable-interactivity".into(),
+    ];
+    if force {
+        a.insert(2, "--force".into());
+    }
+    a
+}
+
+fn load_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
+    let dir = std::path::Path::new(&windir).join("Fonts");
+    let mut add = |key: &str, file: &str, fonts: &mut egui::FontDefinitions| -> bool {
+        if let Ok(bytes) = std::fs::read(dir.join(file)) {
+            fonts.font_data.insert(key.to_owned(), Arc::new(egui::FontData::from_owned(bytes)));
+            true
+        } else {
+            false
+        }
+    };
+    let has_reg = add("yahei", "msyh.ttc", &mut fonts);
+    let has_bold = add("yahei_bd", "msyhbd.ttc", &mut fonts);
+    let has_mono = add("consola", "consola.ttf", &mut fonts);
+    if has_reg {
+        fonts
+            .families
+            .entry(FontFamily::Proportional)
+            .or_default()
+            .insert(0, "yahei".into());
+    }
+    if has_mono {
+        fonts
+            .families
+            .entry(FontFamily::Monospace)
+            .or_default()
+            .insert(0, "consola".into());
+    }
+    let mut bf: Vec<String> = Vec::new();
+    if has_bold {
+        bf.push("yahei_bd".into());
+    }
+    if has_reg {
+        bf.push("yahei".into());
+    }
+    if !bf.is_empty() {
+        // 复用比例字体的其余回退
+        let rest = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+        for r in rest {
+            if !bf.contains(&r) {
+                bf.push(r);
+            }
+        }
+        fonts.families.insert(FontFamily::Name("bold".into()), bf);
+    }
+    ctx.set_fonts(fonts);
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        load_fonts(&cc.egui_ctx);
+        let base: Catalog = serde_json::from_str(CATALOG_JSON).unwrap_or_default();
+        let dir = util::appdata_dir();
+        let custom: CustomFile = std::fs::read_to_string(dir.join("custom.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let settings: Settings = std::fs::read_to_string(dir.join("settings.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+
+        let sys_light = theme::system_is_light();
+        let (dark, pal) = theme::resolve(&settings.theme, sys_light);
+        theme::apply_style(&cc.egui_ctx, &pal);
+
+        let rescan_flag = Arc::new(AtomicBool::new(false));
+        let jobs = Jobs::new(settings.concurrency, rescan_flag.clone());
+        let (scan_tx, scan_rx) = channel();
+
+        let mut app = App {
+            base,
+            custom,
+            entries: Vec::new(),
+            categories: Vec::new(),
+            settings_backup: settings.clone(),
+            settings,
+            sys_light,
+            dark,
+            pal,
+            last_theme_poll: Instant::now(),
+            view: View::All,
+            cat: None,
+            search: String::new(),
+            scan: None,
+            scanning: false,
+            scan_tx,
+            scan_rx,
+            rescan_flag,
+            jobs,
+            jobs_open: false,
+            toasts: Vec::new(),
+            add_open: false,
+            add: AddForm::default(),
+            settings_open: false,
+            probe_state: ProbeState::Idle,
+            probe_rx: None,
+        };
+        app.rebuild_entries();
+        if let Some(c) = app.categories.first() {
+            app.add.category = c.id.clone();
+        }
+        // 调试/演示参数（不写入设置文件）
+        for a in std::env::args().skip(1) {
+            match a.as_str() {
+                "--view-env" => app.view = View::Env,
+                "--open-settings" => {
+                    app.settings_open = true;
+                    app.settings_backup = app.settings.clone();
+                }
+                "--open-add" => app.add_open = true,
+                "--open-jobs" => app.jobs_open = true,
+                "--theme-light" => {
+                    app.settings.theme = "light".into();
+                    app.refresh_theme(&cc.egui_ctx);
+                }
+                "--theme-dark" => {
+                    app.settings.theme = "dark".into();
+                    app.refresh_theme(&cc.egui_ctx);
+                }
+                _ => {}
+            }
+        }
+        app.trigger_scan();
+        app
+    }
+
+    fn rebuild_entries(&mut self) {
+        let mut v: Vec<Entry> = self.base.entries.clone();
+        for c in &self.custom.entries {
+            let mut e = c.clone();
+            e.custom = true;
+            v.push(e);
+        }
+        self.entries = v;
+        let mut cats = self.base.categories.clone();
+        for c in &self.custom.categories {
+            if !cats.iter().any(|x| x.id == c.id) {
+                cats.push(c.clone());
+            }
+        }
+        self.categories = cats;
+    }
+
+    fn save_custom(&self) {
+        let p = util::appdata_dir().join("custom.json");
+        if let Ok(s) = serde_json::to_string_pretty(&self.custom) {
+            let _ = std::fs::write(p, s);
+        }
+    }
+
+    fn save_settings(&mut self) {
+        self.settings.dirty = false;
+        let p = util::appdata_dir().join("settings.json");
+        if let Ok(s) = serde_json::to_string_pretty(&self.settings) {
+            let _ = std::fs::write(p, s);
+        }
+    }
+
+    fn refresh_theme(&mut self, ctx: &egui::Context) {
+        let (dark, pal) = theme::resolve(&self.settings.theme, self.sys_light);
+        self.dark = dark;
+        self.pal = pal;
+        theme::apply_style(ctx, &self.pal);
+    }
+
+    fn toast(&mut self, text: impl Into<String>, kind: ToastKind) {
+        self.toasts.push(Toast {
+            text: text.into(),
+            kind,
+            born: Instant::now(),
+        });
+        if self.toasts.len() > 5 {
+            self.toasts.remove(0);
+        }
+    }
+
+    fn trigger_scan(&mut self) {
+        if self.scanning {
+            return;
+        }
+        self.scanning = true;
+        let tx = self.scan_tx.clone();
+        let entries = self.entries.clone();
+        let env_items = self.base.env_items.clone();
+        std::thread::spawn(move || {
+            let data = state::scan_all(&entries, &env_items);
+            let _ = tx.send(data);
+        });
+    }
+
+    fn snap_of(&self, e: &Entry) -> Snap {
+        if let Some(s) = &self.scan {
+            if let Some(sn) = s.snaps.get(&e.id) {
+                return sn.clone();
+            }
+            // 刚新增、还没进扫描结果的条目：默认未安装
+            if e.custom {
+                return Snap::default();
+            }
+        }
+        e.snap.clone()
+    }
+
+    fn cat_index(&self, id: &str) -> usize {
+        self.categories.iter().position(|c| c.id == id).unwrap_or(0)
+    }
+
+    fn submit_winget(&mut self, title: String, args: Vec<String>) {
+        self.jobs.submit(title, format!("winget {}", args.join(" ")), Payload::Winget { args }, None);
+        self.jobs_open = true;
+    }
+
+    fn submit_gh(&mut self, e: &Entry) {
+        let prog = DlProgress::new();
+        let mirrors = self.settings.active_mirrors();
+        self.jobs.submit(
+            format!("下载 {}", e.name),
+            format!("GitHub 多线程下载 · {} 线程 · {} 个镜像", self.settings.threads, mirrors.len()),
+            Payload::GhDownload {
+                github: e.github.clone(),
+                pattern: e.gh_asset.clone(),
+                mirrors,
+                auto_mirror: self.settings.auto_mirror,
+                threads: self.settings.threads,
+            },
+            Some(prog),
+        );
+        self.jobs_open = true;
+    }
+
+    fn submit_install(&mut self, e: &Entry) -> bool {
+        if !e.winget.is_empty() {
+            self.submit_winget(format!("安装 {}", e.name), winget_args("install", &e.winget, false));
+            true
+        } else if !e.install_cmd.is_empty() {
+            let line = e.install_cmd.clone();
+            self.jobs.submit(format!("安装 {}", e.name), line.clone(), Payload::Cmd { line }, None);
+            self.jobs_open = true;
+            true
+        } else if !e.github.is_empty() && !e.gh_asset.is_empty() {
+            self.submit_gh(e);
+            true
+        } else if !e.download.is_empty() {
+            let url = e.download.clone();
+            util::open_url(&url);
+            self.toast(format!("已在浏览器打开 {} 的下载页", e.name), ToastKind::Info);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn entries_filtered(&self) -> Vec<Entry> {
+        let q = self.search.trim().to_lowercase();
+        let mut out: Vec<Entry> = Vec::new();
+        for e in &self.entries {
+            let snap = self.snap_of(e);
+            if self.view == View::All {
+                if let Some(c) = &self.cat {
+                    if &e.category != c {
+                        continue;
+                    }
+                }
+            } else if self.view == View::Update {
+                if !snap.updatable() {
+                    continue;
+                }
+            } else if self.view == View::Installed {
+                if !snap.installed {
+                    continue;
+                }
+            } else if self.view == View::Missing {
+                if snap.installed || !e.optional {
+                    continue;
+                }
+            }
+            if !q.is_empty() {
+                let hay = format!("{} {} {} {}", e.name, e.winget, e.desc, e.category).to_lowercase();
+                if !hay.contains(&q) {
+                    continue;
+                }
+            }
+            out.push(e.clone());
+        }
+        out
+    }
+
+    // ------------------------------------------------------------------ 面板
+    fn sidebar(&mut self, ctx: &egui::Context) {
+        let pal = self.pal.clone();
+        let mut counts = [0usize; 4]; // total, installed, updatable, missing
+        for e in &self.entries {
+            counts[0] += 1;
+            let s = self.snap_of(e);
+            if s.installed {
+                counts[1] += 1;
+            }
+            if s.updatable() {
+                counts[2] += 1;
+            }
+            if e.optional && !s.installed {
+                counts[3] += 1;
+            }
+        }
+        let mut cat_counts: Vec<(String, usize, usize)> = Vec::new();
+        for (i, c) in self.categories.iter().enumerate() {
+            let n = self.entries.iter().filter(|e| e.category == c.id).count();
+            cat_counts.push((c.id.clone(), n, i));
+        }
+        let env_pending = self.scan.as_ref().map(|s| s.env.iter().filter(|e| !e.ok).count()).unwrap_or(0);
+
+        egui::SidePanel::left("sidebar")
+            .exact_width(228.0)
+            .resizable(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(pal.sidebar)
+                    .inner_margin(Margin::symmetric(12, 16))
+                    .stroke(Stroke::new(1.0, pal.border)),
+            )
+            .show(ctx, |ui| {
+                // 品牌
+                ui.horizontal(|ui| {
+                    let (c0, c1) = pal.chip[0];
+                    cat_chip(ui, "管", c0, c1, 38.0);
+                    ui.vertical(|ui| {
+                        ui.add_space(1.0);
+                        ui.label(bold("软件管家", 17.0, pal.text));
+                        ui.label(reg(format!("JEDI-LEROY · v{}", VERSION), 10.5, pal.muted));
+                    });
+                });
+                ui.add_space(10.0);
+                ui.label(reg("概览", 11.0, pal.muted));
+                ui.add_space(2.0);
+
+                let mut new_view: Option<View> = None;
+                let mut new_cat: Option<Option<String>> = None;
+                let navs: [(View, &str, usize, Color32); 4] = [
+                    (View::All, "全部软件", counts[0], pal.accent),
+                    (View::Update, "可更新", counts[2], pal.warn),
+                    (View::Installed, "已安装", counts[1], pal.ok),
+                    (View::Missing, "待安装（可选）", counts[3], pal.sky),
+                ];
+                for (v, label, n, dot) in navs {
+                    let selected = self.view == v && self.cat.is_none();
+                    if nav_item(ui, &pal, selected, label, &n.to_string(), dot, false) {
+                        new_view = Some(v);
+                        new_cat = Some(None);
+                    }
+                }
+                // 环境配置
+                let env_sel = self.view == View::Env;
+                let env_trail = if env_pending > 0 { format!("{} 待修复", env_pending) } else { "就绪".into() };
+                if nav_item(ui, &pal, env_sel, "环境配置", &env_trail, pal.accent, false) {
+                    new_view = Some(View::Env);
+                    new_cat = Some(None);
+                }
+
+                ui.add_space(12.0);
+                ui.label(reg("分类", 11.0, pal.muted));
+                ui.add_space(2.0);
+                let mut cat_click: Option<String> = None;
+                ScrollArea::vertical()
+                    .auto_shrink([false; 2])
+                    .max_height((ui.available_height() - 120.0).max(120.0))
+                    .show(ui, |ui| {
+                        for (id, n, i) in &cat_counts {
+                            let name = self.categories[*i].name.clone();
+                            let selected = self.view == View::All && self.cat.as_deref() == Some(id.as_str());
+                            let dot = pal.chip[i % 8].1;
+                            if nav_chip_item(ui, &pal, selected, &cat_char(&name), &name, &n.to_string(), dot, i % 8) {
+                                cat_click = Some(id.clone());
+                            }
+                        }
+                    });
+                if let Some(id) = cat_click {
+                    new_view = Some(View::All);
+                    new_cat = Some(Some(id));
+                }
+
+                // 底部：主题切换 + 设置
+                ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                    ui.add_space(2.0);
+                    if button(ui, &pal, "设置与加速", Btn::Ghost).clicked() {
+                        self.settings_backup = self.settings.clone();
+                        self.settings_open = true;
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let w = (ui.available_width() - 8.0) / 3.0;
+                        for (mode, label) in [("light", "浅色"), ("dark", "深色"), ("system", "跟随系统")] {
+                            if seg_button(ui, &pal, label, &self.settings.theme == mode, w) && self.settings.theme != mode {
+                                self.settings.theme = mode.to_string();
+                                self.save_settings();
+                                self.refresh_theme(ctx);
+                            }
+                        }
+                    });
+                    ui.label(reg("外观", 11.0, pal.muted));
+                });
+
+                if let Some(v) = new_view {
+                    self.view = v;
+                    self.cat = new_cat.unwrap_or(None);
+                } else if let Some(c) = new_cat {
+                    self.cat = c;
+                }
+            });
+    }
+
+    fn topbar(&mut self, ctx: &egui::Context) {
+        let pal = self.pal.clone();
+        let total = self.entries.len();
+        let installed = self.entries.iter().filter(|e| self.snap_of(e).installed).count();
+        let updatable = self.entries.iter().filter(|e| self.snap_of(e).updatable()).count();
+        let missing = self.entries.iter().filter(|e| e.optional && !self.snap_of(e).installed).count();
+        let title = match (self.view, &self.cat) {
+            (View::Env, _) => "环境配置".to_string(),
+            (View::All, Some(c)) => self
+                .categories
+                .iter()
+                .find(|x| &x.id == c)
+                .map(|x| x.name.clone())
+                .unwrap_or_else(|| "全部软件".into()),
+            (View::All, None) => "全部软件".into(),
+            (View::Update, _) => "可更新".into(),
+            (View::Installed, _) => "已安装".into(),
+            (View::Missing, _) => "待安装（可选）".into(),
+        };
+        let mut sub = match self.view {
+            View::All => format!("共 {} 条 · 已安装 {} · 可更新 {} · 待安装 {}", total, installed, updatable, missing),
+            _ => format!("共 {} 条", self.entries_filtered().len()),
+        };
+        if self.scanning {
+            sub.push_str(" · 正在扫描…");
+        } else if let Some(s) = &self.scan {
+            sub.push_str(&format!(" · 扫描于 {}", s.at));
+        }
+        let active_jobs = self.jobs.running_count();
+
+        egui::TopBottomPanel::top("topbar")
+            .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin::symmetric(22, 14)))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(bold(title, 21.0, pal.text));
+                        ui.label(reg(sub, 12.0, pal.muted));
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        // 任务队列
+                        let jl = if active_jobs > 0 { format!("任务 {} 进行中", active_jobs) } else { "任务日志".into() };
+                        let jb = egui::Button::new(reg(jl, 12.5, if self.jobs_open { pal.accent } else { pal.text2 }))
+                            .fill(if self.jobs_open { pal.accent_bg } else { pal.panel })
+                            .stroke(Stroke::new(1.0, if self.jobs_open { pal.accent } else { pal.border }))
+                            .corner_radius(CornerRadius::same(9))
+                            .min_size(Vec2::new(0.0, 32.0));
+                        if ui.add(jb).clicked() {
+                            self.jobs_open = !self.jobs_open;
+                        }
+                        if button(ui, &pal, "重新扫描", Btn::Ghost).clicked() {
+                            self.trigger_scan();
+                        }
+                        if button(ui, &pal, "＋ 新增条目", Btn::Ghost).clicked() {
+                            self.add_open = true;
+                        }
+                        if updatable > 0 {
+                            if button(ui, &pal, &format!("一键更新 ({})", updatable), Btn::Primary).clicked() {
+                                self.update_all(updatable);
+                            }
+                        }
+                        if missing > 0 {
+                            if button(ui, &pal, &format!("一键安装缺失 ({})", missing), Btn::Soft).clicked() {
+                                self.install_missing(missing);
+                            }
+                        }
+                        // 搜索框
+                        egui::Frame::new()
+                            .fill(pal.input_bg)
+                            .stroke(Stroke::new(1.0, pal.border))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.search)
+                                        .frame(false)
+                                        .hint_text(reg("搜索软件 / winget ID / 描述…", 12.5, pal.muted))
+                                        .desired_width(190.0)
+                                        .font(FontId::new(13.0, FontFamily::Proportional)),
+                                );
+                            });
+                    });
+                });
+            });
+    }
+
+    fn update_all(&mut self, n: usize) {
+        let mut k = 0usize;
+        let list: Vec<Entry> = self
+            .entries
+            .iter()
+            .filter(|e| self.snap_of(e).updatable())
+            .cloned()
+            .collect();
+        for e in list {
+            if !e.winget.is_empty() {
+                self.submit_winget(format!("更新 {}", e.name), winget_args("upgrade", &e.winget, false));
+                k += 1;
+            }
+        }
+        self.toast(format!("已加入 {} 个更新任务（并发 {}）", k, self.settings.concurrency), ToastKind::Info);
+        let _ = n;
+    }
+
+    fn install_missing(&mut self, _n: usize) {
+        let list: Vec<Entry> = self
+            .entries
+            .iter()
+            .filter(|e| e.optional && !self.snap_of(e).installed)
+            .cloned()
+            .collect();
+        let mut k = 0usize;
+        for e in list {
+            if self.submit_install(&e) {
+                k += 1;
+            }
+        }
+        self.toast(format!("已加入 {} 个安装任务（并发 {}）", k, self.settings.concurrency), ToastKind::Info);
+    }
+
+    // ------------------------------------------------------------------ 主内容
+    fn central(&mut self, ctx: &egui::Context) {
+        let pal = self.pal.clone();
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin::symmetric(22, 10)))
+            .show(ctx, |ui| {
+                match self.view {
+                    View::Env => self.env_view(ui, &pal),
+                    _ => self.list_view(ui, &pal),
+                }
+            });
+    }
+
+    fn list_view(&mut self, ui: &mut Ui, pal: &Palette) {
+        let total = self.entries.len();
+        let mut installed = 0usize;
+        let mut updatable = 0usize;
+        let mut missing = 0usize;
+        for e in &self.entries {
+            let s = self.snap_of(e);
+            if s.installed {
+                installed += 1;
+            }
+            if s.updatable() {
+                updatable += 1;
+            }
+            if e.optional && !s.installed {
+                missing += 1;
+            }
+        }
+        let entries = self.entries_filtered();
+
+        let dbg = std::env::var_os("SH_DEBUG").is_some();
+        let out = ScrollArea::vertical().auto_shrink([false; 2]).id_salt("main_list").show(ui, |ui| {
+            // 统计卡片
+            let gap = 12.0;
+            let avail = ui.available_width();
+            let tile_w = ((avail - gap * 3.0) / 4.0).max(120.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                stat_tile(ui, &pal, tile_w, "软件条目", &total.to_string(), "内置清单 + 自定义", pal.accent, pal.accent_bg);
+                stat_tile(ui, &pal, tile_w, "已安装", &installed.to_string(), "winget / 注册表 / PATH 检测", pal.ok, pal.ok_bg);
+                stat_tile(ui, &pal, tile_w, "可更新", &updatable.to_string(), "点击卡片或「一键更新」", pal.warn, pal.warn_bg);
+                stat_tile(ui, &pal, tile_w, "待安装（可选）", &missing.to_string(), "点击「一键安装缺失」", pal.sky, pal.sky_bg);
+            });
+            ui.add_space(8.0);
+
+            if entries.is_empty() {
+                ui.add_space(40.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(bold("没有符合条件的软件", 16.0, pal.text2));
+                    ui.label(reg("换个分类或清空搜索词试试", 12.5, pal.muted));
+                });
+                return;
+            }
+
+            let gap = 12.0;
+            let avail = ui.available_width();
+            let min_w = 330.0;
+            let cols = (((avail + gap) / (min_w + gap)).floor() as usize).clamp(1, 4);
+            let cell_w = ((avail - gap * (cols - 1) as f32) / cols as f32).floor();
+            for row in entries.chunks(cols) {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for e in row {
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(cell_w, 0.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_width(cell_w);
+                                self.card(ui, pal, e);
+                            },
+                        );
+                    }
+                });
+                ui.add_space(2.0);
+            }
+            ui.add_space(10.0);
+        });
+        if dbg {
+            let _ = std::fs::write(
+                util::appdata_dir().join("debug.txt"),
+                format!(
+                    "idsalt main_list offset={:?} content={:?} inner={:?} viewport_h={}\n",
+                    out.state.offset,
+                    out.content_size,
+                    out.inner_rect.size(),
+                    ui.available_height()
+                ),
+            );
+        }
+    }
+
+    fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
+        let snap = self.snap_of(e);
+        let ci = self.cat_index(&e.category);
+        let (chip_bg, chip_fg) = pal.chip[ci % 8];
+        let cat_name = self
+            .categories
+            .iter()
+            .find(|c| c.id == e.category)
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| e.category.clone());
+        let updatable = snap.updatable();
+        let has_env = self.base.env_items.iter().any(|x| x.tool == e.id);
+
+        egui::Frame::new()
+            .fill(pal.panel)
+            .stroke(Stroke::new(1.0, pal.border))
+            .corner_radius(CornerRadius::same(16))
+            .inner_margin(Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                // 第一行：图标 + 名称 + 状态
+                ui.horizontal(|ui| {
+                    cat_chip(ui, &cat_char(&cat_name), chip_bg, chip_fg, 34.0);
+                    let reserve = if updatable { 136.0 } else { 76.0 };
+                    let name_w = (ui.available_width() - reserve).max(80.0);
+                    ui.allocate_ui_with_layout(Vec2::new(name_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                        ui.set_max_width(name_w);
+                        ui.add_space(0.5);
+                        ui.add(egui::Label::new(bold(e.name.clone(), 15.0, pal.text)).truncate());
+                        ui.add(egui::Label::new(reg(cat_name.clone(), 11.0, pal.muted)).truncate());
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                        if updatable {
+                            pill(ui, &format!("可更新 → {}", snap.available), pal.warn_bg, pal.warn);
+                        } else if snap.installed {
+                            pill(ui, "已安装", pal.ok_bg, pal.ok);
+                        } else if e.optional {
+                            pill(ui, "待安装", pal.sky_bg, pal.sky);
+                        } else {
+                            pill(ui, "未安装", pal.panel_hover, pal.muted);
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                if !e.desc.is_empty() {
+                    ui.label(reg(e.desc.clone(), 12.5, pal.text2));
+                }
+                // 版本 / 来源
+                let mut meta: Vec<String> = Vec::new();
+                if snap.installed && !snap.version.is_empty() {
+                    meta.push(format!("版本 {}", snap.version));
+                }
+                if snap.installed && !snap.via.is_empty() {
+                    let via = match snap.via.as_str() {
+                        "winget" => "winget",
+                        "registry" => "注册表",
+                        "path" => "PATH/目录",
+                        other => other,
+                    };
+                    meta.push(format!("来源 {}", via));
+                }
+                if e.custom {
+                    meta.push("自定义".into());
+                }
+                if !meta.is_empty() {
+                    ui.label(reg(meta.join(" · "), 11.5, pal.muted));
+                }
+                // winget ID / 路径 chips
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if !e.winget.is_empty() {
+                        let id_txt = if e.winget.chars().count() > 26 {
+                            format!("{}…", e.winget.chars().take(26).collect::<String>())
+                        } else {
+                            e.winget.clone()
+                        };
+                        let b = egui::Button::new(mono(format!("winget: {}", id_txt), 11.0, pal.text2))
+                            .fill(pal.panel_hover)
+                            .stroke(Stroke::new(1.0, pal.border))
+                            .corner_radius(CornerRadius::same(8));
+                        if ui.add(b).on_hover_text("点击复制 winget ID").clicked() {
+                            ui.ctx().copy_text(e.winget.clone());
+                            self.toast(format!("已复制 {}", e.winget), ToastKind::Info);
+                        }
+                    }
+                    if let Some(p) = e.path.first() {
+                        let txt = if p.chars().count() > 28 {
+                            format!("{}…", p.chars().take(28).collect::<String>())
+                        } else {
+                            p.clone()
+                        };
+                        ui.label(mono(txt, 11.0, pal.muted));
+                    }
+                });
+                ui.add_space(6.0);
+                // 操作
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    let mut do_install = false;
+                    let mut do_upgrade = false;
+                    let mut do_repair = false;
+                    let mut do_gh = false;
+                    let mut do_delete = false;
+                    if updatable {
+                        if !e.winget.is_empty() {
+                            if button(ui, pal, &format!("更新到 {}", snap.available), Btn::Primary).clicked() {
+                                do_upgrade = true;
+                            }
+                        } else if !e.github.is_empty() && !e.gh_asset.is_empty() {
+                            if button(ui, pal, "多线程下载新版", Btn::Primary).clicked() {
+                                do_gh = true;
+                            }
+                        }
+                    } else if !snap.installed {
+                        if !e.winget.is_empty() || !e.install_cmd.is_empty() || (!e.github.is_empty() && !e.gh_asset.is_empty()) || !e.download.is_empty() {
+                            let lbl = if e.winget.is_empty() && e.install_cmd.is_empty() && !e.github.is_empty() && !e.gh_asset.is_empty() {
+                                "下载安装"
+                            } else if e.winget.is_empty() && e.install_cmd.is_empty() {
+                                "打开发布页"
+                            } else {
+                                "安装"
+                            };
+                            if button(ui, pal, lbl, Btn::Primary).clicked() {
+                                do_install = true;
+                            }
+                        }
+                    }
+                    if snap.installed && !e.winget.is_empty() && !updatable {
+                        if button(ui, pal, "修复安装", Btn::Soft).on_hover_text("winget install --force 重新写入安装文件").clicked() {
+                            do_repair = true;
+                        }
+                    }
+                    if !e.github.is_empty() && !e.gh_asset.is_empty() && (snap.installed || !e.winget.is_empty()) && !do_gh {
+                        let b = button(ui, pal, "加速下载", Btn::Ghost);
+                        let tip = if self.settings.mirror_enabled {
+                            format!("GitHub 多线程下载最新 Release，走镜像加速（{}）", self.settings.threads)
+                        } else {
+                            "GitHub 多线程下载最新 Release（镜像加速已关闭）".into()
+                        };
+                        if b.on_hover_text(tip).clicked() {
+                            do_gh = true;
+                        }
+                    }
+                    if !e.download.is_empty() {
+                        if button(ui, pal, "官网/下载页", Btn::Ghost).clicked() {
+                            util::open_url(&e.download);
+                        }
+                    }
+                    if !e.github.is_empty() {
+                        let b = button(ui, pal, "GitHub", Btn::Ghost);
+                        let tip = if self.settings.mirror_enabled {
+                            format!("打开 {}（GitHub 下载走镜像加速）", e.github)
+                        } else {
+                            format!("打开 {}", e.github)
+                        };
+                        if b.on_hover_text(tip).clicked() {
+                            util::open_url(&e.github);
+                        }
+                    }
+                    if has_env {
+                        if button(ui, pal, "环境变量", Btn::Ghost).clicked() {
+                            self.view = View::Env;
+                            self.cat = None;
+                        }
+                    }
+                    if e.custom {
+                        if button(ui, pal, "删除", Btn::Danger).clicked() {
+                            do_delete = true;
+                        }
+                    }
+
+                    if do_upgrade {
+                        let name = e.name.clone();
+                        let id = e.winget.clone();
+                        self.submit_winget(format!("更新 {}", name), winget_args("upgrade", &id, false));
+                    }
+                    if do_repair {
+                        let name = e.name.clone();
+                        let id = e.winget.clone();
+                        self.submit_winget(format!("修复安装 {}", name), winget_args("install", &id, true));
+                    }
+                    if do_install {
+                        self.submit_install(e);
+                    }
+                    if do_gh {
+                        self.submit_gh(e);
+                    }
+                    if do_delete {
+                        self.custom.entries.retain(|x| x.id != e.id);
+                        self.save_custom();
+                        self.rebuild_entries();
+                        self.toast(format!("已删除自定义条目 {}", e.name), ToastKind::Info);
+                        self.rescan_flag.store(true, Ordering::Relaxed);
+                    }
+                });
+            });
+    }
+
+    // ------------------------------------------------------------------ 环境配置
+    fn env_view(&mut self, ui: &mut Ui, pal: &Palette) {
+        let pal = pal.clone();
+        let env: Vec<EnvStatus> = self.scan.as_ref().map(|s| s.env.clone()).unwrap_or_default();
+        let items: Vec<EnvItem> = self.base.env_items.clone();
+        ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
+            let pending = env.iter().filter(|e| !e.ok).count();
+            let ready = env.len() - pending;
+            let gap = 12.0;
+            let avail = ui.available_width();
+            let tile_w = ((avail - gap * 3.0) / 4.0).max(120.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                stat_tile(ui, &pal, tile_w, "检查项", &env.len().to_string(), "JAVA_HOME / PYTHON_HOME / PATH…", pal.accent, pal.accent_bg);
+                stat_tile(ui, &pal, tile_w, "已就绪", &ready.to_string(), "变量与 PATH 均已配置", pal.ok, pal.ok_bg);
+                stat_tile(ui, &pal, tile_w, "待修复", &pending.to_string(), "写入 HKCU\\Environment", pal.warn, pal.warn_bg);
+                stat_tile(ui, &pal, tile_w, "PATH 目录数", &self.scan.as_ref().map(|s| s.path_dir_count).unwrap_or(0).to_string(), "用户 + 系统 PATH（已展开）", pal.sky, pal.sky_bg);
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label(bold(format!("环境变量体检（{} 项）", env.len()), 15.0, pal.text));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if pending > 0 {
+                        let b = egui::Button::new(reg(format!("一键修复全部 ({})", pending), 13.0, pal.accent_text))
+                            .fill(pal.accent)
+                            .corner_radius(CornerRadius::same(10))
+                            .min_size(Vec2::new(0.0, 32.0));
+                        if ui.add(b).clicked() {
+                            let items2 = items.clone();
+                            self.jobs.submit(
+                                "修复全部环境变量",
+                                format!("写入 {} 项待修复配置", pending),
+                                Payload::Env { items: items2, only: None },
+                                None,
+                            );
+                            self.jobs_open = true;
+                        }
+                    }
+                });
+            });
+
+            if env.is_empty() {
+                ui.add_space(30.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(reg(if self.scanning { "正在扫描环境…" } else { "暂无环境检查项" }, 13.0, pal.muted));
+                });
+                return;
+            }
+
+            for (i, st) in env.iter().enumerate() {
+                let item = items.iter().find(|x| x.id == st.id).cloned();
+                let (chip_bg, chip_fg) = pal.chip[i % 8];
+                egui::Frame::new()
+                    .fill(pal.panel)
+                    .stroke(Stroke::new(1.0, if st.ok { pal.border } else { pal.border_strong }))
+                    .corner_radius(CornerRadius::same(16))
+                    .inner_margin(Margin::same(16))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            cat_chip(ui, &cat_char(&st.name), chip_bg, chip_fg, 34.0);
+                            ui.vertical(|ui| {
+                                ui.label(bold(st.name.clone(), 15.0, pal.text));
+                                ui.horizontal(|ui| {
+                                    ui.label(reg("对应软件：", 11.5, pal.muted));
+                                    if st.tool_installed {
+                                        pill(ui, &format!("{} 已安装", st.tool_name), pal.ok_bg, pal.ok);
+                                    } else {
+                                        pill(ui, &format!("{} 未安装", st.tool_name), pal.sky_bg, pal.sky);
+                                    }
+                                });
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if !st.ok && item.is_some() {
+                                    if button(ui, &pal, "一键修复", Btn::Primary).clicked() {
+                                        let it = item.clone().unwrap();
+                                        let only: HashSet<String> = [it.id.clone()].into_iter().collect();
+                                        let it2 = it.clone();
+                                        self.jobs.submit(
+                                            format!("修复 {}", it.name),
+                                            it.id.clone(),
+                                            Payload::Env { items: vec![it2], only: Some(only) },
+                                            None,
+                                        );
+                                        self.jobs_open = true;
+                                    }
+                                }
+                                if st.ok {
+                                    pill(ui, "已就绪", pal.ok_bg, pal.ok);
+                                } else {
+                                    let n_bad = st.vars.iter().filter(|v| !v.ok).count() + st.paths.iter().filter(|p| !p.ok).count();
+                                    pill(ui, &format!("待修复 {} 项", n_bad), pal.warn_bg, pal.warn);
+                                }
+                            });
+                        });
+                        if !st.note.is_empty() {
+                            ui.add_space(2.0);
+                            ui.label(reg(st.note.clone(), 12.0, pal.muted));
+                        }
+                        ui.add_space(6.0);
+                        // 变量清单
+                        for v in &st.vars {
+                            egui::Frame::new()
+                                .fill(pal.panel_hover)
+                                .corner_radius(CornerRadius::same(10))
+                                .inner_margin(Margin::symmetric(10, 6))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        ui.label(mono(v.name.clone(), 12.5, pal.text));
+                                        ui.label(reg("期望", 11.0, pal.muted));
+                                        ui.label(mono(v.expect.clone(), 11.5, pal.text2));
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if v.ok {
+                                                pill(ui, "已设置", pal.ok_bg, pal.ok);
+                                            } else if v.actual.is_empty() {
+                                                pill(ui, "缺失", pal.danger_bg, pal.danger);
+                                            } else {
+                                                pill(ui, "值不一致", pal.warn_bg, pal.warn);
+                                            }
+                                        });
+                                    });
+                                    if !v.ok && !v.actual.is_empty() {
+                                        ui.label(mono(format!("当前值: {}", v.actual), 11.0, pal.muted));
+                                    }
+                                });
+                            ui.add_space(4.0);
+                        }
+                        for p in &st.paths {
+                            egui::Frame::new()
+                                .fill(pal.panel_hover)
+                                .corner_radius(CornerRadius::same(10))
+                                .inner_margin(Margin::symmetric(10, 6))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        ui.label(reg("PATH", 11.0, pal.muted));
+                                        ui.label(mono(p.raw.clone(), 12.0, pal.text));
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if p.ok {
+                                                pill(ui, "已在 PATH", pal.ok_bg, pal.ok);
+                                            } else {
+                                                pill(ui, "未加入 PATH", pal.warn_bg, pal.warn);
+                                            }
+                                        });
+                                    });
+                                    if p.expanded != p.raw {
+                                        ui.label(mono(format!("展开为 {}", p.expanded), 11.0, pal.muted));
+                                    }
+                                });
+                            ui.add_space(4.0);
+                        }
+                    });
+                ui.add_space(8.0);
+            }
+            ui.add_space(10.0);
+        });
+    }
+
+    // ------------------------------------------------------------------ 任务队列
+    fn jobs_panel(&mut self, ctx: &egui::Context) {
+        if !self.jobs_open {
+            return;
+        }
+        let pal = self.pal.clone();
+        let jobs: Vec<Arc<Job>> = {
+            let l = self.jobs.list.lock().unwrap();
+            l.iter().rev().cloned().collect()
+        };
+        let running = self.jobs.running_count();
+        let mut cancel_id: Option<Arc<Job>> = None;
+        egui::SidePanel::right("jobs_panel")
+            .resizable(true)
+            .default_width(410.0)
+            .width_range(330.0..=600.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(pal.sidebar)
+                    .inner_margin(Margin::symmetric(14, 14))
+                    .stroke(Stroke::new(1.0, pal.border)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(bold("任务队列", 16.0, pal.text));
+                    if running > 0 {
+                        pill(ui, &format!("{} 进行中", running), pal.accent_bg, pal.accent);
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.add(egui::Button::new(reg("收起", 12.0, pal.muted)).frame(false)).clicked() {
+                            self.jobs_open = false;
+                        }
+                        if ui.add(egui::Button::new(reg("清空已完成", 12.0, pal.muted)).frame(false)).clicked() {
+                            self.jobs.clear_finished();
+                        }
+                    });
+                });
+                ui.label(reg(format!("并发上限 {} · 下载线程 {}", self.settings.concurrency, self.settings.threads), 11.5, pal.muted));
+                ui.add_space(4.0);
+                if jobs.is_empty() {
+                    ui.add_space(20.0);
+                    ui.label(reg("暂无任务。在软件卡片上点「安装 / 更新 / 修复」后会出现在这里。", 12.5, pal.muted));
+                    return;
+                }
+                ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
+                    for job in &jobs {
+                        let st = job.status();
+                        let (dot, st_bg, st_fg) = match st {
+                            JobStatus::Queued => (pal.muted, pal.panel_hover, pal.muted),
+                            JobStatus::Running => (pal.accent, pal.accent_bg, pal.accent),
+                            JobStatus::Done => (pal.ok, pal.ok_bg, pal.ok),
+                            JobStatus::Failed => (pal.danger, pal.danger_bg, pal.danger),
+                            JobStatus::Cancelled => (pal.muted, pal.panel_hover, pal.muted),
+                        };
+                        egui::Frame::new()
+                            .fill(pal.panel)
+                            .stroke(Stroke::new(1.0, pal.border))
+                            .corner_radius(CornerRadius::same(14))
+                            .inner_margin(Margin::same(12))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    let (r, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
+                                    ui.painter().circle_filled(r.center(), 4.5, dot);
+                                    ui.label(bold(job.title.clone(), 13.5, pal.text));
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if !st.is_finished() {
+                                            if ui.add(egui::Button::new(reg("取消", 12.0, pal.danger)).frame(false)).clicked() {
+                                                cancel_id = Some(job.clone());
+                                            }
+                                        }
+                                    });
+                                });
+                                ui.label(reg(job.subtitle.clone(), 11.5, pal.muted));
+                                ui.horizontal(|ui| {
+                                    pill(ui, st.label(), st_bg, st_fg);
+                                    ui.label(reg(format!("创建 {}", job.created), 11.0, pal.muted));
+                                    if let Some(f) = job.finished.lock().unwrap().clone() {
+                                        ui.label(reg(format!("· 结束 {}", f), 11.0, pal.muted));
+                                    }
+                                });
+                                // 进度条
+                                if let Some(p) = &job.progress {
+                                    if matches!(st, JobStatus::Running | JobStatus::Done) {
+                                        ui.add_space(2.0);
+                                        let w = ui.available_width();
+                                        progress_bar(ui, &pal, p.fraction(), w);
+                                        ui.label(reg(p.line(), 11.5, pal.text2));
+                                        let m = p.msg();
+                                        if !m.is_empty() {
+                                            ui.label(reg(m, 11.0, pal.muted));
+                                        }
+                                    }
+                                }
+                                let summ = job.summary.lock().unwrap().clone();
+                                if !summ.is_empty() && st.is_finished() {
+                                    ui.label(reg(summ, 12.0, if st == JobStatus::Failed { pal.danger } else { pal.text2 }));
+                                }
+                                let log_vec: Vec<String> = job.logs.lock().unwrap().iter().cloned().collect();
+                                let default_open = st == JobStatus::Running || st == JobStatus::Failed;
+                                egui::CollapsingHeader::new(reg(format!("日志 ({})", log_vec.len()), 11.5, pal.muted))
+                                    .id_salt(("joblog", job.id))
+                                    .default_open(default_open)
+                                    .show(ui, |ui| {
+                                        ScrollArea::vertical()
+                                            .max_height(180.0)
+                                            .stick_to_bottom(true)
+                                            .id_salt(("jobscroll", job.id))
+                                            .show(ui, |ui| {
+                                                egui::Frame::new()
+                                                    .fill(pal.input_bg)
+                                                    .corner_radius(CornerRadius::same(8))
+                                                    .inner_margin(Margin::same(8))
+                                                    .show(ui, |ui| {
+                                                        ui.set_width(ui.available_width());
+                                                        for l in &log_vec {
+                                                            ui.add(egui::Label::new(mono(l.clone(), 10.5, pal.text2)));
+                                                        }
+                                                    });
+                                            });
+                                    });
+                            });
+                        ui.add_space(6.0);
+                    }
+                });
+            });
+        if let Some(j) = cancel_id {
+            self.jobs.cancel(&j);
+        }
+    }
+
+    // ------------------------------------------------------------------ 新增条目
+    fn add_modal(&mut self, ctx: &egui::Context) {
+        let pal = self.pal.clone();
+        let cats = self.categories.clone();
+        egui::Modal::new(egui::Id::new("add_modal")).show(ctx, |ui| {
+            ui.set_width(560.0);
+            ui.label(bold("新增条目", 18.0, pal.text));
+            ui.label(reg("只需填名称，再至少提供一种安装/下载方式（winget ID、安装命令、GitHub 仓库、下载页或检测路径）。", 12.0, pal.muted));
+            ui.add_space(8.0);
+            let mut submit = false;
+            let mut cancel = false;
+            ScrollArea::vertical().max_height(520.0).show(ui, |ui| {
+                field(ui, &pal, "名称 *", &mut self.add.name, "例如：Cursor / 我的内部工具");
+                ui.label(reg("分类", 11.5, pal.muted));
+                ui.horizontal(|ui| {
+                    let cur_name = cats
+                        .iter()
+                        .find(|c| c.id == self.add.category)
+                        .map(|c| c.name.clone())
+                        .unwrap_or_else(|| "选择分类".into());
+                    egui::ComboBox::from_id_salt("add_cat")
+                        .selected_text(reg(cur_name, 13.0, pal.text))
+                        .width(200.0)
+                        .show_ui(ui, |ui| {
+                            for c in &cats {
+                                ui.selectable_value(&mut self.add.category, c.id.clone(), c.name.clone());
+                            }
+                        });
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.add.new_cat)
+                            .hint_text("或新建分类名称（可选）")
+                            .desired_width(230.0),
+                    );
+                });
+                ui.add_space(4.0);
+                field(ui, &pal, "winget ID", &mut self.add.winget, "例如：Anysphere.Cursor（安装/更新走 winget）");
+                field(ui, &pal, "自定义安装命令（可选）", &mut self.add.cmd, "例如：winget install --id XXX -e  或  powershell -c \"…\"");
+                field(ui, &pal, "GitHub 仓库链接（可选）", &mut self.add.github, "https://github.com/owner/repo");
+                field(ui, &pal, "GitHub 资产文件名正则（可选，用于加速下载最新 Release）", &mut self.add.gh_asset, "例如：x64-setup\\.exe$");
+                field(ui, &pal, "下载页 / 官网（可选）", &mut self.add.download, "https://…");
+                field(ui, &pal, "检测路径（可选，多个用分号分隔）", &mut self.add.path, "例如：C:\\Program Files\\MyApp");
+                field(ui, &pal, "简介（可选）", &mut self.add.desc, "一句话说明这个软件是做什么的");
+                ui.add(egui::Checkbox::new(&mut self.add.install_after, reg("保存后立即开始安装", 13.0, pal.text2)));
+            });
+            ui.add_space(4.0);
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if button(ui, &pal, "保存条目", Btn::Primary).clicked() {
+                        submit = true;
+                    }
+                    if button(ui, &pal, "取消", Btn::Ghost).clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+            if cancel {
+                self.add_open = false;
+            }
+            if submit {
+                if let Err(e) = self.save_add() {
+                    self.toast(e, ToastKind::Err);
+                }
+            }
+        });
+    }
+
+    fn save_add(&mut self) -> Result<(), String> {
+        let f = self.add.clone();
+        let name = f.name.trim().to_string();
+        if name.is_empty() {
+            return Err("请填写名称".into());
+        }
+        let has_way = !f.winget.trim().is_empty()
+            || !f.cmd.trim().is_empty()
+            || !f.github.trim().is_empty()
+            || !f.download.trim().is_empty()
+            || !f.path.trim().is_empty();
+        if !has_way {
+            return Err("至少填写一种安装/下载方式或检测路径".into());
+        }
+        // 分类
+        let mut cat_id = f.category.clone();
+        if !f.new_cat.trim().is_empty() {
+            let cname = f.new_cat.trim().to_string();
+            let cid = format!("cat-{}", util::now_secs());
+            self.custom.categories.push(Category {
+                id: cid.clone(),
+                name: cname,
+                icon: String::new(),
+                desc: String::new(),
+            });
+            cat_id = cid;
+        }
+        if cat_id.is_empty() || !self.categories.iter().any(|c| c.id == cat_id) {
+            if let Some(c) = self.categories.first() {
+                cat_id = c.id.clone();
+            }
+        }
+        let mut id = format!("custom-{}", util::now_secs());
+        while self.entries.iter().any(|e| e.id == id) {
+            id.push('x');
+        }
+        let e = Entry {
+            id,
+            name,
+            category: cat_id.clone(),
+            desc: f.desc.trim().to_string(),
+            winget: f.winget.trim().to_string(),
+            download: f.download.trim().to_string(),
+            match_re: String::new(),
+            path: f
+                .path
+                .split(';')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
+            optional: true,
+            custom: true,
+            github: f.github.trim().to_string(),
+            gh_asset: f.gh_asset.clone(),
+            snap: Snap::default(),
+            install_cmd: f.cmd.trim().to_string(),
+        };
+        let install_after = f.install_after;
+        self.custom.entries.push(e.clone());
+        self.save_custom();
+        self.rebuild_entries();
+        self.add = AddForm::default();
+        self.add.category = cat_id;
+        self.add_open = false;
+        self.toast(format!("已新增条目：{}", e.name), ToastKind::Ok);
+        self.rescan_flag.store(true, Ordering::Relaxed);
+        if install_after {
+            self.submit_install(&e);
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------ 设置
+    fn settings_modal(&mut self, ctx: &egui::Context) {
+        let pal = self.pal.clone();
+        egui::Modal::new(egui::Id::new("settings_modal")).show(ctx, |ui| {
+            ui.set_width(600.0);
+            ui.label(bold("设置", 18.0, pal.text));
+            ui.add_space(6.0);
+            ScrollArea::vertical().max_height(560.0).show(ui, |ui| {
+                ui.label(bold("外观", 13.5, pal.text));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for (mode, label) in [("light", "浅色 · 清新薄荷"), ("dark", "深色 · 深林夜色"), ("system", "跟随系统")] {
+                        if seg_button(ui, &pal, label, &self.settings.theme == mode, 168.0) && self.settings.theme != mode {
+                            self.settings.theme = mode.to_string();
+                            self.settings.dirty = true;
+                            self.refresh_theme(ctx);
+                        }
+                    }
+                });
+
+                ui.add_space(10.0);
+                ui.label(bold("性能", 13.5, pal.text));
+                ui.add(egui::Slider::new(&mut self.settings.concurrency, 1..=4).text("任务并发数（同时安装/更新）"));
+                ui.label(reg("winget 安装器可能互相抢锁，建议 1~2 并发。", 11.5, pal.muted));
+                ui.add(egui::Slider::new(&mut self.settings.threads, 1..=16).text("下载线程数（多线程分块）"));
+                ui.label(reg("GitHub 下载按 Range 分块，块数 = 线程数 × 8（上限 64），慢块自动换通道重试。", 11.5, pal.muted));
+
+                ui.add_space(10.0);
+                ui.label(bold("GitHub 网络加速", 13.5, pal.text));
+                ui.checkbox(&mut self.settings.mirror_enabled, reg("启用镜像加速（仅作用于 github.com 下载 / Release 资产）", 13.0, pal.text2));
+                ui.checkbox(&mut self.settings.auto_mirror, reg("下载前并发测速，自动选最快通道（失败自动回退直连）", 13.0, pal.text2));
+                ui.add_space(4.0);
+                ui.label(reg("镜像前缀列表（按顺序尝试；下载时每个分块失败会换下一个通道）", 11.5, pal.muted));
+                let mut remove_idx: Option<usize> = None;
+                let mut mirrors = self.settings.mirrors.clone();
+                for (i, m) in mirrors.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(m).desired_width(420.0).font(FontId::new(12.5, FontFamily::Monospace)));
+                        if ui.add(egui::Button::new(reg("删除", 12.0, pal.danger)).fill(pal.danger_bg).corner_radius(CornerRadius::same(8))).clicked() {
+                            remove_idx = Some(i);
+                        }
+                    });
+                }
+                if let Some(i) = remove_idx {
+                    self.settings.mirrors.remove(i);
+                    self.settings.dirty = true;
+                } else {
+                    self.settings.mirrors = mirrors;
+                }
+                ui.horizontal(|ui| {
+                    if button(ui, &pal, "＋ 添加镜像", Btn::Ghost).clicked() {
+                        self.settings.mirrors.push("https://".into());
+                        self.settings.dirty = true;
+                    }
+                    if button(ui, &pal, "恢复默认列表", Btn::Ghost).clicked() {
+                        self.settings.mirrors = DEFAULT_MIRRORS.iter().map(|s| s.to_string()).collect();
+                        self.settings.dirty = true;
+                    }
+                    let probing = matches!(self.probe_state, ProbeState::Running);
+                    let label = if probing { "正在测速…" } else { "测速" };
+                    if button(ui, &pal, label, Btn::Primary).clicked() && !probing {
+                        let list: Vec<String> = self
+                            .settings
+                            .mirrors
+                            .iter()
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        let (tx, rx) = channel();
+                        self.probe_rx = Some(rx);
+                        self.probe_state = ProbeState::Running;
+                        std::thread::spawn(move || {
+                            let res = download::probe_mirrors(&list);
+                            let _ = tx.send(res);
+                        });
+                    }
+                    ui.label(reg("并发下载 256KB 探测文件，测连接延迟与速度", 11.5, pal.muted));
+                });
+                match &self.probe_state {
+                    ProbeState::Done(res) => {
+                        egui::Frame::new()
+                            .fill(pal.panel_hover)
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::same(10))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                for p in res {
+                                    ui.horizontal(|ui| {
+                                        if p.ok {
+                                            pill(ui, "可用", pal.ok_bg, pal.ok);
+                                        } else {
+                                            pill(ui, "失败", pal.danger_bg, pal.danger);
+                                        }
+                                        ui.label(mono(p.label.clone(), 12.0, pal.text));
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if p.ok {
+                                                ui.label(reg(format!("{} ms · {}", p.ms, util::fmt_speed(p.bps)), 11.5, pal.text2));
+                                            } else {
+                                                let e = if p.err.chars().count() > 44 {
+                                                    format!("{}…", p.err.chars().take(44).collect::<String>())
+                                                } else {
+                                                    p.err.clone()
+                                                };
+                                                ui.label(reg(e, 11.0, pal.muted));
+                                            }
+                                        });
+                                    });
+                                }
+                                ui.label(reg("测速仅供参考；下载时仍会自动测速并回退。", 11.0, pal.muted));
+                            });
+                    }
+                    ProbeState::Running => {
+                        ui.label(reg("正在并发测速所有镜像…", 12.0, pal.muted));
+                    }
+                    ProbeState::Idle => {}
+                }
+            });
+            ui.add_space(8.0);
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label(reg("配置文件：%APPDATA%\\SoftwareHub\\settings.json", 11.0, pal.muted));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if button(ui, &pal, "保存并应用", Btn::Primary).clicked() {
+                        self.jobs.concurrency.store(self.settings.concurrency.max(1), Ordering::SeqCst);
+                        self.save_settings();
+                        self.refresh_theme(ctx);
+                        self.settings_open = false;
+                        self.toast("设置已保存", ToastKind::Ok);
+                    }
+                    if button(ui, &pal, "取消", Btn::Ghost).clicked() {
+                        self.settings = self.settings_backup.clone();
+                        self.refresh_theme(ctx);
+                        self.settings_open = false;
+                    }
+                });
+            });
+        });
+    }
+
+    // ------------------------------------------------------------------ 提示条
+    fn toasts_ui(&mut self, ctx: &egui::Context) {
+        if self.toasts.is_empty() {
+            return;
+        }
+        let pal = self.pal.clone();
+        egui::Area::new(egui::Id::new("toasts"))
+            .order(egui::Order::Foreground)
+            .anchor(Align2::CENTER_BOTTOM, [0.0, -22.0])
+            .interactable(false)
+            .show(ctx, |ui| {
+                for t in &self.toasts {
+                    let (bg, fg) = match t.kind {
+                        ToastKind::Ok => (pal.accent, pal.accent_text),
+                        ToastKind::Err => (pal.danger, Color32::WHITE),
+                        ToastKind::Warn => (pal.warn, Color32::WHITE),
+                        ToastKind::Info => (pal.text, pal.bg),
+                    };
+                    egui::Frame::new()
+                        .fill(bg)
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::symmetric(14, 8))
+                        .show(ui, |ui| {
+                            ui.label(reg(t.text.clone(), 12.5, fg));
+                        });
+                }
+            });
+    }
+}
+
+fn nav_item(ui: &mut Ui, pal: &Palette, selected: bool, label: &str, trailing: &str, dot: Color32, _small: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
+    let p = ui.painter();
+    if selected {
+        p.rect_filled(rect, CornerRadius::same(10), pal.accent_bg);
+    } else if resp.hovered() {
+        p.rect_filled(rect, CornerRadius::same(10), pal.panel_hover);
+    }
+    p.circle_filled(egui::pos2(rect.left() + 13.0, rect.center().y), 3.5, dot);
+    let fam = if selected { FontFamily::Name("bold".into()) } else { FontFamily::Proportional };
+    p.text(
+        egui::pos2(rect.left() + 26.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::new(13.5, fam),
+        if selected { pal.accent } else { pal.text },
+    );
+    p.text(
+        egui::pos2(rect.right() - 10.0, rect.center().y),
+        Align2::RIGHT_CENTER,
+        trailing,
+        FontId::new(11.5, FontFamily::Proportional),
+        pal.muted,
+    );
+    resp.clicked()
+}
+
+fn nav_chip_item(ui: &mut Ui, pal: &Palette, selected: bool, ch: &str, label: &str, trailing: &str, _dot: Color32, idx: usize) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
+    let p = ui.painter();
+    if selected {
+        p.rect_filled(rect, CornerRadius::same(10), pal.accent_bg);
+    } else if resp.hovered() {
+        p.rect_filled(rect, CornerRadius::same(10), pal.panel_hover);
+    }
+    let (bg, fg) = pal.chip[idx % 8];
+    let cr = Rect::from_min_size(egui::pos2(rect.left() + 8.0, rect.center().y - 10.0), Vec2::splat(20.0));
+    p.rect_filled(cr, CornerRadius::same(6), bg);
+    p.text(cr.center(), Align2::CENTER_CENTER, ch, FontId::new(11.0, FontFamily::Name("bold".into())), fg);
+    let fam = if selected { FontFamily::Name("bold".into()) } else { FontFamily::Proportional };
+    p.text(
+        egui::pos2(rect.left() + 36.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::new(13.0, fam),
+        if selected { pal.accent } else { pal.text2 },
+    );
+    p.text(
+        egui::pos2(rect.right() - 10.0, rect.center().y),
+        Align2::RIGHT_CENTER,
+        trailing,
+        FontId::new(11.5, FontFamily::Proportional),
+        pal.muted,
+    );
+    resp.clicked()
+}
+
+fn seg_button(ui: &mut Ui, pal: &Palette, label: &str, selected: bool, width: f32) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
+    let p = ui.painter();
+    let bg = if selected {
+        pal.accent
+    } else if resp.hovered() {
+        pal.panel_hover
+    } else {
+        pal.panel
+    };
+    p.rect_filled(rect, CornerRadius::same(9), bg);
+    if !selected {
+        // 轻微描边
+        let sr = rect.shrink(0.5);
+        p.rect_stroke(sr, CornerRadius::same(9), Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+    }
+    p.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::new(12.0, FontFamily::Proportional),
+        if selected { pal.accent_text } else { pal.text2 },
+    );
+    resp.clicked()
+}
+
+fn stat_tile(ui: &mut Ui, pal: &Palette, width: f32, label: &str, value: &str, note: &str, color: Color32, bg: Color32) {
+    let (outer, _) = ui.allocate_exact_size(Vec2::new(width, 76.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(outer, CornerRadius::same(14), pal.panel);
+    p.rect_stroke(outer.shrink(0.5), CornerRadius::same(14), Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+    // 左侧色条
+    let bar = Rect::from_min_size(outer.min + Vec2::new(12.0, 14.0), Vec2::new(4.0, 48.0));
+    p.rect_filled(bar, CornerRadius::same(2), color);
+    let x = outer.left() + 26.0;
+    p.text(egui::pos2(x, outer.top() + 14.0), Align2::LEFT_CENTER, label, FontId::new(11.5, FontFamily::Proportional), pal.muted);
+    p.text(egui::pos2(x, outer.top() + 36.0), Align2::LEFT_CENTER, value, FontId::new(22.0, FontFamily::Name("bold".into())), color);
+    p.text(egui::pos2(x, outer.top() + 59.0), Align2::LEFT_CENTER, note, FontId::new(10.5, FontFamily::Proportional), pal.muted);
+    let _ = bg;
+}
+
+fn field(ui: &mut Ui, pal: &Palette, label: &str, value: &mut String, hint: &str) {
+    ui.label(reg(label, 11.5, pal.muted));
+    ui.add(egui::TextEdit::singleline(value).hint_text(hint).desired_width(f32::INFINITY));
+    ui.add_space(4.0);
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // 1) 跟随系统主题轮询
+        if self.settings.theme == "system" && self.last_theme_poll.elapsed() > Duration::from_millis(1200) {
+            self.last_theme_poll = Instant::now();
+            let sl = theme::system_is_light();
+            if sl != self.sys_light {
+                self.sys_light = sl;
+                self.refresh_theme(ctx);
+            }
+        }
+        // 2) 扫描结果
+        while let Ok(data) = self.scan_rx.try_recv() {
+            self.scan = Some(data);
+            self.scanning = false;
+        }
+        if self.rescan_flag.swap(false, Ordering::Relaxed) {
+            self.trigger_scan();
+        }
+        // 3) 测速结果
+        let probe_res = self.probe_rx.as_ref().and_then(|rx| rx.try_recv().ok());
+        if let Some(res) = probe_res {
+            self.probe_state = ProbeState::Done(res);
+            self.probe_rx = None;
+        }
+        // 4) 任务完成事件 → toast
+        let events: Vec<(u64, bool)> = {
+            let mut ev = self.jobs.events.lock().unwrap();
+            ev.drain(..).collect()
+        };
+        for (id, ok) in events {
+            let title = {
+                let l = self.jobs.list.lock().unwrap();
+                l.iter().find(|j| j.id == id).map(|j| j.title.clone()).unwrap_or_else(|| "任务".into())
+            };
+            if ok {
+                self.toast(format!("完成：{}", title), ToastKind::Ok);
+            } else {
+                self.toast(format!("未成功：{}（详见任务日志）", title), ToastKind::Err);
+            }
+        }
+        // 5) 清理过期 toast
+        self.toasts.retain(|t| t.born.elapsed() < Duration::from_millis(3600));
+
+        // 6) 界面
+        self.sidebar(ctx);
+        self.topbar(ctx);
+        self.jobs_panel(ctx);
+        self.central(ctx);
+        if self.add_open {
+            self.add_modal(ctx);
+        }
+        if self.settings_open {
+            self.settings_modal(ctx);
+        }
+        self.toasts_ui(ctx);
+
+        let busy = self.scanning
+            || self.jobs.running_count() > 0
+            || matches!(self.probe_state, ProbeState::Running);
+        ctx.request_repaint_after(Duration::from_millis(if busy { 200 } else { 500 }));
+    }
+}

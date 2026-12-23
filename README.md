@@ -1,0 +1,104 @@
+# 软件管家 · Software Hub（Rust 桌面版）
+
+本地 Windows 软件环境清单 + 可视化安装/更新台，使用 **Rust + egui/eframe** 原生实现（单 exe，约 8 MB），
+支持 **明 / 暗 / 跟随系统** 三种外观 + **小清新（薄荷绿 / 天空蓝）** 配色，内置 **多线程分块下载器** 与 **GitHub 镜像加速**
+（实现思路参考本机已安装的「云析 YunX-Desktop」）。
+
+> **源码仓库**：<https://gitee.com/luoronghui/soft-manager> （Gitee，`main` 分支）
+
+![主界面·浅色](shots/ui-main-light.png)
+
+## 功能一览
+
+| 模块 | 说明 |
+| --- | --- |
+| 清单与检测 | 内置 `assets/catalog.json`（128 条，来自本机扫描：winget list + 注册表卸载项 + PATH/目录），运行时重新检测：winget 列表 → 注册表 `match` 正则 → `path` 目录存在 / PATH 命中 |
+| 分类与筛选 | 左侧：全部软件 / 可更新 / 已安装 / 待安装（可选）/ 环境配置 + 12 个分类；顶部实时搜索（名称、winget ID、描述） |
+| 一键操作 | 「一键更新 (N)」「一键安装缺失 (N)」按任务队列批量下发；单卡片支持 安装 / 更新 / 修复安装（`--force`）/ 官网 / GitHub / 加速下载 / 环境变量 / 删除（自定义条目） |
+| GitHub 链接 + 加速 | 42 个条目附 GitHub 仓库链接（卡片上的 `GitHub` 按钮）；其中 14 个带 Release 资产正则，点「加速下载 / 多线程下载新版」→ 查最新 Release → 候选通道并发测速 → **多线程分块下载** → 自动启动安装器或打开下载目录 |
+| 多线程下载器（参考 YunX） | `Range` 预探测大小 → 分块（块大小 = 总大小 / (线程数×8)，下限 256 KB，上限 64 块）→ 每块独立写入（`seek_write` 偏移写）→ 失败自动**换下一个镜像通道重试**（每块最多 4 次）→ 写入进度原子累加并支持**取消** → 服务器忽略 Range 时**回退整文件流式下载** → 完成校验大小 |
+| GitHub 镜像加速（参考 YunX） | 预置镜像前缀：`gh-proxy.org`、`v4.gh-proxy.org`、`v6.gh-proxy.org`、`cdn.gh-proxy.org`、`axisnow.gh-proxy.org`、`ghproxy.net`、`gh-proxy.com`、`mirror.ghproxy.com`、`ghfast.top`；下载前并发探测（最多等 4.5 s，按速度排序），失败通道自动降级，直连兜底；设置页可增删镜像并「测速」查看每个镜像的延迟/速度 |
+| Release 查询兜底 | 优先 GitHub API（`/releases/latest`），若被限流（HTTP 403）或失败 → 解析 `releases/latest` 跳转 + `released/expanded_assets` HTML 页面获取资产链接，不依赖 API |
+| 任务队列 | 4 个常驻 worker 线程 + 可配置并发上限（1~4，默认 2）；实时日志（winget / cmd 输出逐行流式、可取消）、进度条、速度/剩余量、失败原因提示；任务完成后自动重新扫描环境 |
+| 环境配置 | 8 个检查项（`JAVA_HOME`/`MAVEN_HOME`/`PYTHON_HOME`/`NODE_HOME`/`ANDROID_SDK_ROOT`/`DOTNET_ROOT`/`GOROOT`/`CARGO_HOME` + PATH 条目），一键修复单项或全部：只写缺失/不一致的变量到 `HKCU\Environment`，PATH 以原样 `%VAR%` 形式追加（`REG_EXPAND_SZ`），不重复、不破坏原有顺序 |
+| 新增条目 | 弹窗填写 名称 / 分类（可选新建分类）/ winget ID / 自定义安装命令 / GitHub 仓库 / 资产正则 / 下载页 / 检测路径 / 简介，可勾选「保存后立即安装」；保存到 `%APPDATA%\SoftwareHub\custom.json`，自动进入清单并参与检测 |
+| 主题 | 浅色「清新薄荷」`#F3F8F7 / #1FBF9A`，深色「深林夜色」`#0E1817 / #3ADDB9`，跟随系统每 1.2 s 读取注册表 `AppsUseLightTheme` 自动切换；**同时写入 egui 的 light/dark 两个样式槽**，保证弹窗、输入框、下拉框、滑块样式一致 |
+| 安装包 | ① **MSI 安装包**（WiX v5，按机器安装到 `Program Files\SoftwareHub`，写入「应用和功能」卸载项、所有用户开始菜单 + 公共桌面快捷方式，安装/卸载走标准 `msiexec`，需 UAC 提权）；② **Inno Setup 安装包**（简体中文向导，按用户安装免管理员，可选桌面图标/开机启动，自带卸载 `unins000.exe`） |
+
+## 截图
+
+| 主界面 · 深色 | 环境配置 · 浅色 |
+| --- | --- |
+| ![主界面·深色](shots/ui-main-dark.png) | ![环境配置](shots/ui-env-light.png) |
+| **设置与 GitHub 加速 · 深色** | **新增条目 · 浅色** |
+| ![设置](shots/ui-settings-dark.png) | ![新增条目](shots/ui-add-light.png) |
+
+## 产物（v1.1.0）
+
+| 文件 | 说明 |
+| --- | --- |
+| `dist\软件管家-1.1.0-x64.msi` | **Windows Installer 安装包**（WiX v5 构建，3.1 MB）：按机器安装到 `C:\Program Files\SoftwareHub`，需管理员（UAC）；「应用和功能」显示 `软件管家 1.1.0`（带图标），支持同 UpgradeCode 的后续版本原地升级 |
+| `dist\软件管家-Setup-1.1.0.exe` | Inno Setup 6.7 安装向导（LZMA2，简体中文界面，4.8 MB）；与 1.0.0 同 AppId，可直接覆盖升级旧版；按用户安装免管理员 |
+| `dist\SoftwareHub-1.1.0-便携版.exe` | 绿色单文件版（不解压、不写注册表） |
+| `installer.wxs` | WiX 源文件：组件 / 快捷方式 / 图标 / 升级规则 |
+| `installer.iss` + `assets\ChineseSimplified.isl` | Inno Setup 脚本与简体中文语言文件 |
+| `assets\catalog.json` | 清单数据（由 `..\软件管家\tools\build_catalog.py` 生成并同步） |
+| `assets\icon.ico / icon.png / icon_256.rgba` | 应用图标（`tools\make_icon.py` 纯标准库生成） |
+
+## 数据与配置
+
+- 清单数据：编译时内嵌 `assets/catalog.json`（离线可用）。
+- 用户数据目录：`%APPDATA%\SoftwareHub\`
+  - `settings.json`：主题、并发、下载线程、镜像开关与列表
+  - `custom.json`：自定义条目与自定义分类
+- 下载目录：`%USERPROFILE%\Downloads\SoftwareHub\`
+- 环境变量写回位置：`HKCU\Environment`（用户级，新开终端生效）
+
+## 命令行参数（调试/自检）
+
+```
+software-hub.exe                         # 正常启动 GUI
+software-hub.exe --selftest out.txt      # 无界面自检：清单解析 / winget 解析 / 全量扫描 / 环境检测
+software-hub.exe --selftest out.txt --with-download   # 追加：镜像并发测速 / Release 查询 / 2MB 多线程下载测试
+software-hub.exe --theme-light|--theme-dark|--view-env|--open-settings|--open-add|--open-jobs   # 演示直达（不写配置）
+```
+
+## 从源码构建
+
+环境：Rust 1.100（`stable-x86_64-pc-windows-msvc`）+ MSVC 链接器（Visual Studio Build Tools）+ Inno Setup 6；打 MSI 还需 .NET SDK 8+ 与 WiX 5（`dotnet tool install --global wix`）。
+
+```powershell
+# 1) 生成/同步清单（可选，上一级工具目录）
+D:\python\Python312\python.exe ..\软件管家\tools\build_catalog.py
+
+# 2) 编译
+cargo build --release
+
+# 3) 打 MSI 安装包（WiX v5）
+wix build installer.wxs -arch x64 -o "dist\软件管家-1.1.0-x64.msi"
+
+# 4) 打 Inno Setup 安装向导（简体中文）
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer.iss
+# 产物: dist\软件管家-Setup-1.1.0.exe
+```
+
+> 版本号需同步修改 4 处：`Cargo.toml`、`build.rs`（ProductVersion/FileVersion）、`src\ui.rs`（`VERSION`）、`installer.iss`（`MyAppVersion`/`VersionInfoVersion`）与 `installer.wxs`（`Package Version`）。`assets\ChineseSimplified.isl` 取自 Inno Setup 官方仓库 `jrsoftware/issrc` 的 `Files/Languages/ChineseSimplified.isl`。
+
+## 代码结构
+
+```
+src/main.rs      入口、窗口配置、--selftest 自检
+src/model.rs     数据模型（Entry / EnvItem / Catalog / Settings …）
+src/state.rs     winget list 解析、注册表扫描、PATH/目录检测、环境变量体检与修复
+src/download.rs  多线程分块下载器、镜像测速/排序、GitHub Release 查询（API + 页面兜底）
+src/jobs.rs      任务队列（worker 池、并发闸门、winget/cmd 流式日志、取消、下载任务）
+src/theme.rs     浅色/深色调色板、系统主题读取、egui 样式写入（light+dark 双槽）
+src/ui.rs        全部界面（侧栏、顶栏、卡片网格、环境配置、任务面板、新增条目、设置、Toast）
+src/util.rs      时间/字节格式化、路径归一化等小工具
+```
+
+## 已知限制
+
+- 部分 winget 条目带空格/未知版本（`Unknown`）的 ARP 注册表来源行，解析时按 winget 输出列启发式识别；命中清单的条目均为正常 winget ID。
+- GitHub 镜像速度因网络环境而异，界面「测速」结果仅供参考；下载时以实测排序为准并自动回退直连。
+- winget 安装器需要管理员的包会弹出 UAC 或在无交互下失败，任务日志会给出退出码说明。

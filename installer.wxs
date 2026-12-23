@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 软件管家（Software Hub）MSI 安装包定义（WiX v5）
+     构建：wix build installer.wxs -arch x64 -o dist\软件管家-1.1.0-x64.msi
+     需先执行 cargo build [release 模式] -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+      Name="软件管家"
+      Manufacturer="JEDI-LEROY"
+      Version="1.1.0"
+      UpgradeCode="5E7A5C1D-8B2F-4D63-9E1A-2C4F6B7D8A90"
+      Scope="perMachine"
+      Language="2052"
+      InstallerVersion="500">
+
+    <SummaryInformation
+        Codepage="936"
+        Description="软件管家 - 本地软件环境清单与一键安装/更新"
+        Comments="Rust + egui 原生桌面应用，支持多线程下载/更新与 GitHub 镜像加速" />
+
+    <MajorUpgrade DowngradeErrorMessage="已安装更高版本的 [ProductName]，无需重复安装。" />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="AppIcon" SourceFile="assets\icon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <Launch Condition="Installed OR VersionNT64" Message="[ProductName] 仅支持 64 位 Windows。" />
+    <Launch Condition="Installed OR VersionNT64 &gt;= 603" Message="[ProductName] 需要 Windows 10 或更高版本。" />
+
+    <!-- 主程序与文档 -->
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="SoftwareHub">
+        <Component Id="MainExe" Guid="A1B2C3D4-0001-4E5F-9A0B-1C2D3E4F5A61">
+          <File Id="SoftwareHubExe" Source="target\release\software-hub.exe" KeyPath="yes" />
+          <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+        </Component>
+        <Component Id="ReadmeFile" Guid="A1B2C3D4-0002-4E5F-9A0B-1C2D3E4F5A62">
+          <File Id="ReadmeMd" Source="README.md" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <!-- 开始菜单快捷方式（perMachine 安装时写入所有用户的开始菜单） -->
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenuShortcut" Guid="A1B2C3D4-0003-4E5F-9A0B-1C2D3E4F5A63">
+        <Shortcut Id="StartMenuSC"
+                  Name="软件管家"
+                  Description="软件管家 - 本地软件环境清单与一键安装/更新"
+                  Target="[INSTALLFOLDER]software-hub.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="AppIcon"
+                  Advertise="no" />
+        <RemoveFolder Id="RemoveStartMenuFolder" On="uninstall" />
+      </Component>
+    </StandardDirectory>
+
+    <!-- 桌面快捷方式 -->
+    <StandardDirectory Id="DesktopFolder">
+      <Component Id="DesktopShortcut" Guid="A1B2C3D4-0004-4E5F-9A0B-1C2D3E4F5A64">
+        <Shortcut Id="DesktopSC"
+                  Name="软件管家"
+                  Description="软件管家 - 本地软件环境清单与一键安装/更新"
+                  Target="[INSTALLFOLDER]software-hub.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="AppIcon"
+                  Advertise="no" />
+      </Component>
+    </StandardDirectory>
+  </Package>
+</Wix>
