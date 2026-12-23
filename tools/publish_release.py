@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""发布 Gitee Release 并上传 dist 里的安装包资产。
+
+背景：`git push --tags` 只会推标签（Tag），不会生成 Gitee「发行版（Release）」，
+所以需要本脚本（或网页「新建发行版」）来创建 Release 并上传附件。
+
+用法（PowerShell）：
+    $env:GITEE_TOKEN = "你的 Gitee 私人令牌"; [Console]::OutputEncoding = [Text.Encoding]::UTF8
+    D:\\python\\Python312\\python.exe tools\\publish_release.py            # 版本号取自 Cargo.toml
+    D:\\python\\Python312\\python.exe tools\\publish_release.py --token xxx 1.2.0
+
+令牌：gitee.com → 右上角头像 → 设置 → 安全设置 → 私人令牌 → 生成新令牌，勾选 projects 即可。
+脚本是幂等的：同名 Release 已存在则复用，同名资产已上传则跳过。
+"""
+import argparse
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+
+OWNER = "luoronghui"
+REPO = "soft-manager"
+API = "https://gitee.com/api/v5"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DIST = os.path.join(ROOT, "dist")
+UA = "SoftwareHub-publisher/1.2"
+
+
+def die(msg):
+    print("ERROR:", msg)
+    sys.exit(1)
+
+
+def request(method, path, token=None, params=None, body=None, headers=None, raw=False):
+    url = API + path
+    if token:
+        params = dict(params or {})
+        params["access_token"] = token
+    if params:
+        url += ("&" if "?" in url else "?") + urllib.parse.urlencode(params)
+    h = {"User-Agent": UA, "Accept": "application/json"}
+    h.update(headers or {})
+    data = None
+    if body is not None:
+        if isinstance(body, (dict, list)):
+            data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            h.setdefault("Content-Type", "application/json;charset=UTF-8")
+        elif isinstance(body, str):
+            data = body.encode("utf-8")
+        else:
+            data = body
+    req = urllib.request.Request(url, data=data, headers=h, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            txt = r.read().decode("utf-8", "replace")
+            return r.status, (txt if raw else (json.loads(txt) if txt.strip() else None))
+    except urllib.error.HTTPError as e:
+        txt = e.read().decode("utf-8", "replace")
+        try:
+            return e.code, json.loads(txt)
+        except Exception:
+            return e.code, txt
+
+
+def api_err(code, data):
+    if isinstance(data, dict):
+        return f"HTTP {code}: {data.get('message') or data.get('error') or data}"
+    return f"HTTP {code}: {str(data)[:300]}"
+
+
+def read_version():
+    with io.open(os.path.join(ROOT, "Cargo.toml"), encoding="utf-8") as f:
+        m = re.search(r'^version\s*=\s*"([^"]+)"', f.read(), re.M)
+    return m.group(1) if m else None
+
+
+def asset_files(ver):
+    names = [
+        f"软件管家-{ver}-x64.msi",
+        f"软件管家-Setup-{ver}.exe",
+        f"SoftwareHub-{ver}-便携版.exe",
+    ]
+    return [os.path.join(DIST, n) for n in names if os.path.isfile(os.path.join(DIST, n))]
+
+
+def notes_from_git():
+    try:
+        out = subprocess.run(
+            ["git", "log", "-12", "--pretty=format:- %h %s"],
+            cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
+        )
+        return "\n".join(l for l in out.stdout.splitlines() if l.startswith("- "))
+    except Exception:
+        return ""
+
+
+def build_body(ver, assets):
+    lines = [f"## 软件管家 v{ver}", "", "### 下载", ""]
+    desc = {
+        ".msi": "Windows Installer 安装包（推荐）：按机器安装到 `Program Files\\SoftwareHub`，需管理员（UAC），可在「应用和功能」中卸载/升级",
+        "Setup": "Inno Setup 简体中文安装向导：按用户安装免管理员，可直接覆盖升级旧版",
+        "便携": "绿色便携版：单文件、免安装",
+    }
+    for p in assets:
+        n = os.path.basename(p)
+        mb = os.path.getsize(p) / 1024 / 1024
+        key = ".msi" if n.endswith(".msi") else ("Setup" if "Setup" in n else "便携")
+        lines.append(f"- **{n}**（{mb:.2f} MB）— {desc[key]}")
+    lines += ["", "> 已安装 1.2.0 及以上版本的用户：在应用内点「检查新版」，发现新版本后会弹窗并支持多线程下载安装。", ""]
+    git_notes = notes_from_git()
+    if git_notes:
+        lines += ["### 更新说明", "", git_notes, ""]
+    return "\n".join(lines)
+
+
+def find_release_by_tag(tag, token):
+    code, data = request("GET", f"/repos/{OWNER}/{REPO}/releases/tags/{urllib.parse.quote(tag)}", token)
+    if code == 200 and isinstance(data, dict) and data.get("id"):
+        return data
+    return None
+
+
+def upload_asset(release_id, path, token):
+    boundary = "----SoftwareHub" + uuid.uuid4().hex
+    name = os.path.basename(path)
+    with open(path, "rb") as f:
+        content = f.read()
+    buf = io.BytesIO()
+    buf.write(f"--{boundary}\r\n".encode())
+    buf.write(f'Content-Disposition: form-data; name="file"; filename="{name}"\r\n'.encode("utf-8"))
+    buf.write(b"Content-Type: application/octet-stream\r\n\r\n")
+    buf.write(content)
+    buf.write(f"\r\n--{boundary}--\r\n".encode())
+    return request(
+        "POST",
+        f"/repos/{OWNER}/{REPO}/releases/{release_id}/attach_files",
+        token,
+        body=buf.getvalue(),
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+    )
+
+
+def main():
+    ap = argparse.ArgumentParser(description="发布 Gitee Release 并上传 dist 安装包")
+    ap.add_argument("version", nargs="?", help="版本号（默认读 Cargo.toml）")
+    ap.add_argument("--token", help="Gitee 私人令牌（默认读环境变量 GITEE_TOKEN）")
+    ap.add_argument("--dry-run", action="store_true", help="只打印将要做的事，不调用写接口")
+    args = ap.parse_args()
+
+    token = (args.token or os.environ.get("GITEE_TOKEN") or "").strip()
+    ver = (args.version or read_version() or "").strip().lstrip("vV")
+    if not ver:
+        die("无法确定版本号")
+    tag = f"v{ver}"
+    assets = asset_files(ver)
+    if not assets:
+        die(f"dist 下没有 {tag} 的产物，请先 cargo build --release 并用 ISCC / wix 打包")
+    body = build_body(ver, assets)
+
+    print(f"仓库: {OWNER}/{REPO}  标签: {tag}  资产: {len(assets)} 个")
+    for p in assets:
+        print(f"  - {os.path.basename(p)} ({os.path.getsize(p) / 1024 / 1024:.2f} MB)")
+
+    # 1) 确认远端标签存在（Release 必须挂在已有标签上）
+    code, tags = request("GET", f"/repos/{OWNER}/{REPO}/tags")
+    tag_names = [t.get("name") for t in tags] if isinstance(tags, list) else []
+    if tag not in tag_names:
+        print(f"WARN: 远端还没有标签 {tag}（先执行 git push origin {tag}）")
+
+    if args.dry_run:
+        print("--- dry-run：未调用写接口 ---")
+        print(body)
+        return
+    if not token:
+        die("缺少令牌：设置环境变量 GITEE_TOKEN，或传入 --token（gitee.com → 设置 → 私人令牌，勾选 projects）")
+
+    # 2) 创建或复用 Release
+    rel = find_release_by_tag(tag, token)
+    if rel:
+        print(f"Release 已存在: id={rel.get('id')} {rel.get('html_url')}")
+    else:
+        code, rel = request(
+            "POST",
+            f"/repos/{OWNER}/{REPO}/releases",
+            token,
+            body={"tag_name": tag, "name": f"软件管家 {tag}", "body": body, "prerelease": False, "target_commitish": "main"},
+        )
+        if code not in (200, 201) or not isinstance(rel, dict) or not rel.get("id"):
+            die("创建 Release 失败 → " + api_err(code, rel))
+        print(f"Release 已创建: id={rel.get('id')} {rel.get('html_url')}")
+
+    rid = rel["id"]
+    existing = {a.get("name") for a in (rel.get("assets") or [])}
+
+    # 3) 上传资产（已存在同名资产则跳过）
+    ok = 0
+    for p in assets:
+        name = os.path.basename(p)
+        if name in existing:
+            print(f"已存在，跳过: {name}")
+            ok += 1
+            continue
+        code, res = upload_asset(rid, p, token)
+        if code in (200, 201):
+            url = res.get("browser_download_url") if isinstance(res, dict) else ""
+            print(f"已上传: {name} → {url}")
+            ok += 1
+        else:
+            print(f"上传失败: {name} → {api_err(code, res)}")
+
+    # 4) 复核
+    code, rel2 = request("GET", f"/repos/{OWNER}/{REPO}/releases/tags/{urllib.parse.quote(tag)}", token)
+    final_assets = (rel2 or {}).get("assets") or [] if isinstance(rel2, dict) else []
+    print(f"完成: {ok}/{len(assets)} 个资产 · Release 现有资产 {len(final_assets)} 个 · {rel.get('html_url')}")
+    if ok != len(assets):
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()

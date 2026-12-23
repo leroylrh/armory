@@ -53,7 +53,14 @@
 1. 同步版本号：`Cargo.toml`、`build.rs`、`src\ui.rs`（`VERSION`）、`installer.iss`、`installer.wxs`；`cargo build --release` 后打 MSI 与 Setup（见下方「从源码构建」）。
 2. 提交并打标签：`git add -A; git commit -m "release: v1.2.x"; git tag v1.2.x; git push origin main --tags`。
    - 只推标签：应用内「检查新版」能识别出新版本，但没有下载资产，弹窗会提示「打开发布页」。
-3. 在 Gitee 仓库页 → **发行版 → 新建发行版**：标签选 `v1.2.x`，上传 `dist\` 下的 `.msi` / `Setup exe` 作为发行资产。
+3. 创建 **Release（发行版）** 并上传资产 —— 二选一（注意：`git push --tags` 只会推标签，**不会**生成 Release，发行版页面因此会是空的）：
+   - **网页**：Gitee 仓库 → 发行版 → 新建发行版，标签选 `v1.2.x`，标题 `软件管家 v1.2.x`，上传 `dist\` 下的 3 个文件作为附件（单个 ≤ 100 MB）。
+   - **脚本**（幂等，自动写更新说明并上传 `dist\` 里对应版本的 MSI / Setup exe / 便携版）：
+     ```powershell
+     $env:GITEE_TOKEN = "gitee 私人令牌（设置 → 安全设置 → 私人令牌，勾选 projects）"
+     D:\python\Python312\python.exe tools\publish_release.py          # 版本号读自 Cargo.toml；--dry-run 可预览
+     ```
+4. 应用内验证：旧版本点「检查新版」→ 查 `releases/latest` → 弹「发现新版本」→「立即下载并安装」走多线程分块下载（`Payload::UrlDownload`）。
    - 应用按 `releases/latest` 取最新发行版，资产按 `.msi`（+6 分）> `Setup*.exe`（+5 分）> 其它 exe（+3 分）评分挑最合适的安装包；
    - 公开仓库匿名即可读取（60 次/小时/IP）；若仓库改为私有或触发限流，在 设置 → 项目仓库与更新 填 Gitee 私人令牌（`gitee.com` → 设置 → 私人令牌，只读 `projects` 即可）。
 
