@@ -433,6 +433,51 @@ pub fn scan_all(entries: &[Entry], env_items: &[EnvItem]) -> ScanData {
     }
 }
 
+/// 重新扫描时「自动发现」本机额外的软件条目：
+/// 从 `winget list` 里挑出 id 未被任何条目（内置 + 自定义）认领、且没被用户忽略/删除过的行。
+/// 过滤掉 winget 输出解析出来的脏行（如 ARP 拆出来的无点号 Id、含反斜杠的名称、GUID）。
+pub fn discover_extra(entries: &[Entry], rows: &[WingetRow], ignored: &HashSet<String>) -> Vec<WingetRow> {
+    let claimed: HashSet<String> = entries
+        .iter()
+        .filter(|e| !e.winget.is_empty())
+        .map(|e| e.winget.trim().to_lowercase())
+        .collect();
+    let names: HashSet<String> = entries.iter().map(|e| e.name.trim().to_lowercase()).collect();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out: Vec<WingetRow> = Vec::new();
+    for r in rows {
+        let id = r.id.trim();
+        let lower = id.to_lowercase();
+        let name = r.name.trim();
+        if lower.is_empty() || name.is_empty() {
+            continue;
+        }
+        if claimed.contains(&lower) || ignored.contains(&lower) || !seen.insert(lower.clone()) {
+            continue;
+        }
+        // winget 官方 Id 形如 Publisher.Package；没有点号的（如 "HUD"）多半是 ARP/解析残渣
+        if !id.contains('.') || id.starts_with('{') {
+            continue;
+        }
+        // 名称里带反斜杠的是 winget list 把注册表 ARP 路径拆串了的脏行
+        if name.contains('\\') {
+            continue;
+        }
+        // 与已有条目重名（但 winget id 写法不同）的跳过，避免同款软件出现两张卡
+        if names.contains(&name.to_lowercase()) {
+            continue;
+        }
+        // 忽略版本号未知、且功能上像系统补丁/驱动的行
+        let lname = name.to_lowercase();
+        if lname.starts_with("update for ") || lname.contains("hotfix") || lname.contains("security update") {
+            continue;
+        }
+        out.push(r.clone());
+    }
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out
+}
+
 fn detect_entry(
     e: &Entry,
     rows: &[WingetRow],

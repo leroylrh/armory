@@ -39,6 +39,9 @@ pub struct Entry {
     pub path: Vec<String>,
     pub optional: bool,
     pub custom: bool,
+    /// 重新扫描时从 winget list 自动补充的本机条目（保存在 custom.json，分类 auto）
+    #[serde(default)]
+    pub auto: bool,
     pub github: String,
     pub gh_asset: String,
     pub snap: Snap,
@@ -72,6 +75,9 @@ pub struct Catalog {
 pub struct CustomFile {
     pub entries: Vec<Entry>,
     pub categories: Vec<Category>,
+    /// 用户删除过的自动发现条目（winget id 小写），重新扫描时不再自动加回
+    #[serde(default)]
+    pub ignored: Vec<String>,
 }
 
 pub const DEFAULT_MIRRORS: &[&str] = &[
@@ -109,6 +115,8 @@ pub struct Settings {
     pub mirror_enabled: bool,
     pub auto_mirror: bool,
     pub mirrors: Vec<String>,
+    /// 重新扫描时把本机 winget list 里未收录的条目自动加入清单（分类：自动发现）
+    pub auto_discover: bool,
     /// Gitee 私人令牌（可选）：私有仓库读取 Release / 提高 API 限额；只保存在本机 settings.json
     pub gitee_token: String,
     #[serde(skip)]
@@ -124,6 +132,7 @@ impl Default for Settings {
             mirror_enabled: d_true(),
             auto_mirror: d_true(),
             mirrors: DEFAULT_MIRRORS.iter().map(|s| s.to_string()).collect(),
+            auto_discover: true,
             gitee_token: String::new(),
             dirty: false,
         }

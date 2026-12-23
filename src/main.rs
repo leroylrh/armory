@@ -128,6 +128,25 @@ fn run_selftest(args: &[String]) {
         ));
     }
 
+    // 3.5) 自动发现：本机 winget list 里未被 128 条内置清单认领的条目
+    let ignored = std::collections::HashSet::new();
+    let extras = state::discover_extra(&cat.entries, &scan.rows, &ignored);
+    log(format!("discover_extra: {} 条本机额外条目待自动加入（分类「自动发现」）", extras.len()));
+    for r in extras.iter().take(20) {
+        log(format!("  extra: {} | {} | ver={} avail={}", r.name, r.id, r.version, r.available));
+    }
+    if let Some(first) = extras.first() {
+        let mut ig: std::collections::HashSet<String> = std::collections::HashSet::new();
+        ig.insert(first.id.to_lowercase());
+        let after = state::discover_extra(&cat.entries, &scan.rows, &ig);
+        log(format!(
+            "discover_extra ignored self-check: ignore {} -> {} 条（期望 {} 条）",
+            first.id,
+            after.len(),
+            extras.len().saturating_sub(1)
+        ));
+    }
+
     // 4) 下载相关
     if with_dl {
         let mirrors: Vec<String> = model::DEFAULT_MIRRORS.iter().map(|s| s.to_string()).collect();

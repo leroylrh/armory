@@ -6,7 +6,7 @@
   <Package
       Name="软件管家"
       Manufacturer="JEDI-LEROY"
-      Version="1.2.0"
+      Version="1.3.0"
       UpgradeCode="5E7A5C1D-8B2F-4D63-9E1A-2C4F6B7D8A90"
       Scope="perMachine"
       Language="2052"

@@ -13,6 +13,7 @@
 | 模块 | 说明 |
 | --- | --- |
 | 清单与检测 | 内置 `assets/catalog.json`（128 条，来自本机扫描：winget list + 注册表卸载项 + PATH/目录），运行时重新检测：winget 列表 → 注册表 `match` 正则 → `path` 目录存在 / PATH 命中 |
+| 重新扫描 · 自动发现 | 每次重新扫描（启动时、点「重新扫描」、任务完成后）后，把 `winget list` 里 **未被 128 条内置清单认领** 的本机额外软件（Id 形如 `Publisher.Package`，过滤 ARP 残渣/反斜杠脏名/更新补丁）自动加入清单，分类「自动发现」，标记 `auto:true` 写回 `%APPDATA%\SoftwareHub\custom.json`（本机首次实测 +28 条：Inno Setup、VC++ 各版本 Redistributable、UI.Xaml 运行时、Windows SDK…，其中部分还能直接「更新到 x.y.z」）。已新增的不会重复；在卡片上点「删除」会记入 `custom.ignored`，以后扫描不再加回（设置页可「恢复全部」）；设置页可关闭该功能 |
 | 分类与筛选 | 左侧：全部软件 / 可更新 / 已安装 / 待安装（可选）/ 环境配置 + 12 个分类；顶部实时搜索（名称、winget ID、描述） |
 | 一键操作 | 「一键更新 (N)」「一键安装缺失 (N)」按任务队列批量下发；单卡片支持 安装 / 更新 / 修复安装（`--force`）/ 官网 / GitHub / 加速下载 / 环境变量 / 删除（自定义条目） |
 | GitHub 链接 + 加速 | 42 个条目附 GitHub 仓库链接（卡片上的 `GitHub` 按钮）；其中 14 个带 Release 资产正则，点「加速下载 / 多线程下载新版」→ 查最新 Release → 候选通道并发测速 → **多线程分块下载** → 自动启动安装器或打开下载目录 |
@@ -36,13 +37,13 @@
 | **新增条目 · 浅色** | **环境配置 · 浅色** |
 | ![新增条目](shots/ui-add-light.png) | ![环境配置](shots/ui-env-light.png) |
 
-## 产物（v1.2.0）
+## 产物（v1.3.0）
 
 | 文件 | 说明 |
 | --- | --- |
-| `dist\软件管家-1.2.0-x64.msi` | **Windows Installer 安装包**（WiX v5 构建）：按机器安装到 `C:\Program Files\SoftwareHub`，需管理员（UAC）；「应用和功能」显示 `软件管家 1.2.0`（带图标），支持同 UpgradeCode 的后续版本原地升级 |
-| `dist\软件管家-Setup-1.2.0.exe` | Inno Setup 6.7 安装向导（LZMA2，简体中文界面）；与旧版同 AppId，可直接覆盖升级；按用户安装免管理员 |
-| `dist\SoftwareHub-1.2.0-便携版.exe` | 绿色单文件版（不解压、不写注册表） |
+| `dist\软件管家-1.3.0-x64.msi` | **Windows Installer 安装包**（WiX v5 构建）：按机器安装到 `C:\Program Files\SoftwareHub`，需管理员（UAC）；「应用和功能」显示 `软件管家 1.3.0`（带图标），支持同 UpgradeCode 的后续版本原地升级 |
+| `dist\软件管家-Setup-1.3.0.exe` | Inno Setup 6.7 安装向导（LZMA2，简体中文界面）；与旧版同 AppId，可直接覆盖升级；按用户安装免管理员 |
+| `dist\SoftwareHub-1.3.0-便携版.exe` | 绿色单文件版（不解压、不写注册表） |
 | `installer.wxs` | WiX 源文件：组件 / 快捷方式 / 图标 / 升级规则 |
 | `installer.iss` + `assets\ChineseSimplified.isl` | Inno Setup 脚本与简体中文语言文件 |
 | `assets\catalog.json` | 清单数据（由 `..\软件管家\tools\build_catalog.py` 生成并同步） |
@@ -68,8 +69,8 @@
 
 - 清单数据：编译时内嵌 `assets/catalog.json`（离线可用）。
 - 用户数据目录：`%APPDATA%\SoftwareHub\`
-  - `settings.json`：主题、并发、下载线程、镜像开关与列表
-  - `custom.json`：自定义条目与自定义分类
+  - `settings.json`：主题、并发、下载线程、镜像开关与列表、自动发现开关（`auto_discover`）、Gitee 令牌
+  - `custom.json`：自定义条目、自定义分类（含「自动发现」）、`ignored`（删除过的自动发现条目 winget id，重新扫描不再加回）
 - 下载目录：`%USERPROFILE%\Downloads\SoftwareHub\`
 - 环境变量写回位置：`HKCU\Environment`（用户级，新开终端生效）
 
@@ -94,11 +95,11 @@ D:\python\Python312\python.exe ..\软件管家\tools\build_catalog.py
 cargo build --release
 
 # 3) 打 MSI 安装包（WiX v5）
-wix build installer.wxs -arch x64 -o "dist\软件管家-1.2.0-x64.msi"
+wix build installer.wxs -arch x64 -o "dist\软件管家-1.3.0-x64.msi"
 
 # 4) 打 Inno Setup 安装向导（简体中文）
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer.iss
-# 产物: dist\软件管家-Setup-1.2.0.exe
+# 产物: dist\软件管家-Setup-1.3.0.exe
 ```
 
 > 版本号需同步修改 5 处：`Cargo.toml`、`build.rs`（ProductVersion/FileVersion）、`src\ui.rs`（`VERSION`）、`installer.iss`（`MyAppVersion`/`VersionInfoVersion`）与 `installer.wxs`（`Package Version`，以及 `-o` 输出名）。`assets\ChineseSimplified.isl` 取自 Inno Setup 官方仓库 `jrsoftware/issrc` 的 `Files/Languages/ChineseSimplified.isl`。

@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 pub const ICON_RGBA: &[u8] = include_bytes!("../assets/icon_256.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.2.0";
+pub const VERSION: &str = "1.3.0";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
@@ -390,6 +390,68 @@ impl App {
             }
         }
         self.categories = cats;
+    }
+
+    /// 重新扫描完成后：把本机 winget list 里未收录的软件自动加入清单（分类「自动发现」），写回 custom.json。
+    /// 被用户删除过的条目记在 custom.ignored 里，不会再加回。
+    fn absorb_discovered(&mut self) {
+        if !self.settings.auto_discover {
+            return;
+        }
+        let Some(scan) = self.scan.as_ref() else { return };
+        let ignored: HashSet<String> = self.custom.ignored.iter().map(|s| s.to_lowercase()).collect();
+        let extras = state::discover_extra(&self.entries, &scan.rows, &ignored);
+        if extras.is_empty() {
+            return;
+        }
+        const AUTO_CAT: &str = "auto-discovered";
+        if !self.custom.categories.iter().any(|c| c.id == AUTO_CAT) {
+            self.custom.categories.push(Category {
+                id: AUTO_CAT.into(),
+                name: "自动发现".into(),
+                icon: "自".into(),
+                desc: "重新扫描时从 winget list 自动补充的本机额外条目".into(),
+            });
+        }
+        let mut added = 0usize;
+        for r in &extras {
+            let id = format!("auto-{}", r.id.to_lowercase());
+            if self.entries.iter().any(|e| e.id == id) {
+                continue;
+            }
+            self.custom.entries.push(Entry {
+                id: id.clone(),
+                name: r.name.clone(),
+                category: AUTO_CAT.into(),
+                desc: format!(
+                    "重新扫描自动发现 · winget {} · 当前版本 {}",
+                    r.id,
+                    if r.version.is_empty() { "未知" } else { r.version.as_str() }
+                ),
+                winget: r.id.clone(),
+                custom: true,
+                auto: true,
+                ..Default::default()
+            });
+            if let Some(scan) = self.scan.as_mut() {
+                scan.snaps.insert(
+                    id,
+                    Snap {
+                        installed: true,
+                        version: r.version.clone(),
+                        available: r.available.clone(),
+                        via: "winget".into(),
+                    },
+                );
+            }
+            added += 1;
+        }
+        if added == 0 {
+            return;
+        }
+        self.save_custom();
+        self.rebuild_entries();
+        self.toast(format!("重新扫描：自动新增 {} 个本机条目（分类「自动发现」）", added), ToastKind::Ok);
     }
 
     fn save_custom(&self) {
@@ -986,7 +1048,9 @@ impl App {
                     };
                     meta.push(format!("来源 {}", via));
                 }
-                if e.custom {
+                if e.auto {
+                    meta.push("自动发现".into());
+                } else if e.custom {
                     meta.push("自定义".into());
                 }
                 if !meta.is_empty() {
@@ -1114,10 +1178,20 @@ impl App {
                         self.submit_gh(e);
                     }
                     if do_delete {
+                        if e.auto && !e.winget.is_empty() {
+                            // 删除过的自动发现条目记入忽略名单：下次重新扫描不再自动加回
+                            let w = e.winget.to_lowercase();
+                            if !self.custom.ignored.iter().any(|x| x.eq_ignore_ascii_case(&w)) {
+                                self.custom.ignored.push(w);
+                            }
+                        }
                         self.custom.entries.retain(|x| x.id != e.id);
                         self.save_custom();
                         self.rebuild_entries();
-                        self.toast(format!("已删除自定义条目 {}", e.name), ToastKind::Info);
+                        self.toast(
+                            format!("已删除{}条目 {}（重新扫描不会再自动加回）", if e.auto { "自动发现" } else { "自定义" }, e.name),
+                            ToastKind::Info,
+                        );
                         self.rescan_flag.store(true, Ordering::Relaxed);
                     }
                 });
@@ -1533,6 +1607,7 @@ impl App {
                 .collect(),
             optional: true,
             custom: true,
+            auto: false,
             github: f.github.trim().to_string(),
             gh_asset: f.gh_asset.clone(),
             snap: Snap::default(),
@@ -1666,6 +1741,26 @@ impl App {
                             });
                     }
                 }
+
+                ui.add_space(10.0);
+                ui.label(bold("重新扫描", 13.5, pal.text));
+                ui.checkbox(
+                    &mut self.settings.auto_discover,
+                    reg("自动新增本机额外条目：扫描时把 winget list 里未收录的软件自动加入清单（分类「自动发现」）", 13.0, pal.text2),
+                );
+                ui.horizontal(|ui| {
+                    ui.label(reg(
+                        format!("已忽略 {} 条（删除过的自动发现条目，重新扫描不会再加回）", self.custom.ignored.len()),
+                        11.5,
+                        pal.muted,
+                    ));
+                    if !self.custom.ignored.is_empty() && button(ui, &pal, "恢复全部", Btn::Ghost).clicked() {
+                        self.custom.ignored.clear();
+                        self.save_custom();
+                        self.rescan_flag.store(true, Ordering::Relaxed);
+                        self.toast("已恢复被忽略的自动发现条目，正在重新扫描…", ToastKind::Info);
+                    }
+                });
 
                 ui.add_space(10.0);
                 ui.label(bold("性能", 13.5, pal.text));
@@ -2049,6 +2144,7 @@ impl eframe::App for App {
         while let Ok(data) = self.scan_rx.try_recv() {
             self.scan = Some(data);
             self.scanning = false;
+            self.absorb_discovered();
         }
         if self.rescan_flag.swap(false, Ordering::Relaxed) {
             self.trigger_scan();
