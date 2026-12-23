@@ -1746,7 +1746,7 @@ impl App {
                 ui.label(bold("重新扫描", 13.5, pal.text));
                 ui.checkbox(
                     &mut self.settings.auto_discover,
-                    reg("自动新增本机额外条目：扫描时把 winget list 里未收录的软件自动加入清单（分类「自动发现」）", 13.0, pal.text2),
+                    reg("自动新增本机额外条目：把 winget list 未收录的软件加入「自动发现」分类", 13.0, pal.text2),
                 );
                 ui.horizontal(|ui| {
                     ui.label(reg(
