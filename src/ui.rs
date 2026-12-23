@@ -81,6 +81,15 @@ enum ProbeState {
     Done(Vec<download::Probe>),
 }
 
+/// 设置弹窗的左侧导航页签
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsTab {
+    Appearance,
+    Download,
+    Repo,
+    Rescan,
+}
+
 /// 「从 Gitee Release 检查新版」的状态机
 enum UpdateState {
     Idle,
@@ -129,6 +138,7 @@ pub struct App {
     add_open: bool,
     add: AddForm,
     settings_open: bool,
+    settings_tab: SettingsTab,
     probe_state: ProbeState,
     probe_rx: Option<Receiver<Vec<download::Probe>>>,
 
@@ -181,11 +191,11 @@ fn button_w(ui: &mut Ui, pal: &Palette, label: &str, kind: Btn, width: f32) -> e
         Btn::Warn => (pal.warn_bg, Color32::TRANSPARENT, pal.warn),
         Btn::Danger => (pal.danger_bg, Color32::TRANSPARENT, pal.danger),
     };
-    let b = egui::Button::new(reg(label, 12.0, fg))
+    let b = egui::Button::new(reg(label, 12.5, fg))
         .fill(fill)
         .stroke(Stroke::new(1.0, stroke))
         .corner_radius(CornerRadius::same(9))
-        .min_size(Vec2::new(width, 26.0));
+        .min_size(Vec2::new(width, 28.0));
     ui.add(b)
 }
 
@@ -337,6 +347,7 @@ impl App {
             add_open: false,
             add: AddForm::default(),
             settings_open: false,
+            settings_tab: SettingsTab::Appearance,
             probe_state: ProbeState::Idle,
             probe_rx: None,
             update_state: UpdateState::Idle,
@@ -354,6 +365,21 @@ impl App {
                 "--open-settings" => {
                     app.settings_open = true;
                     app.settings_backup = app.settings.clone();
+                }
+                "--settings-tab-download" => {
+                    app.settings_open = true;
+                    app.settings_backup = app.settings.clone();
+                    app.settings_tab = SettingsTab::Download;
+                }
+                "--settings-tab-repo" => {
+                    app.settings_open = true;
+                    app.settings_backup = app.settings.clone();
+                    app.settings_tab = SettingsTab::Repo;
+                }
+                "--settings-tab-rescan" => {
+                    app.settings_open = true;
+                    app.settings_backup = app.settings.clone();
+                    app.settings_tab = SettingsTab::Rescan;
                 }
                 "--open-add" => app.add_open = true,
                 "--open-jobs" => app.jobs_open = true,
@@ -1628,181 +1654,236 @@ impl App {
         Ok(())
     }
 
-    // ------------------------------------------------------------------ 设置
+// ------------------------------------------------------------------ 设置
     fn settings_modal(&mut self, ctx: &egui::Context) {
         let pal = self.pal.clone();
+        let mut save_requested = false;
+        let mut cancel_requested = false;
+
         egui::Modal::new(egui::Id::new("settings_modal")).show(ctx, |ui| {
-            ui.set_width(600.0);
-            ui.label(bold("设置", 18.0, pal.text));
-            ui.add_space(6.0);
-            ScrollArea::vertical().max_height(560.0).show(ui, |ui| {
-                ui.label(bold("外观", 13.5, pal.text));
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    for (mode, label) in [("light", "浅色 · 清新薄荷"), ("dark", "深色 · 深林夜色"), ("system", "跟随系统")] {
-                        if seg_button(ui, &pal, label, &self.settings.theme == mode, 168.0) && self.settings.theme != mode {
-                            self.settings.theme = mode.to_string();
-                            self.settings.dirty = true;
-                            self.refresh_theme(ctx);
-                        }
-                    }
-                });
+            ui.set_width(760.0);
 
-                // ---------------- 项目仓库与自更新 ----------------
-                ui.add_space(10.0);
-                ui.label(bold("项目仓库与更新", 13.5, pal.text));
-                ui.horizontal(|ui| {
-                    ui.label(reg(format!("当前版本 v{}", VERSION), 12.5, pal.text2));
-                    ui.label(reg("·", 12.5, pal.muted));
-                    ui.label(reg("Gitee 仓库：", 12.5, pal.muted));
-                    let link = ui
-                        .add(egui::Label::new(mono(selfupdate::REPO_URL, 12.0, pal.accent)).sense(Sense::click()))
-                        .on_hover_text("点击在浏览器打开项目仓库");
-                    if link.clicked() {
-                        util::open_url(selfupdate::REPO_URL);
+            // ---------- 标题栏 ----------
+            ui.horizontal(|ui| {
+                let (c0, c1) = pal.chip[0];
+                cat_chip(ui, "设", c0, c1, 36.0);
+                ui.add_space(2.0);
+                ui.vertical(|ui| {
+                    ui.label(bold("设置", 20.0, pal.text));
+                    ui.label(reg("外观 · 下载与加速 · 项目与更新 · 重新扫描，更改即时预览", 12.0, pal.muted));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let b = egui::Button::new(bold("×", 18.0, pal.muted))
+                        .fill(Color32::TRANSPARENT)
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(9))
+                        .min_size(Vec2::splat(30.0));
+                    if ui.add(b).on_hover_text("关闭（不保存）").clicked() {
+                        cancel_requested = true;
                     }
                 });
-                ui.horizontal(|ui| {
-                    if button(ui, &pal, "打开项目仓库 ↗", Btn::Ghost).clicked() {
-                        util::open_url(selfupdate::REPO_URL);
-                    }
-                    if button(ui, &pal, "打开发布页 ↗", Btn::Ghost).clicked() {
-                        util::open_url(&selfupdate::releases_page_url());
-                    }
-                    let checking = matches!(self.update_state, UpdateState::Checking);
-                    let label = if checking { "正在检查…" } else { "检查 Gitee Release 新版" };
-                    if button(ui, &pal, label, Btn::Primary).clicked() && !checking {
-                        self.start_update_check(ctx);
-                    }
-                    if self.update_state.newer().is_some() && button(ui, &pal, "查看新版本", Btn::Warn).clicked() {
-                        self.update_open = true;
-                    }
-                });
-                ui.add_space(4.0);
-                ui.label(reg("Gitee 私人令牌（可选，仅保存在本机 settings.json）：公开仓库留空即可；私有仓库读取 Release / 遇到 API 限流时填写", 11.5, pal.muted));
-                let token_resp = ui.add(
-                    egui::TextEdit::singleline(&mut self.settings.gitee_token)
-                        .password(true)
-                        .hint_text("私人令牌（gitee.com → 设置 → 私人令牌）")
-                        .desired_width(f32::INFINITY),
-                );
-                if token_resp.changed() {
-                    self.settings.dirty = true;
-                }
-                // 检查结果回显
-                match &self.update_state {
-                    UpdateState::Idle => {}
-                    UpdateState::Checking => {
-                        ui.label(reg("正在查询 Gitee Release / 标签…", 12.0, pal.muted));
-                    }
-                    UpdateState::Done(Ok(info)) => {
-                        egui::Frame::new()
-                            .fill(pal.panel_hover)
-                            .corner_radius(CornerRadius::same(10))
-                            .inner_margin(Margin::same(10))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    if selfupdate::is_newer(&info.version, VERSION) {
-                                        pill(ui, "发现新版本", pal.warn_bg, pal.warn);
-                                        ui.label(bold(format!("v{}（当前 v{}）", info.version, VERSION), 12.5, pal.text));
-                                    } else {
-                                        pill(ui, "已是最新", pal.ok_bg, pal.ok);
-                                        ui.label(reg(format!("远端最新 {} · 当前 v{}", info.tag, VERSION), 12.5, pal.text2));
-                                    }
-                                });
-                                ui.label(reg(
-                                    format!(
-                                        "来源：{} · 标签 {} · 资产 {} 个{}",
-                                        info.source,
-                                        info.tag,
-                                        info.assets.len(),
-                                        if info.published_at.is_empty() { String::new() } else { format!(" · 发布于 {}", info.published_at.replace('T', " ").trim_end_matches('Z')) }
-                                    ),
-                                    11.5,
-                                    pal.muted,
-                                ));
+            });
+            ui.add_space(12.0);
+
+            // ---------- 左侧导航 + 右侧内容 ----------
+            let body_h = 452.0;
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                egui::Frame::new()
+                    .fill(pal.panel_hover)
+                    .stroke(Stroke::new(1.0, pal.border))
+                    .corner_radius(CornerRadius::same(14))
+                    .inner_margin(Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.set_width(156.0);
+                        ui.set_height(body_h - 16.0);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 4.0;
+                            let tabs: [(SettingsTab, &str, &str); 4] = [
+                                (SettingsTab::Appearance, "外", "外观"),
+                                (SettingsTab::Download, "下", "下载与加速"),
+                                (SettingsTab::Repo, "新", "项目与更新"),
+                                (SettingsTab::Rescan, "扫", "重新扫描"),
+                            ];
+                            let has_new = self.update_state.newer().is_some();
+                            for (tab, icon, title) in tabs {
+                                let badge = if tab == SettingsTab::Repo && has_new { Some("新") } else { None };
+                                if settings_tab_btn(ui, &pal, self.settings_tab == tab, icon, title, badge) {
+                                    self.settings_tab = tab;
+                                }
+                            }
+                            ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                                ui.label(reg(format!("软件管家 v{}", VERSION), 11.0, pal.muted));
                             });
-                    }
-                    UpdateState::Done(Err(e)) if e.contains("尚无") => {
-                        ui.horizontal(|ui| {
-                            pill(ui, "已是最新", pal.ok_bg, pal.ok);
-                            ui.label(reg(format!("{}，当前 v{} 即最新版本", e, VERSION), 12.0, pal.text2));
                         });
-                    }
-                    UpdateState::Done(Err(e)) => {
-                        egui::Frame::new()
-                            .fill(pal.danger_bg)
-                            .corner_radius(CornerRadius::same(10))
-                            .inner_margin(Margin::same(10))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.label(reg(format!("检查失败：{}", e), 11.5, pal.danger));
-                            });
-                    }
-                }
-
-                ui.add_space(10.0);
-                ui.label(bold("重新扫描", 13.5, pal.text));
-                ui.checkbox(
-                    &mut self.settings.auto_discover,
-                    reg("自动新增本机额外条目：把 winget list 未收录的软件加入「自动发现」分类", 13.0, pal.text2),
-                );
-                ui.horizontal(|ui| {
-                    ui.label(reg(
-                        format!("已忽略 {} 条（删除过的自动发现条目，重新扫描不会再加回）", self.custom.ignored.len()),
-                        11.5,
-                        pal.muted,
-                    ));
-                    if !self.custom.ignored.is_empty() && button(ui, &pal, "恢复全部", Btn::Ghost).clicked() {
-                        self.custom.ignored.clear();
-                        self.save_custom();
-                        self.rescan_flag.store(true, Ordering::Relaxed);
-                        self.toast("已恢复被忽略的自动发现条目，正在重新扫描…", ToastKind::Info);
-                    }
-                });
-
-                ui.add_space(10.0);
-                ui.label(bold("性能", 13.5, pal.text));
-                ui.add(egui::Slider::new(&mut self.settings.concurrency, 1..=4).text("任务并发数（同时安装/更新）"));
-                ui.label(reg("winget 安装器可能互相抢锁，建议 1~2 并发。", 11.5, pal.muted));
-                ui.add(egui::Slider::new(&mut self.settings.threads, 1..=16).text("下载线程数（多线程分块）"));
-                ui.label(reg("GitHub 下载按 Range 分块，块数 = 线程数 × 8（上限 64），慢块自动换通道重试。", 11.5, pal.muted));
-
-                ui.add_space(10.0);
-                ui.label(bold("GitHub 网络加速", 13.5, pal.text));
-                ui.checkbox(&mut self.settings.mirror_enabled, reg("启用镜像加速（仅作用于 github.com 下载 / Release 资产）", 13.0, pal.text2));
-                ui.checkbox(&mut self.settings.auto_mirror, reg("下载前并发测速，自动选最快通道（失败自动回退直连）", 13.0, pal.text2));
-                ui.add_space(4.0);
-                ui.label(reg("镜像前缀列表（按顺序尝试；下载时每个分块失败会换下一个通道）", 11.5, pal.muted));
-                let mut remove_idx: Option<usize> = None;
-                let mut mirrors = self.settings.mirrors.clone();
-                for (i, m) in mirrors.iter_mut().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(m).desired_width(420.0).font(FontId::new(12.5, FontFamily::Monospace)));
-                        if ui.add(egui::Button::new(reg("删除", 12.0, pal.danger)).fill(pal.danger_bg).corner_radius(CornerRadius::same(8))).clicked() {
-                            remove_idx = Some(i);
-                        }
                     });
-                }
-                if let Some(i) = remove_idx {
-                    self.settings.mirrors.remove(i);
+                ui.add_space(14.0);
+                ScrollArea::vertical()
+                    .id_salt("settings_body")
+                    .auto_shrink([false, false])
+                    .max_height(body_h)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.vertical(|ui| {
+                            ui.set_width((ui.available_width() - 8.0).max(200.0));
+                            ui.spacing_mut().item_spacing.y = 9.0;
+                            match self.settings_tab {
+                                SettingsTab::Appearance => self.settings_tab_appearance(ctx, ui, &pal),
+                                SettingsTab::Download => self.settings_tab_download(ui, &pal),
+                                SettingsTab::Repo => self.settings_tab_repo(ctx, ui, &pal),
+                                SettingsTab::Rescan => self.settings_tab_rescan(ui, &pal),
+                            }
+                        });
+                    });
+            });
+
+            ui.add_space(12.0);
+            // ---------- 底部栏 ----------
+            egui::Frame::new()
+                .fill(pal.panel_hover)
+                .stroke(Stroke::new(1.0, pal.border))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::symmetric(14, 8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let dirty = self.settings.dirty;
+                        if dirty {
+                            pill(ui, "有未保存的更改", pal.warn_bg, pal.warn);
+                        } else {
+                            pill(ui, "已同步", pal.ok_bg, pal.ok);
+                        }
+                        ui.label(reg("配置保存于 %APPDATA%\\SoftwareHub\\settings.json", 11.5, pal.muted));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if button_w(ui, &pal, "保存并应用", Btn::Primary, 112.0).clicked() {
+                                save_requested = true;
+                            }
+                            if button_w(ui, &pal, "取消", Btn::Ghost, 72.0).clicked() {
+                                cancel_requested = true;
+                            }
+                        });
+                    });
+                });
+        });
+
+        if save_requested {
+            self.jobs.concurrency.store(self.settings.concurrency.max(1), Ordering::SeqCst);
+            self.settings.dirty = false;
+            self.save_settings();
+            self.refresh_theme(ctx);
+            self.settings_open = false;
+            self.toast("设置已保存", ToastKind::Ok);
+        } else if cancel_requested {
+            self.settings = self.settings_backup.clone();
+            self.refresh_theme(ctx);
+            self.settings_open = false;
+        }
+    }
+
+    // ---------- 设置 · 页签：外观 ----------
+    fn settings_tab_appearance(&mut self, ctx: &egui::Context, ui: &mut Ui, pal: &Palette) {
+        section_title(ui, pal, "主题外观", "选择界面配色；「跟随系统」会随 Windows 应用深浅色自动切换");
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            let w = ((ui.available_width() - 20.0) / 3.0).max(140.0);
+            let modes: [(&str, &str, &str, Option<Palette>); 3] = [
+                ("light", "清新薄荷", "浅色 · 明亮清爽", Some(theme::light())),
+                ("dark", "深林夜色", "深色 · 护眼沉静", Some(theme::dark())),
+                ("system", "跟随系统", "随 Windows 自动切换", None),
+            ];
+            for (mode, title, sub, tp) in modes {
+                let selected = self.settings.theme == mode;
+                if theme_card(ui, pal, w, 118.0, title, sub, tp.as_ref(), selected) && !selected {
+                    self.settings.theme = mode.to_string();
                     self.settings.dirty = true;
-                } else {
-                    self.settings.mirrors = mirrors;
+                    self.refresh_theme(ctx);
                 }
-                ui.horizontal(|ui| {
-                    if button(ui, &pal, "＋ 添加镜像", Btn::Ghost).clicked() {
-                        self.settings.mirrors.push("https://".into());
-                        self.settings.dirty = true;
-                    }
-                    if button(ui, &pal, "恢复默认列表", Btn::Ghost).clicked() {
-                        self.settings.mirrors = DEFAULT_MIRRORS.iter().map(|s| s.to_string()).collect();
-                        self.settings.dirty = true;
-                    }
+            }
+        });
+        ui.add_space(2.0);
+        settings_card(ui, pal, |ui| {
+            ui.horizontal(|ui| {
+                let (bg, fg, name) = if self.dark {
+                    (pal.accent_bg, pal.accent, "深林夜色（深色）")
+                } else {
+                    (pal.accent_bg, pal.accent, "清新薄荷（浅色）")
+                };
+                pill(ui, "当前生效", bg, fg);
+                ui.label(bold(name, 13.0, pal.text));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(mono(hex(pal.accent), 12.0, pal.text2));
+                    ui.label(reg("强调色", 11.5, pal.muted));
+                    ui.add_space(10.0);
+                    ui.label(mono(hex(pal.bg), 12.0, pal.text2));
+                    ui.label(reg("背景", 11.5, pal.muted));
+                });
+            });
+            // 迷你配色条
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for &(bg, _) in pal.chip.iter() {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(26.0, 10.0), Sense::hover());
+                    ui.painter().rect_filled(rect, CornerRadius::same(5), bg);
+                }
+                ui.label(reg("分类标签配色会随主题自动适配", 11.5, pal.muted));
+            });
+        });
+    }
+
+    // ---------- 设置 · 页签：下载与加速 ----------
+    fn settings_tab_download(&mut self, ui: &mut Ui, pal: &Palette) {
+        section_title(ui, pal, "任务与线程", "影响安装 / 更新队列以及所有多线程分块下载");
+        settings_card(ui, pal, |ui| {
+            if setting_row(
+                ui,
+                pal,
+                "任务并发数",
+                "同时进行的安装 / 更新任务数（1–4）。winget 安装器可能互相抢锁，建议 1~2。",
+                |ui| stepper(ui, pal, &mut self.settings.concurrency, 1, 4),
+            ) {
+                self.settings.dirty = true;
+            }
+            ui.separator();
+            if setting_row(
+                ui,
+                pal,
+                "下载线程数",
+                "多线程分块下载（GitHub / Gitee 资产）使用的线程数（1–16），块数 = 线程数 × 8（上限 64），慢块自动换通道重试。",
+                |ui| stepper(ui, pal, &mut self.settings.threads, 1, 16),
+            ) {
+                self.settings.dirty = true;
+            }
+        });
+
+        section_title(ui, pal, "GitHub 镜像加速", "github.com 的下载 / Release 资产先走镜像前缀，全部失败回退直连");
+        settings_card(ui, pal, |ui| {
+            if setting_row(
+                ui,
+                pal,
+                "启用镜像加速",
+                "仅作用于 github.com 下载 / Release 资产，其他域名直连。",
+                |ui| toggle_switch(ui, pal, &mut self.settings.mirror_enabled),
+            ) {
+                self.settings.dirty = true;
+            }
+            ui.separator();
+            if setting_row(
+                ui,
+                pal,
+                "自动测速选最快通道",
+                "下载前并发探测所有通道（最多 4.5 秒），按实测速度排序，失败自动回退直连。",
+                |ui| toggle_switch(ui, pal, &mut self.settings.auto_mirror),
+            ) {
+                self.settings.dirty = true;
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label(bold("镜像列表", 13.5, pal.text));
+                pill(ui, &format!("{} 个", self.settings.mirrors.len()), pal.accent_bg, pal.accent);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let probing = matches!(self.probe_state, ProbeState::Running);
                     let label = if probing { "正在测速…" } else { "测速" };
-                    if button(ui, &pal, label, Btn::Primary).clicked() && !probing {
+                    if button_w(ui, pal, label, Btn::Primary, 84.0).clicked() && !probing {
                         let list: Vec<String> = self
                             .settings
                             .mirrors
@@ -1818,68 +1899,280 @@ impl App {
                             let _ = tx.send(res);
                         });
                     }
-                    ui.label(reg("并发下载 256KB 探测文件，测连接延迟与速度", 11.5, pal.muted));
+                    if button_w(ui, pal, "恢复默认", Btn::Ghost, 84.0).clicked() {
+                        self.settings.mirrors = DEFAULT_MIRRORS.iter().map(|s| s.to_string()).collect();
+                        self.settings.dirty = true;
+                    }
+                    if button_w(ui, pal, "＋ 添加", Btn::Ghost, 84.0).clicked() {
+                        self.settings.mirrors.push("https://".into());
+                        self.settings.dirty = true;
+                    }
                 });
-                match &self.probe_state {
-                    ProbeState::Done(res) => {
-                        egui::Frame::new()
-                            .fill(pal.panel_hover)
-                            .corner_radius(CornerRadius::same(10))
-                            .inner_margin(Margin::same(10))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                for p in res {
-                                    ui.horizontal(|ui| {
-                                        if p.ok {
-                                            pill(ui, "可用", pal.ok_bg, pal.ok);
-                                        } else {
-                                            pill(ui, "失败", pal.danger_bg, pal.danger);
-                                        }
-                                        ui.label(mono(p.label.clone(), 12.0, pal.text));
-                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            if p.ok {
-                                                ui.label(reg(format!("{} ms · {}", p.ms, util::fmt_speed(p.bps)), 11.5, pal.text2));
-                                            } else {
-                                                let e = if p.err.chars().count() > 44 {
-                                                    format!("{}…", p.err.chars().take(44).collect::<String>())
-                                                } else {
-                                                    p.err.clone()
-                                                };
-                                                ui.label(reg(e, 11.0, pal.muted));
-                                            }
-                                        });
-                                    });
-                                }
-                                ui.label(reg("测速仅供参考；下载时仍会自动测速并回退。", 11.0, pal.muted));
-                            });
-                    }
-                    ProbeState::Running => {
-                        ui.label(reg("正在并发测速所有镜像…", 12.0, pal.muted));
-                    }
-                    ProbeState::Idle => {}
-                }
-
             });
-            ui.add_space(8.0);
-            ui.separator();
+            let mut remove_idx: Option<usize> = None;
+            egui::Frame::new()
+                .fill(pal.input_bg)
+                .stroke(Stroke::new(1.0, pal.border))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::symmetric(8, 6))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ScrollArea::vertical()
+                        .id_salt("mirrors_list")
+                        .max_height(160.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            let row_w = ui.available_width();
+                            for (i, m) in self.settings.mirrors.iter_mut().enumerate() {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    ui.add_sized([22.0, DEL_BTN], egui::Label::new(reg(format!("{:02}", i + 1), 11.0, pal.muted)));
+                                    if ui
+                                        .add_sized(
+                                            [row_w - 22.0 - DEL_BTN - 18.0, DEL_BTN],
+                                            egui::TextEdit::singleline(m)
+                                                .frame(false)
+                                                .font(FontId::new(12.5, FontFamily::Monospace)),
+                                        )
+                                        .changed()
+                                    {
+                                        self.settings.dirty = true;
+                                    }
+                                    let del = egui::Button::new(bold("×", 16.0, pal.muted))
+                                        .fill(Color32::TRANSPARENT)
+                                        .stroke(Stroke::NONE)
+                                        .corner_radius(CornerRadius::same(8))
+                                        .min_size(Vec2::splat(DEL_BTN));
+                                    if ui.add(del).on_hover_text("删除该镜像").clicked() {
+                                        remove_idx = Some(i);
+                                    }
+                                });
+                            }
+                        });
+                });
+            if let Some(i) = remove_idx {
+                self.settings.mirrors.remove(i);
+                self.settings.dirty = true;
+            }
+            match &self.probe_state {
+                ProbeState::Done(res) => {
+                    egui::Frame::new()
+                        .fill(pal.panel_hover)
+                        .corner_radius(CornerRadius::same(12))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(bold("测速结果", 12.5, pal.text));
+                            ui.add_space(2.0);
+                            for p in res {
+                                ui.horizontal(|ui| {
+                                    if p.ok {
+                                        pill(ui, "可用", pal.ok_bg, pal.ok);
+                                    } else {
+                                        pill(ui, "失败", pal.danger_bg, pal.danger);
+                                    }
+                                    ui.label(mono(shorten(&p.label, 46), 12.0, pal.text));
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if p.ok {
+                                            ui.label(reg(util::fmt_speed(p.bps), 12.0, pal.accent));
+                                            ui.add_sized([66.0, 18.0], egui::Label::new(bold(format!("{} ms", p.ms), 12.0, pal.text)).halign(Align::RIGHT));
+                                        } else {
+                                            ui.label(reg(shorten(&p.err, 40), 11.0, pal.muted));
+                                        }
+                                    });
+                                });
+                            }
+                            ui.label(reg("仅供参考：下载时仍会按实测重新排序，并自动回退。", 11.0, pal.muted));
+                        });
+                }
+                ProbeState::Running => {
+                    ui.horizontal(|ui| {
+                        pill(ui, "测速中", pal.sky_bg, pal.sky);
+                        ui.label(reg("正在并发下载 256KB 探测文件，测连接延迟与速度…", 12.0, pal.muted));
+                    });
+                }
+                ProbeState::Idle => {}
+            }
+        });
+    }
+
+    // ---------- 设置 · 页签：项目与更新 ----------
+    fn settings_tab_repo(&mut self, ctx: &egui::Context, ui: &mut Ui, pal: &Palette) {
+        section_title(ui, pal, "项目与更新", "通过 Gitee 仓库的 Release（发行版）检查软件管家自身的新版本");
+        settings_card(ui, pal, |ui| {
             ui.horizontal(|ui| {
-                ui.label(reg("配置文件：%APPDATA%\\SoftwareHub\\settings.json", 11.0, pal.muted));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if button(ui, &pal, "保存并应用", Btn::Primary).clicked() {
-                        self.jobs.concurrency.store(self.settings.concurrency.max(1), Ordering::SeqCst);
-                        self.save_settings();
-                        self.refresh_theme(ctx);
-                        self.settings_open = false;
-                        self.toast("设置已保存", ToastKind::Ok);
+                let (c0, c1) = pal.chip[1];
+                cat_chip(ui, "管", c0, c1, 42.0);
+                ui.add_space(2.0);
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(bold("软件管家", 16.0, pal.text));
+                        pill(ui, &format!("v{}", VERSION), pal.accent_bg, pal.accent);
+                    });
+                    let link = ui
+                        .add(egui::Label::new(mono(selfupdate::REPO_URL, 12.0, pal.accent)).sense(Sense::click()))
+                        .on_hover_text("点击在浏览器打开项目仓库");
+                    if link.clicked() {
+                        util::open_url(selfupdate::REPO_URL);
                     }
-                    if button(ui, &pal, "取消", Btn::Ghost).clicked() {
-                        self.settings = self.settings_backup.clone();
-                        self.refresh_theme(ctx);
-                        self.settings_open = false;
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if let Some(info) = self.update_state.newer() {
+                        if button_w(ui, pal, &format!("查看新版 v{}", info.version), Btn::Warn, 112.0).clicked() {
+                            self.update_open = true;
+                        }
+                    }
+                    let checking = matches!(self.update_state, UpdateState::Checking);
+                    let label = if checking { "正在检查…" } else { "检查新版" };
+                    if button_w(ui, pal, label, Btn::Primary, 96.0).clicked() && !checking {
+                        self.start_update_check(ctx);
+                    }
+                });
+            });
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                if button_w(ui, pal, "打开仓库 ↗", Btn::Ghost, 92.0).clicked() {
+                    util::open_url(selfupdate::REPO_URL);
+                }
+                if button_w(ui, pal, "打开发布页 ↗", Btn::Ghost, 98.0).clicked() {
+                    util::open_url(&selfupdate::releases_page_url());
+                }
+                ui.label(reg("Gitee Release → 标签 API → git ls-remote 依次兜底", 11.5, pal.muted));
+            });
+            match &self.update_state {
+                UpdateState::Idle => {}
+                UpdateState::Checking => {
+                    ui.horizontal(|ui| {
+                        pill(ui, "检查中", pal.sky_bg, pal.sky);
+                        ui.label(reg("正在查询 Gitee Release / 标签…", 12.0, pal.muted));
+                    });
+                }
+                UpdateState::Done(Ok(info)) => {
+                    egui::Frame::new()
+                        .fill(pal.panel_hover)
+                        .corner_radius(CornerRadius::same(12))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                if selfupdate::is_newer(&info.version, VERSION) {
+                                    pill(ui, "发现新版本", pal.warn_bg, pal.warn);
+                                    ui.label(bold(format!("v{}（当前 v{}）", info.version, VERSION), 12.5, pal.text));
+                                } else {
+                                    pill(ui, "已是最新", pal.ok_bg, pal.ok);
+                                    ui.label(reg(format!("远端最新 {} · 当前 v{}", info.tag, VERSION), 12.5, pal.text2));
+                                }
+                            });
+                            ui.label(reg(
+                                format!(
+                                    "来源：{} · 标签 {} · 资产 {} 个{}",
+                                    info.source,
+                                    info.tag,
+                                    info.assets.len(),
+                                    if info.published_at.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!(" · 发布于 {}", info.published_at.replace('T', " ").trim_end_matches('Z'))
+                                    }
+                                ),
+                                11.5,
+                                pal.muted,
+                            ));
+                        });
+                }
+                UpdateState::Done(Err(e)) if e.contains("尚无") => {
+                    ui.horizontal(|ui| {
+                        pill(ui, "已是最新", pal.ok_bg, pal.ok);
+                        ui.label(reg(format!("{}，当前 v{} 即最新版本", e, VERSION), 12.0, pal.text2));
+                    });
+                }
+                UpdateState::Done(Err(e)) => {
+                    egui::Frame::new()
+                        .fill(pal.danger_bg)
+                        .corner_radius(CornerRadius::same(12))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(reg(format!("检查失败：{}", e), 11.5, pal.danger));
+                        });
+                }
+            }
+        });
+
+        settings_card(ui, pal, |ui| {
+            let has = !self.settings.gitee_token.trim().is_empty();
+            egui::CollapsingHeader::new(reg(
+                format!("高级 · Gitee 私人令牌（{}）", if has { "已填写" } else { "可选，未填写" }),
+                12.5,
+                pal.text2,
+            ))
+            .id_salt("token_collapse")
+            .default_open(has)
+            .show(ui, |ui| {
+                ui.label(reg(
+                    "仓库公开时留空即可；仓库改为私有、或匿名调用 API 被限流（403）时填写。令牌只保存在本机 settings.json。",
+                    11.5,
+                    pal.muted,
+                ));
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.settings.gitee_token)
+                        .password(true)
+                        .hint_text("gitee.com → 设置 → 安全设置 → 私人令牌")
+                        .desired_width(f32::INFINITY),
+                );
+                if r.changed() {
+                    self.settings.dirty = true;
+                }
+            });
+        });
+    }
+
+    // ---------- 设置 · 页签：重新扫描 ----------
+    fn settings_tab_rescan(&mut self, ui: &mut Ui, pal: &Palette) {
+        section_title(ui, pal, "重新扫描与自动发现", "启动、点击「重新扫描」或任务完成后都会重新检测本机软件");
+        settings_card(ui, pal, |ui| {
+            if setting_row(
+                ui,
+                pal,
+                "自动新增本机额外条目",
+                "把 winget list 里未被内置清单认领的软件自动加入「自动发现」分类并写入 custom.json；内置清单不会被改动。",
+                |ui| toggle_switch(ui, pal, &mut self.settings.auto_discover),
+            ) {
+                self.settings.dirty = true;
+            }
+            ui.separator();
+            let auto_n = self.custom.entries.iter().filter(|e| e.auto).count();
+            let manual_n = self.custom.entries.iter().filter(|e| !e.auto).count();
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(bold("已发现的条目", 13.5, pal.text));
+                    ui.label(reg(
+                        format!("自动发现 {} 条 · 手动新增 {} 条 · 已忽略 {} 条", auto_n, manual_n, self.custom.ignored.len()),
+                        11.5,
+                        pal.muted,
+                    ));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if button_w(ui, pal, "立即重新扫描", Btn::Soft, 104.0).clicked() {
+                        self.trigger_scan();
+                    }
+                    if !self.custom.ignored.is_empty()
+                        && button_w(ui, pal, &format!("恢复全部（{}）", self.custom.ignored.len()), Btn::Ghost, 112.0).clicked()
+                    {
+                        self.custom.ignored.clear();
+                        self.save_custom();
+                        self.rescan_flag.store(true, Ordering::Relaxed);
+                        self.toast("已恢复被忽略的自动发现条目，正在重新扫描…", ToastKind::Info);
                     }
                 });
             });
         });
+        ui.label(reg(
+            "提示：在卡片上删除的自动发现条目会进入忽略名单，以后扫描不再加回；在这里可一键恢复全部。",
+            11.5,
+            pal.muted,
+        ));
     }
 
     // ------------------------------------------------------------------ 发现新版本
@@ -2023,6 +2316,284 @@ impl App {
                 }
             });
     }
+}
+
+// ---------------- 设置页专用小部件（统一控件尺寸） ----------------
+const CTL_H: f32 = 30.0; // 行内按钮 / 输入控件统一高度
+const STEP_BTN: f32 = 28.0; // 步进器按钮统一边长
+const DEL_BTN: f32 = 26.0; // 镜像行删除按钮统一边长
+const MIRROR_ROW_H: f32 = 30.0; // 镜像列表每行统一高度
+
+fn hex(c: Color32) -> String {
+    format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b())
+}
+
+fn shorten(s: &str, max: usize) -> String {
+    if s.chars().count() > max {
+        format!("{}…", s.chars().take(max.saturating_sub(1)).collect::<String>())
+    } else {
+        s.to_string()
+    }
+}
+
+/// 分组卡片：统一填充、描边、圆角与内边距
+fn settings_card(ui: &mut Ui, pal: &Palette, add: impl FnOnce(&mut Ui)) {
+    egui::Frame::new()
+        .fill(pal.panel)
+        .stroke(Stroke::new(1.0, pal.border))
+        .corner_radius(CornerRadius::same(14))
+        .inner_margin(Margin::same(14))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui);
+        });
+}
+
+fn section_title(ui: &mut Ui, pal: &Palette, title: &str, desc: &str) {
+    ui.label(bold(title, 15.0, pal.text));
+    if !desc.is_empty() {
+        ui.add(egui::Label::new(reg(desc, 12.0, pal.muted)).wrap());
+    }
+}
+
+/// 设置行：左侧标题 + 说明，右侧固定宽度区域放统一尺寸的控件；返回控件是否变更
+fn setting_row(
+    ui: &mut Ui,
+    pal: &Palette,
+    title: &str,
+    desc: &str,
+    right: impl FnOnce(&mut Ui) -> bool,
+) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        let ctrl_w = 128.0;
+        let avail = ui.available_width();
+        let text_w = (avail - ctrl_w - 10.0).max(120.0);
+        ui.allocate_ui_with_layout(Vec2::new(text_w, 0.0), Layout::top_down(Align::Min), |ui| {
+            ui.set_width(text_w);
+            ui.label(bold(title, 13.5, pal.text));
+            if !desc.is_empty() {
+                ui.add(egui::Label::new(reg(desc, 11.5, pal.muted)).wrap());
+            }
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            changed = right(ui);
+        });
+    });
+    changed
+}
+
+/// 自绘开关：统一 42×22
+fn toggle_switch(ui: &mut Ui, pal: &Palette, on: &mut bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(42.0, 22.0), Sense::click());
+    let clicked = resp.clicked();
+    if clicked {
+        *on = !*on;
+    }
+    let track = if resp.hovered() {
+        if *on { pal.accent_hover } else { pal.border_strong }
+    } else if *on {
+        pal.accent
+    } else {
+        pal.border_strong
+    };
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(11), track);
+    let r = 8.0;
+    let cx = if *on { rect.right() - r - 3.0 } else { rect.left() + r + 3.0 };
+    p.circle_filled(egui::pos2(cx, rect.center().y), r, Color32::WHITE);
+    let _ = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    clicked
+}
+
+/// 步进器：[−][ 数值 ][＋]，按钮统一 28×28，数值框统一 48×28；在 RTL 布局中调用
+fn stepper(ui: &mut Ui, pal: &Palette, val: &mut usize, min: usize, max: usize) -> bool {
+    let mut changed = false;
+    ui.spacing_mut().item_spacing.x = 4.0;
+    let plus_on = *val < max;
+    let plus = ui.add(
+        egui::Button::new(bold("＋", 13.0, if plus_on { pal.accent } else { pal.muted }))
+            .fill(if plus_on { pal.accent_bg } else { pal.panel_hover })
+            .stroke(Stroke::new(1.0, pal.border))
+            .corner_radius(CornerRadius::same(9))
+            .min_size(Vec2::splat(STEP_BTN)),
+    );
+    if plus.clicked() && *val < max {
+        *val += 1;
+        changed = true;
+    }
+    egui::Frame::new()
+        .fill(pal.input_bg)
+        .stroke(Stroke::new(1.0, pal.border))
+        .corner_radius(CornerRadius::same(9))
+        .inner_margin(Margin::symmetric(0, 0))
+        .show(ui, |ui| {
+            ui.set_width(46.0);
+            ui.set_height(STEP_BTN - 2.0);
+            ui.centered_and_justified(|ui| {
+                ui.label(bold(format!("{}", *val), 14.0, pal.text));
+            });
+        });
+    let minus_on = *val > min;
+    let minus = ui.add(
+        egui::Button::new(bold("−", 13.0, if minus_on { pal.accent } else { pal.muted }))
+            .fill(if minus_on { pal.accent_bg } else { pal.panel_hover })
+            .stroke(Stroke::new(1.0, pal.border))
+            .corner_radius(CornerRadius::same(9))
+            .min_size(Vec2::splat(STEP_BTN)),
+    );
+    if minus.clicked() && *val > min {
+        *val -= 1;
+        changed = true;
+    }
+    changed
+}
+
+/// 左侧导航项：统一宽高 140×38
+fn settings_tab_btn(
+    ui: &mut Ui,
+    pal: &Palette,
+    selected: bool,
+    icon: &str,
+    title: &str,
+    badge: Option<&str>,
+) -> bool {
+    let w = ui.available_width().max(140.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 38.0), Sense::click());
+    let p = ui.painter();
+    if selected {
+        p.rect_filled(rect, CornerRadius::same(10), pal.panel);
+        p.rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, pal.accent), egui::StrokeKind::Inside);
+    } else if resp.hovered() {
+        p.rect_filled(rect, CornerRadius::same(10), pal.panel);
+    }
+    let crect = Rect::from_center_size(egui::pos2(rect.left() + 22.0, rect.center().y), Vec2::splat(24.0));
+    let (bg, fg) = if selected { (pal.accent, pal.accent_text) } else { (pal.accent_bg, pal.accent) };
+    p.rect_filled(crect, CornerRadius::same(7), bg);
+    p.text(
+        crect.center(),
+        Align2::CENTER_CENTER,
+        icon,
+        FontId::new(12.0, FontFamily::Name("bold".into())),
+        fg,
+    );
+    p.text(
+        egui::pos2(rect.left() + 42.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        title,
+        FontId::new(13.0, if selected { FontFamily::Name("bold".into()) } else { FontFamily::Proportional }),
+        if selected { pal.text } else { pal.text2 },
+    );
+    if let Some(b) = badge {
+        let br = Rect::from_center_size(egui::pos2(rect.right() - 20.0, rect.center().y), Vec2::new(20.0, 16.0));
+        p.rect_filled(br, CornerRadius::same(8), pal.warn_bg);
+        p.text(br.center(), Align2::CENTER_CENTER, b, FontId::new(10.5, FontFamily::Name("bold".into())), pal.warn);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// 迷你窗口预览
+fn draw_mini_window(p: &egui::Painter, rect: Rect, radius: CornerRadius, tp: &Palette) {
+    p.rect_filled(rect, radius, tp.bg);
+    p.rect_stroke(rect, radius, Stroke::new(1.0, tp.border), egui::StrokeKind::Inside);
+    let sb = Rect::from_min_size(rect.min, Vec2::new(26.0, rect.height()));
+    p.rect_filled(
+        sb,
+        CornerRadius { nw: radius.nw, sw: radius.sw, ne: 0, se: 0 },
+        tp.sidebar,
+    );
+    for i in 0..4 {
+        let c = egui::pos2(sb.center().x, sb.top() + 12.0 + i as f32 * 11.0);
+        p.circle_filled(c, if i == 0 { 3.2 } else { 2.4 }, if i == 0 { tp.accent } else { tp.border_strong });
+    }
+    let x0 = sb.right() + 8.0;
+    for i in 0..2 {
+        let cr = Rect::from_min_size(
+            egui::pos2(x0 + i as f32 * 46.0, rect.top() + 10.0),
+            Vec2::new(40.0, rect.height() - 20.0),
+        );
+        p.rect_filled(cr, CornerRadius::same(6), tp.panel);
+        p.rect_stroke(cr, CornerRadius::same(6), Stroke::new(1.0, tp.border), egui::StrokeKind::Inside);
+        let bar = Rect::from_min_size(cr.min + Vec2::new(6.0, 8.0), Vec2::new(16.0, 4.0));
+        p.rect_filled(bar, CornerRadius::same(2), tp.accent);
+        let bar2 = Rect::from_min_size(cr.min + Vec2::new(6.0, 18.0), Vec2::new(26.0, 3.0));
+        p.rect_filled(bar2, CornerRadius::same(2), tp.border_strong);
+    }
+}
+
+/// 主题选择卡片：统一尺寸 w×h，selected 高亮边框 + 勾选角标
+fn theme_card(
+    ui: &mut Ui,
+    pal: &Palette,
+    w: f32,
+    h: f32,
+    title: &str,
+    sub: &str,
+    preview: Option<&Palette>,
+    selected: bool,
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    let p = ui.painter();
+    let r = CornerRadius::same(14);
+    if selected {
+        p.rect_filled(rect, r, pal.accent_bg);
+    } else if resp.hovered() {
+        p.rect_filled(rect, r, pal.panel_hover);
+    }
+    let stroke = if selected {
+        Stroke::new(2.0, pal.accent)
+    } else if resp.hovered() {
+        Stroke::new(1.0, pal.accent_hover)
+    } else {
+        Stroke::new(1.0, pal.border_strong)
+    };
+    p.rect_stroke(rect, r, stroke, egui::StrokeKind::Inside);
+
+    let prev = Rect::from_min_size(rect.min + Vec2::new(10.0, 10.0), Vec2::new(w - 20.0, 60.0));
+    match preview {
+        Some(tp) => draw_mini_window(p, prev, CornerRadius::same(8), tp),
+        None => {
+            let lp = theme::light();
+            let dp = theme::dark();
+            let half = prev.width() / 2.0;
+            let left = Rect::from_min_size(prev.min, Vec2::new(half, prev.height()));
+            let right = Rect::from_min_size(prev.min + Vec2::new(half, 0.0), Vec2::new(half, prev.height()));
+            p.rect_filled(left, CornerRadius { nw: 8, sw: 8, ne: 0, se: 0 }, lp.bg);
+            p.rect_filled(right, CornerRadius { nw: 0, sw: 0, ne: 8, se: 8 }, dp.bg);
+            p.line_segment(
+                [egui::pos2(prev.center().x, prev.top() + 2.0), egui::pos2(prev.center().x, prev.bottom() - 2.0)],
+                Stroke::new(1.0, pal.border_strong),
+            );
+            p.circle_filled(egui::pos2(prev.left() + 14.0, prev.center().y), 8.0, lp.accent);
+            p.circle_filled(egui::pos2(prev.right() - 14.0, prev.center().y), 8.0, dp.accent);
+            p.rect_stroke(prev, CornerRadius::same(8), Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+        }
+    }
+    p.text(
+        egui::pos2(rect.left() + 12.0, rect.top() + 82.0),
+        Align2::LEFT_CENTER,
+        title,
+        FontId::new(13.5, FontFamily::Name("bold".into())),
+        if selected { pal.accent } else { pal.text },
+    );
+    p.text(
+        egui::pos2(rect.left() + 12.0, rect.top() + 101.0),
+        Align2::LEFT_CENTER,
+        sub,
+        FontId::new(11.0, FontFamily::Proportional),
+        pal.muted,
+    );
+    if selected {
+        let c = egui::pos2(rect.right() - 16.0, rect.top() + 16.0);
+        p.circle_filled(c, 8.0, pal.accent);
+        p.add(egui::Shape::line(
+            vec![c + Vec2::new(-3.6, 0.4), c + Vec2::new(-1.0, 3.0), c + Vec2::new(3.8, -2.8)],
+            Stroke::new(1.8, pal.accent_text),
+        ));
+    }
+    let clicked = resp.clicked();
+    let _ = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    clicked
 }
 
 fn nav_item(ui: &mut Ui, pal: &Palette, selected: bool, label: &str, trailing: &str, dot: Color32, _small: bool) -> bool {
