@@ -1013,7 +1013,7 @@ impl App {
         }
     }
 
-    fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
+fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
         let snap = self.snap_of(e);
         let ci = self.cat_index(&e.category);
         let (chip_bg, chip_fg) = pal.chip[ci % 8];
@@ -1033,194 +1033,235 @@ impl App {
             .inner_margin(Margin::same(14))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                // 第一行：图标 + 名称 + 状态
-                ui.horizontal(|ui| {
-                    cat_chip(ui, &cat_char(&cat_name), chip_bg, chip_fg, 34.0);
-                    let reserve = if updatable { 136.0 } else { 76.0 };
-                    let name_w = (ui.available_width() - reserve).max(80.0);
-                    ui.allocate_ui_with_layout(Vec2::new(name_w, 0.0), Layout::top_down(Align::Min), |ui| {
-                        ui.set_max_width(name_w);
-                        ui.add_space(0.5);
-                        ui.add(egui::Label::new(bold(e.name.clone(), 15.0, pal.text)).truncate());
-                        ui.add(egui::Label::new(reg(cat_name.clone(), 11.0, pal.muted)).truncate());
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                        if updatable {
-                            pill(ui, &format!("可更新 → {}", snap.available), pal.warn_bg, pal.warn);
-                        } else if snap.installed {
-                            pill(ui, "已安装", pal.ok_bg, pal.ok);
-                        } else if e.optional {
-                            pill(ui, "待安装", pal.sky_bg, pal.sky);
-                        } else {
-                            pill(ui, "未安装", pal.panel_hover, pal.muted);
-                        }
-                    });
-                });
-                ui.add_space(4.0);
-                if !e.desc.is_empty() {
-                    ui.label(reg(e.desc.clone(), 12.5, pal.text2));
-                }
-                // 版本 / 来源
-                let mut meta: Vec<String> = Vec::new();
-                if snap.installed && !snap.version.is_empty() {
-                    meta.push(format!("版本 {}", snap.version));
-                }
-                if snap.installed && !snap.via.is_empty() {
-                    let via = match snap.via.as_str() {
-                        "winget" => "winget",
-                        "registry" => "注册表",
-                        "path" => "PATH/目录",
-                        other => other,
-                    };
-                    meta.push(format!("来源 {}", via));
-                }
-                if e.auto {
-                    meta.push("自动发现".into());
-                } else if e.custom {
-                    meta.push("自定义".into());
-                }
-                if !meta.is_empty() {
-                    ui.label(reg(meta.join(" · "), 11.5, pal.muted));
-                }
-                // winget ID / 路径 chips
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    if !e.winget.is_empty() {
-                        let id_txt = if e.winget.chars().count() > 26 {
-                            format!("{}…", e.winget.chars().take(26).collect::<String>())
-                        } else {
-                            e.winget.clone()
-                        };
-                        let b = egui::Button::new(mono(format!("winget: {}", id_txt), 11.0, pal.text2))
-                            .fill(pal.panel_hover)
-                            .stroke(Stroke::new(1.0, pal.border))
-                            .corner_radius(CornerRadius::same(8));
-                        if ui.add(b).on_hover_text("点击复制 winget ID").clicked() {
-                            ui.ctx().copy_text(e.winget.clone());
-                            self.toast(format!("已复制 {}", e.winget), ToastKind::Info);
-                        }
-                    }
-                    if let Some(p) = e.path.first() {
-                        let txt = if p.chars().count() > 28 {
-                            format!("{}…", p.chars().take(28).collect::<String>())
-                        } else {
-                            p.clone()
-                        };
-                        ui.label(mono(txt, 11.0, pal.muted));
-                    }
-                });
-                ui.add_space(6.0);
-                // 操作
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.spacing_mut().item_spacing.y = 6.0;
-                    let mut do_install = false;
-                    let mut do_upgrade = false;
-                    let mut do_repair = false;
-                    let mut do_gh = false;
-                    let mut do_delete = false;
-                    if updatable {
-                        if !e.winget.is_empty() {
-                            if button(ui, pal, &format!("更新到 {}", snap.available), Btn::Primary).clicked() {
-                                do_upgrade = true;
-                            }
-                        } else if !e.github.is_empty() && !e.gh_asset.is_empty() {
-                            if button(ui, pal, "多线程下载新版", Btn::Primary).clicked() {
-                                do_gh = true;
-                            }
-                        }
-                    } else if !snap.installed {
-                        if !e.winget.is_empty() || !e.install_cmd.is_empty() || (!e.github.is_empty() && !e.gh_asset.is_empty()) || !e.download.is_empty() {
-                            let lbl = if e.winget.is_empty() && e.install_cmd.is_empty() && !e.github.is_empty() && !e.gh_asset.is_empty() {
-                                "下载安装"
-                            } else if e.winget.is_empty() && e.install_cmd.is_empty() {
-                                "打开发布页"
-                            } else {
-                                "安装"
-                            };
-                            if button(ui, pal, lbl, Btn::Primary).clicked() {
-                                do_install = true;
-                            }
-                        }
-                    }
-                    if snap.installed && !e.winget.is_empty() && !updatable {
-                        if button(ui, pal, "修复安装", Btn::Soft).on_hover_text("winget install --force 重新写入安装文件").clicked() {
-                            do_repair = true;
-                        }
-                    }
-                    if !e.github.is_empty() && !e.gh_asset.is_empty() && (snap.installed || !e.winget.is_empty()) && !do_gh {
-                        let b = button(ui, pal, "加速下载", Btn::Ghost);
-                        let tip = if self.settings.mirror_enabled {
-                            format!("GitHub 多线程下载最新 Release，走镜像加速（{}）", self.settings.threads)
-                        } else {
-                            "GitHub 多线程下载最新 Release（镜像加速已关闭）".into()
-                        };
-                        if b.on_hover_text(tip).clicked() {
-                            do_gh = true;
-                        }
-                    }
-                    if !e.download.is_empty() {
-                        if button(ui, pal, "官网/下载页", Btn::Ghost).clicked() {
-                            util::open_url(&e.download);
-                        }
-                    }
-                    if !e.github.is_empty() {
-                        let b = button(ui, pal, "GitHub", Btn::Ghost);
-                        let tip = if self.settings.mirror_enabled {
-                            format!("打开 {}（GitHub 下载走镜像加速）", e.github)
-                        } else {
-                            format!("打开 {}", e.github)
-                        };
-                        if b.on_hover_text(tip).clicked() {
-                            util::open_url(&e.github);
-                        }
-                    }
-                    if has_env {
-                        if button(ui, pal, "环境变量", Btn::Ghost).clicked() {
-                            self.view = View::Env;
-                            self.cat = None;
-                        }
-                    }
-                    if e.custom {
-                        if button(ui, pal, "删除", Btn::Danger).clicked() {
-                            do_delete = true;
-                        }
-                    }
+                let w = ui.available_width();
+                ui.spacing_mut().item_spacing.y = 0.0;
 
-                    if do_upgrade {
+                // ---- 固定高度的信息区：所有卡片上半部分完全等高 ----
+                ui.allocate_ui_with_layout(
+                    Vec2::new(w, CARD_TOP_H),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.set_width(w);
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        // 第一行：图标 + 名称 + 状态
+                        ui.horizontal(|ui| {
+                            cat_chip(ui, &cat_char(&cat_name), chip_bg, chip_fg, 34.0);
+                            let reserve = if updatable { 136.0 } else { 76.0 };
+                            let name_w = (ui.available_width() - reserve).max(80.0);
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(name_w, 0.0),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    ui.set_max_width(name_w);
+                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    ui.add(egui::Label::new(bold(e.name.clone(), 15.0, pal.text)).truncate());
+                                    ui.add(egui::Label::new(reg(cat_name.clone(), 11.0, pal.muted)).truncate());
+                                },
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                                if updatable {
+                                    pill(ui, &format!("可更新 → {}", snap.available), pal.warn_bg, pal.warn);
+                                } else if snap.installed {
+                                    pill(ui, "已安装", pal.ok_bg, pal.ok);
+                                } else if e.optional {
+                                    pill(ui, "待安装", pal.sky_bg, pal.sky);
+                                } else {
+                                    pill(ui, "未安装", pal.panel_hover, pal.muted);
+                                }
+                            });
+                        });
+                        // 描述：最多两行（截断到 46 字），不足两行也占满固定高度
+                        if !e.desc.is_empty() {
+                            let d = shorten(&e.desc, 46);
+                            ui.add(egui::Label::new(reg(d, 12.5, pal.text2)).wrap());
+                        }
+                        // 版本 / 来源
+                        let mut meta: Vec<String> = Vec::new();
+                        if snap.installed && !snap.version.is_empty() {
+                            meta.push(format!("版本 {}", snap.version));
+                        }
+                        if snap.installed && !snap.via.is_empty() {
+                            let via = match snap.via.as_str() {
+                                "winget" => "winget",
+                                "registry" => "注册表",
+                                "path" => "PATH/目录",
+                                other => other,
+                            };
+                            meta.push(format!("来源 {}", via));
+                        }
+                        if e.auto {
+                            meta.push("自动发现".into());
+                        } else if e.custom {
+                            meta.push("自定义".into());
+                        }
+                        if !meta.is_empty() {
+                            ui.add(egui::Label::new(reg(meta.join(" · "), 11.5, pal.muted)).truncate());
+                        }
+                        // 标识行：固定单行（winget ID 或 路径）
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if !e.winget.is_empty() {
+                                let id_txt = shorten(&e.winget, 26);
+                                let b = egui::Button::new(mono(format!("winget: {}", id_txt), 11.0, pal.text2))
+                                    .fill(pal.panel_hover)
+                                    .stroke(Stroke::new(1.0, pal.border))
+                                    .corner_radius(CornerRadius::same(8));
+                                let bw = (w * 0.82).max(120.0);
+                                if ui
+                                    .add_sized([bw, 20.0], b)
+                                    .on_hover_text("点击复制 winget ID")
+                                    .clicked()
+                                {
+                                    ui.ctx().copy_text(e.winget.clone());
+                                    self.toast(format!("已复制 {}", e.winget), ToastKind::Info);
+                                }
+                            } else if let Some(p) = e.path.first() {
+                                ui.add(egui::Label::new(mono(shorten(p, 34), 11.0, pal.muted)).truncate());
+                            }
+                        });
+                    },
+                );
+                ui.add_space(6.0);
+
+                // ---- 操作区：统一 3 列 × 2 行固定尺寸插槽（每格等宽等高） ----
+                let col_w = ((w - CARD_BTN_GAP * 2.0) / 3.0).floor().max(60.0);
+                let mut acts: Vec<(String, Btn, u8, Option<String>)> = Vec::new();
+                let mut gh_primary = false;
+                if updatable {
+                    if !e.winget.is_empty() {
+                        acts.push((format!("更新 {}", snap.available), Btn::Primary, 0, None));
+                    } else if !e.github.is_empty() && !e.gh_asset.is_empty() {
+                        acts.push(("多线程下载新版".into(), Btn::Primary, 3, None));
+                        gh_primary = true;
+                    }
+                } else if !snap.installed {
+                    if !e.winget.is_empty()
+                        || !e.install_cmd.is_empty()
+                        || (!e.github.is_empty() && !e.gh_asset.is_empty())
+                        || !e.download.is_empty()
+                    {
+                        let lbl = if e.winget.is_empty() && e.install_cmd.is_empty() && !e.github.is_empty() && !e.gh_asset.is_empty() {
+                            "下载安装"
+                        } else if e.winget.is_empty() && e.install_cmd.is_empty() {
+                            "打开发布页"
+                        } else {
+                            "安装"
+                        };
+                        acts.push((lbl.into(), Btn::Primary, 2, None));
+                    }
+                }
+                if snap.installed && !e.winget.is_empty() && !updatable {
+                    acts.push((
+                        "修复安装".into(),
+                        Btn::Soft,
+                        1,
+                        Some("winget install --force 重新写入安装文件".into()),
+                    ));
+                }
+                if !e.github.is_empty() && !e.gh_asset.is_empty() && (snap.installed || !e.winget.is_empty()) && !gh_primary {
+                    let tip = if self.settings.mirror_enabled {
+                        format!("GitHub 多线程下载最新 Release，走镜像加速（{}）", self.settings.threads)
+                    } else {
+                        "GitHub 多线程下载最新 Release（镜像加速已关闭）".into()
+                    };
+                    acts.push(("加速下载".into(), Btn::Ghost, 3, Some(tip)));
+                }
+                if !e.download.is_empty() {
+                    acts.push(("官网/下载页".into(), Btn::Ghost, 4, None));
+                }
+                if !e.github.is_empty() {
+                    let tip = if self.settings.mirror_enabled {
+                        format!("打开 {}（GitHub 下载走镜像加速）", e.github)
+                    } else {
+                        format!("打开 {}", e.github)
+                    };
+                    acts.push(("GitHub".into(), Btn::Ghost, 5, Some(tip)));
+                }
+                if has_env {
+                    acts.push(("环境变量".into(), Btn::Ghost, 6, None));
+                }
+                if e.custom {
+                    acts.push(("删除".into(), Btn::Danger, 7, None));
+                }
+
+                let mut chosen: Option<u8> = None;
+                ui.spacing_mut().button_padding = Vec2::new(4.0, 4.0);
+                for row in 0..2 {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = CARD_BTN_GAP;
+                        for c in 0..3 {
+                            let idx = row * 3 + c;
+                            match acts.get(idx) {
+                                Some((label, kind, code, tip)) => {
+                                    let mut r = card_button(ui, pal, label, *kind, col_w);
+                                    if let Some(t) = tip {
+                                        r = r.on_hover_text(t);
+                                    }
+                                    if r.clicked() {
+                                        chosen = Some(*code);
+                                    }
+                                }
+                                None => {
+                                    ui.allocate_exact_size(Vec2::new(col_w, CARD_BTN_H), Sense::hover());
+                                }
+                            }
+                        }
+                    });
+                    if row == 0 {
+                        ui.add_space(CARD_BTN_GAP);
+                    }
+                }
+
+                match chosen {
+                    Some(0) => {
                         let name = e.name.clone();
                         let id = e.winget.clone();
                         self.submit_winget(format!("更新 {}", name), winget_args("upgrade", &id, false));
                     }
-                    if do_repair {
+                    Some(1) => {
                         let name = e.name.clone();
                         let id = e.winget.clone();
                         self.submit_winget(format!("修复安装 {}", name), winget_args("install", &id, true));
                     }
-                    if do_install {
+                    Some(2) => {
                         self.submit_install(e);
                     }
-                    if do_gh {
+                    Some(3) => {
                         self.submit_gh(e);
                     }
-                    if do_delete {
+                    Some(4) => {
+                        util::open_url(&e.download);
+                    }
+                    Some(5) => {
+                        util::open_url(&e.github);
+                    }
+                    Some(6) => {
+                        self.view = View::Env;
+                        self.cat = None;
+                    }
+                    Some(7) => {
                         if e.auto && !e.winget.is_empty() {
                             // 删除过的自动发现条目记入忽略名单：下次重新扫描不再自动加回
-                            let w = e.winget.to_lowercase();
-                            if !self.custom.ignored.iter().any(|x| x.eq_ignore_ascii_case(&w)) {
-                                self.custom.ignored.push(w);
+                            let wq = e.winget.to_lowercase();
+                            if !self.custom.ignored.iter().any(|x| x.eq_ignore_ascii_case(&wq)) {
+                                self.custom.ignored.push(wq);
                             }
                         }
                         self.custom.entries.retain(|x| x.id != e.id);
                         self.save_custom();
                         self.rebuild_entries();
                         self.toast(
-                            format!("已删除{}条目 {}（重新扫描不会再自动加回）", if e.auto { "自动发现" } else { "自定义" }, e.name),
+                            format!(
+                                "已删除{}条目 {}（重新扫描不会再自动加回）",
+                                if e.auto { "自动发现" } else { "自定义" },
+                                e.name
+                            ),
                             ToastKind::Info,
                         );
                         self.rescan_flag.store(true, Ordering::Relaxed);
                     }
-                });
+                    _ => {}
+                }
             });
     }
 
@@ -2594,6 +2635,32 @@ fn theme_card(
     let clicked = resp.clicked();
     let _ = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     clicked
+}
+
+// ---------------- 软件卡片：统一尺寸常量与按钮 ----------------
+const CARD_TOP_H: f32 = 128.0; // 卡片信息区固定高度
+const CARD_BTN_H: f32 = 28.0; // 卡片按钮统一高度
+const CARD_BTN_GAP: f32 = 6.0; // 卡片按钮间距
+
+fn btn_palette(pal: &Palette, kind: Btn) -> (Color32, Color32, Color32) {
+    match kind {
+        Btn::Primary => (pal.accent, Color32::TRANSPARENT, pal.accent_text),
+        Btn::Soft => (pal.accent_bg, Color32::TRANSPARENT, pal.accent),
+        Btn::Ghost => (pal.panel_hover, pal.border, pal.text2),
+        Btn::Warn => (pal.warn_bg, Color32::TRANSPARENT, pal.warn),
+        Btn::Danger => (pal.danger_bg, Color32::TRANSPARENT, pal.danger),
+    }
+}
+
+/// 卡片内操作按钮：固定 宽 w × 高 CARD_BTN_H，字号一致、不换行（超长截断）
+fn card_button(ui: &mut Ui, pal: &Palette, label: &str, kind: Btn, w: f32) -> egui::Response {
+    let (fill, stroke, fg) = btn_palette(pal, kind);
+    let b = egui::Button::new(reg(label, 11.0, fg))
+        .fill(fill)
+        .stroke(Stroke::new(1.0, stroke))
+        .corner_radius(CornerRadius::same(8))
+        .wrap_mode(egui::TextWrapMode::Truncate);
+    ui.add_sized([w, CARD_BTN_H], b)
 }
 
 fn nav_item(ui: &mut Ui, pal: &Palette, selected: bool, label: &str, trailing: &str, dot: Color32, _small: bool) -> bool {
