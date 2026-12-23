@@ -1609,8 +1609,7 @@ impl App {
                     egui::TextEdit::singleline(&mut self.settings.gitee_token)
                         .password(true)
                         .hint_text("私人令牌（gitee.com → 设置 → 私人令牌）")
-                        .desired_width(f32::INFINITY)
-                        .font(FontId::new(12.5, FontFamily::Monospace)),
+                        .desired_width(f32::INFINITY),
                 );
                 if token_resp.changed() {
                     self.settings.dirty = true;

@@ -31,8 +31,10 @@
 | 主界面 · 深色 | 环境配置 · 浅色 |
 | --- | --- |
 | ![主界面·深色](shots/ui-main-dark.png) | ![环境配置](shots/ui-env-light.png) |
-| **设置与 GitHub 加速 · 深色** | **新增条目 · 浅色** |
-| ![设置](shots/ui-settings-dark.png) | ![新增条目](shots/ui-add-light.png) |
+| **设置与 GitHub 加速 · 深色** | **项目仓库与更新 · 浅色** |
+| ![设置](shots/ui-settings-dark.png) | ![项目仓库与更新](shots/ui-settings-light.png) |
+| **新增条目 · 浅色** | **环境配置 · 浅色** |
+| ![新增条目](shots/ui-add-light.png) | ![环境配置](shots/ui-env-light.png) |
 
 ## 产物（v1.2.0）
 
