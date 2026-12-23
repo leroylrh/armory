@@ -47,6 +47,8 @@ pub enum Payload {
         threads: usize,
     },
     OpenUrl { url: String },
+    /// 任意直链的多线程下载（Gitee Release 资产等）：下载完成后若是安装包则自动启动
+    UrlDownload { url: String, name: String, threads: usize },
 }
 
 pub struct Job {
@@ -243,6 +245,7 @@ impl Jobs {
                     Err("无法打开链接".into())
                 }
             }
+            Some(Payload::UrlDownload { url, name, threads }) => run_url_download(job, &url, &name, threads),
             None => Err("任务内容为空".into()),
         };
         let was_cancelled = job.cancel.load(Ordering::Relaxed);
@@ -436,6 +439,53 @@ fn run_gh_download(
         job.log("启动安装程序（如弹出 UAC 请确认）…");
         match open::that(&dest) {
             Ok(_) => Ok(format!("下载完成并已启动安装: {}", asset.name)),
+            Err(e) => Err(format!("下载完成，但启动安装失败: {}", e)),
+        }
+    } else {
+        let _ = open::that(&dir);
+        Ok(format!("下载完成并已打开所在文件夹: {}", dest.display()))
+    }
+}
+
+/// 直链多线程下载（Gitee Release 资产 / 自更新安装包）：预检是否为网页（私有仓库登录页）→ 分块下载 → 启动安装
+fn run_url_download(job: &Arc<Job>, url: &str, name: &str, threads: usize) -> Result<String, String> {
+    let agent = download::new_agent();
+    if let Some(p) = &job.progress {
+        p.set_msg("正在连接下载源…");
+    }
+    job.log(format!("下载地址: {}", url));
+    match agent.get(url).set("Range", "bytes=0-0").call() {
+        Ok(resp) => {
+            let ct = resp.header("content-type").unwrap_or("").to_lowercase();
+            if ct.contains("text/html") {
+                return Err(
+                    "下载源返回了网页而不是文件（私有仓库的 Release 资产需要登录）——请在浏览器打开发布页下载，或把仓库设为公开 / 在设置填写 Gitee 令牌"
+                        .into(),
+                );
+            }
+        }
+        Err(ureq::Error::Status(404, _)) => return Err("下载地址返回 404，该资产可能已被删除".into()),
+        Err(ureq::Error::Status(code, _)) => return Err(format!("下载源返回 HTTP {}", code)),
+        Err(e) => job.log(format!("预检失败（继续尝试下载）: {}", e)),
+    }
+    let fname = if name.trim().is_empty() {
+        download::file_name_of(url)
+    } else {
+        name.trim().to_string()
+    };
+    let dir = crate::util::downloads_dir().join("SoftwareHub");
+    let dest = dir.join(&fname);
+    job.log(format!("保存到: {}", dest.display()));
+    let prog = job.progress.clone().unwrap_or_else(DlProgress::new);
+    download::download_multithread(&agent, &[url.to_string()], &dest, threads.max(1), &prog, &job.cancel)?;
+    let el = prog.start.elapsed().as_secs_f64().max(0.001);
+    let size = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+    job.log(format!("下载完成: {} · 用时 {:.1}s · 平均 {}", fmt_bytes(size), el, fmt_speed(size as f64 / el)));
+    let lower = fname.to_lowercase();
+    if lower.ends_with(".exe") || lower.ends_with(".msi") {
+        job.log("启动安装程序（如弹出 UAC 请确认）…");
+        match open::that(&dest) {
+            Ok(_) => Ok(format!("下载完成并已启动安装: {}", fname)),
             Err(e) => Err(format!("下载完成，但启动安装失败: {}", e)),
         }
     } else {

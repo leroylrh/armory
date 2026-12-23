@@ -3,6 +3,7 @@
 mod download;
 mod jobs;
 mod model;
+mod selfupdate;
 mod state;
 mod theme;
 mod ui;
@@ -179,6 +180,35 @@ fn run_selftest(args: &[String]) {
     let (d2, _p2) = theme::resolve("light", sl);
     let (d3, _p3) = theme::resolve("dark", sl);
     log(format!("theme: sys_light={} system->dark={} light->dark={} dark->dark={}", sl, d1, d2, d3));
+
+    // 6) 自更新（Gitee Release 检查）
+    log(format!(
+        "selfupdate: parse_ver(v1.2.3-beta)={:?} is_newer(1.2.0,1.1.0)={} is_newer(v1.1.0,1.1.0)={} is_newer(1.0.9,1.1.0)={}",
+        selfupdate::parse_ver("v1.2.3-beta"),
+        selfupdate::is_newer("1.2.0", "1.1.0"),
+        selfupdate::is_newer("v1.1.0", "1.1.0"),
+        selfupdate::is_newer("1.0.9", "1.1.0")
+    ));
+    let pick_names = ["notes.txt", "软件管家-1.2.0-x64.msi", "软件管家-Setup-1.2.0.exe", "source.zip"];
+    let fake: Vec<selfupdate::Asset> = pick_names
+        .iter()
+        .map(|n| selfupdate::Asset { name: n.to_string(), url: String::new(), size: 1 })
+        .collect();
+    log(format!("selfupdate: pick_asset={:?}", selfupdate::pick_asset(&fake).map(|a| a.name.clone())));
+    let t3 = std::time::Instant::now();
+    match selfupdate::check_latest("") {
+        Ok(r) => log(format!(
+            "selfupdate check: {:.2}s tag={} version={} source={} newer_than_current={} assets={} url={}",
+            t3.elapsed().as_secs_f32(),
+            r.tag,
+            r.version,
+            r.source,
+            selfupdate::is_newer(&r.version, ui::VERSION),
+            r.assets.iter().map(|a| format!("{} ({})", a.name, util::fmt_bytes(a.size))).collect::<Vec<_>>().join(", "),
+            r.html_url
+        )),
+        Err(e) => log(format!("selfupdate check FAILED: {}", e)),
+    }
 
     log(format!("selftest done {}", util::now_full()));
     write_out(&out_path, &out);

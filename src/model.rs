@@ -109,6 +109,8 @@ pub struct Settings {
     pub mirror_enabled: bool,
     pub auto_mirror: bool,
     pub mirrors: Vec<String>,
+    /// Gitee 私人令牌（可选）：私有仓库读取 Release / 提高 API 限额；只保存在本机 settings.json
+    pub gitee_token: String,
     #[serde(skip)]
     pub dirty: bool,
 }
@@ -122,6 +124,7 @@ impl Default for Settings {
             mirror_enabled: d_true(),
             auto_mirror: d_true(),
             mirrors: DEFAULT_MIRRORS.iter().map(|s| s.to_string()).collect(),
+            gitee_token: String::new(),
             dirty: false,
         }
     }

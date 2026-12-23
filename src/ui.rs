@@ -1,6 +1,7 @@
 use crate::download::{self, DlProgress};
 use crate::jobs::{Job, JobStatus, Jobs, Payload};
 use crate::model::*;
+use crate::selfupdate;
 use crate::state::{self, EnvStatus, ScanData};
 use crate::theme::{self, Palette};
 use crate::util;
@@ -16,7 +17,7 @@ use std::time::{Duration, Instant};
 
 pub const ICON_RGBA: &[u8] = include_bytes!("../assets/icon_256.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.1.0";
+pub const VERSION: &str = "1.2.0";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
@@ -80,6 +81,23 @@ enum ProbeState {
     Done(Vec<download::Probe>),
 }
 
+/// 「从 Gitee Release 检查新版」的状态机
+enum UpdateState {
+    Idle,
+    Checking,
+    Done(Result<selfupdate::ReleaseInfo, String>),
+}
+
+impl UpdateState {
+    /// 远端版本是否比当前新
+    fn newer(&self) -> Option<&selfupdate::ReleaseInfo> {
+        match self {
+            UpdateState::Done(Ok(info)) if selfupdate::is_newer(&info.version, VERSION) => Some(info),
+            _ => None,
+        }
+    }
+}
+
 pub struct App {
     base: Catalog,
     custom: CustomFile,
@@ -113,6 +131,10 @@ pub struct App {
     settings_open: bool,
     probe_state: ProbeState,
     probe_rx: Option<Receiver<Vec<download::Probe>>>,
+
+    update_state: UpdateState,
+    update_rx: Option<Receiver<Result<selfupdate::ReleaseInfo, String>>>,
+    update_open: bool,
 }
 
 fn bold(text: impl Into<String>, size: f32, color: Color32) -> RichText {
@@ -147,6 +169,23 @@ fn button(ui: &mut Ui, pal: &Palette, label: &str, kind: Btn) -> egui::Response 
         .stroke(Stroke::new(1.0, stroke))
         .corner_radius(CornerRadius::same(9))
         .min_size(Vec2::new(0.0, 28.0));
+    ui.add(b)
+}
+
+/// 固定宽度的按钮（侧栏底部「项目仓库 / 检查新版」两枚并排用）
+fn button_w(ui: &mut Ui, pal: &Palette, label: &str, kind: Btn, width: f32) -> egui::Response {
+    let (fill, stroke, fg) = match kind {
+        Btn::Primary => (pal.accent, Color32::TRANSPARENT, pal.accent_text),
+        Btn::Soft => (pal.accent_bg, Color32::TRANSPARENT, pal.accent),
+        Btn::Ghost => (pal.panel_hover, pal.border, pal.text2),
+        Btn::Warn => (pal.warn_bg, Color32::TRANSPARENT, pal.warn),
+        Btn::Danger => (pal.danger_bg, Color32::TRANSPARENT, pal.danger),
+    };
+    let b = egui::Button::new(reg(label, 12.0, fg))
+        .fill(fill)
+        .stroke(Stroke::new(1.0, stroke))
+        .corner_radius(CornerRadius::same(9))
+        .min_size(Vec2::new(width, 26.0));
     ui.add(b)
 }
 
@@ -300,6 +339,9 @@ impl App {
             settings_open: false,
             probe_state: ProbeState::Idle,
             probe_rx: None,
+            update_state: UpdateState::Idle,
+            update_rx: None,
+            update_open: false,
         };
         app.rebuild_entries();
         if let Some(c) = app.categories.first() {
@@ -315,6 +357,9 @@ impl App {
                 }
                 "--open-add" => app.add_open = true,
                 "--open-jobs" => app.jobs_open = true,
+                "--open-update" => {
+                    app.start_update_check(&cc.egui_ctx);
+                }
                 "--theme-light" => {
                     app.settings.theme = "light".into();
                     app.refresh_theme(&cc.egui_ctx);
@@ -429,6 +474,35 @@ impl App {
                 auto_mirror: self.settings.auto_mirror,
                 threads: self.settings.threads,
             },
+            Some(prog),
+        );
+        self.jobs_open = true;
+    }
+
+    /// 后台查询 Gitee 最新 Release / 标签（不阻塞 UI，完成后自动重绘）
+    fn start_update_check(&mut self, ctx: &egui::Context) {
+        if matches!(self.update_state, UpdateState::Checking) {
+            return;
+        }
+        self.update_state = UpdateState::Checking;
+        let (tx, rx) = channel();
+        self.update_rx = Some(rx);
+        let token = self.settings.gitee_token.trim().to_string();
+        let ui_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let res = selfupdate::check_latest(&token);
+            let _ = tx.send(res);
+            ui_ctx.request_repaint();
+        });
+    }
+
+    /// 用多线程分块下载器下载自更新安装包；完成后任务队列会自动启动安装程序
+    fn submit_url_download(&mut self, url: &str, name: &str, version: &str) {
+        let prog = DlProgress::new();
+        self.jobs.submit(
+            format!("更新 软件管家 v{}", version),
+            format!("Gitee Release 多线程下载 · {} 线程 · {}", self.settings.threads, name),
+            Payload::UrlDownload { url: url.to_string(), name: name.to_string(), threads: self.settings.threads },
             Some(prog),
         );
         self.jobs_open = true;
@@ -591,6 +665,29 @@ impl App {
                         self.settings_backup = self.settings.clone();
                         self.settings_open = true;
                     }
+                    ui.add_space(4.0);
+                    // 项目仓库 / 从 Gitee Release 检查新版
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let w = (ui.available_width() - 4.0) / 2.0;
+                        let (up_label, up_kind) = match &self.update_state {
+                            UpdateState::Checking => ("检查中…".to_string(), Btn::Soft),
+                            _ if self.update_state.newer().is_some() => {
+                                (format!("新版 v{}", self.update_state.newer().map(|i| i.version.clone()).unwrap_or_default()), Btn::Warn)
+                            }
+                            _ => ("检查新版".to_string(), Btn::Ghost),
+                        };
+                        if button_w(ui, &pal, &up_label, up_kind, w).clicked() {
+                            if self.update_state.newer().is_some() {
+                                self.update_open = true;
+                            } else {
+                                self.start_update_check(ctx);
+                            }
+                        }
+                        if button_w(ui, &pal, "项目仓库 ↗", Btn::Ghost, w).clicked() {
+                            util::open_url(selfupdate::REPO_URL);
+                        }
+                    });
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
@@ -1476,6 +1573,101 @@ impl App {
                     }
                 });
 
+                // ---------------- 项目仓库与自更新 ----------------
+                ui.add_space(10.0);
+                ui.label(bold("项目仓库与更新", 13.5, pal.text));
+                ui.horizontal(|ui| {
+                    ui.label(reg(format!("当前版本 v{}", VERSION), 12.5, pal.text2));
+                    ui.label(reg("·", 12.5, pal.muted));
+                    ui.label(reg("Gitee 仓库：", 12.5, pal.muted));
+                    let link = ui
+                        .add(egui::Label::new(mono(selfupdate::REPO_URL, 12.0, pal.accent)).sense(Sense::click()))
+                        .on_hover_text("点击在浏览器打开项目仓库");
+                    if link.clicked() {
+                        util::open_url(selfupdate::REPO_URL);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if button(ui, &pal, "打开项目仓库 ↗", Btn::Ghost).clicked() {
+                        util::open_url(selfupdate::REPO_URL);
+                    }
+                    if button(ui, &pal, "打开发布页 ↗", Btn::Ghost).clicked() {
+                        util::open_url(&selfupdate::releases_page_url());
+                    }
+                    let checking = matches!(self.update_state, UpdateState::Checking);
+                    let label = if checking { "正在检查…" } else { "检查 Gitee Release 新版" };
+                    if button(ui, &pal, label, Btn::Primary).clicked() && !checking {
+                        self.start_update_check(ctx);
+                    }
+                    if self.update_state.newer().is_some() && button(ui, &pal, "查看新版本", Btn::Warn).clicked() {
+                        self.update_open = true;
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label(reg("Gitee 私人令牌（可选，仅保存在本机 settings.json）：公开仓库留空即可；私有仓库读取 Release / 遇到 API 限流时填写", 11.5, pal.muted));
+                let token_resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.settings.gitee_token)
+                        .password(true)
+                        .hint_text("私人令牌（gitee.com → 设置 → 私人令牌）")
+                        .desired_width(f32::INFINITY)
+                        .font(FontId::new(12.5, FontFamily::Monospace)),
+                );
+                if token_resp.changed() {
+                    self.settings.dirty = true;
+                }
+                // 检查结果回显
+                match &self.update_state {
+                    UpdateState::Idle => {}
+                    UpdateState::Checking => {
+                        ui.label(reg("正在查询 Gitee Release / 标签…", 12.0, pal.muted));
+                    }
+                    UpdateState::Done(Ok(info)) => {
+                        egui::Frame::new()
+                            .fill(pal.panel_hover)
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::same(10))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    if selfupdate::is_newer(&info.version, VERSION) {
+                                        pill(ui, "发现新版本", pal.warn_bg, pal.warn);
+                                        ui.label(bold(format!("v{}（当前 v{}）", info.version, VERSION), 12.5, pal.text));
+                                    } else {
+                                        pill(ui, "已是最新", pal.ok_bg, pal.ok);
+                                        ui.label(reg(format!("远端最新 {} · 当前 v{}", info.tag, VERSION), 12.5, pal.text2));
+                                    }
+                                });
+                                ui.label(reg(
+                                    format!(
+                                        "来源：{} · 标签 {} · 资产 {} 个{}",
+                                        info.source,
+                                        info.tag,
+                                        info.assets.len(),
+                                        if info.published_at.is_empty() { String::new() } else { format!(" · 发布于 {}", info.published_at.replace('T', " ").trim_end_matches('Z')) }
+                                    ),
+                                    11.5,
+                                    pal.muted,
+                                ));
+                            });
+                    }
+                    UpdateState::Done(Err(e)) if e.contains("尚无") => {
+                        ui.horizontal(|ui| {
+                            pill(ui, "已是最新", pal.ok_bg, pal.ok);
+                            ui.label(reg(format!("{}，当前 v{} 即最新版本", e, VERSION), 12.0, pal.text2));
+                        });
+                    }
+                    UpdateState::Done(Err(e)) => {
+                        egui::Frame::new()
+                            .fill(pal.danger_bg)
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::same(10))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(reg(format!("检查失败：{}", e), 11.5, pal.danger));
+                            });
+                    }
+                }
+
                 ui.add_space(10.0);
                 ui.label(bold("性能", 13.5, pal.text));
                 ui.add(egui::Slider::new(&mut self.settings.concurrency, 1..=4).text("任务并发数（同时安装/更新）"));
@@ -1572,6 +1764,7 @@ impl App {
                     }
                     ProbeState::Idle => {}
                 }
+
             });
             ui.add_space(8.0);
             ui.separator();
@@ -1593,6 +1786,119 @@ impl App {
                 });
             });
         });
+    }
+
+    // ------------------------------------------------------------------ 发现新版本
+    fn update_modal(&mut self, ctx: &egui::Context) {
+        let pal = self.pal.clone();
+        let Some(info) = self.update_state.newer().cloned() else {
+            self.update_open = false;
+            return;
+        };
+        let mut close = false;
+        let mut download: Option<(String, String)> = None;
+        egui::Modal::new(egui::Id::new("update_modal")).show(ctx, |ui| {
+            ui.set_width(580.0);
+            ui.horizontal(|ui| {
+                ui.label(bold("发现新版本", 18.0, pal.text));
+                ui.add_space(4.0);
+                pill(ui, &format!("v{}", info.version), pal.accent_bg, pal.accent);
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(reg(format!("当前版本 v{}", VERSION), 12.5, pal.muted));
+                ui.label(reg("→", 12.5, pal.muted));
+                ui.label(bold(format!("v{}", info.version), 12.5, pal.text));
+                if !info.published_at.is_empty() {
+                    ui.label(reg(format!("· 发布于 {}", info.published_at.replace('T', " ").trim_end_matches('Z')), 12.0, pal.muted));
+                }
+                ui.label(reg(format!("· 来源：{}", info.source), 12.0, pal.muted));
+            });
+            if !info.name.is_empty() && info.name != info.tag && info.name != format!("v{}", info.version) {
+                ui.add_space(2.0);
+                ui.label(reg(info.name.clone(), 13.0, pal.text2));
+            }
+            ui.add_space(8.0);
+            if info.body.trim().is_empty() {
+                ui.label(reg("该版本没有填写更新说明，可打开发布页查看详情。", 12.5, pal.muted));
+            } else {
+                ui.label(bold("更新说明", 13.0, pal.text));
+                egui::Frame::new()
+                    .fill(pal.panel_hover)
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::same(10))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ScrollArea::vertical().max_height(170.0).show(ui, |ui| {
+                            ui.label(reg(info.body.trim().to_string(), 12.5, pal.text2));
+                        });
+                    });
+            }
+            ui.add_space(8.0);
+            match selfupdate::pick_asset(&info.assets) {
+                Some(a) => {
+                    egui::Frame::new()
+                        .fill(pal.accent_bg)
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                pill(ui, "推荐下载", pal.accent, pal.accent_text);
+                                ui.label(mono(a.name.clone(), 12.5, pal.text));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if a.size > 0 {
+                                        ui.label(reg(util::fmt_bytes(a.size), 11.5, pal.muted));
+                                    }
+                                });
+                            });
+                            ui.label(reg(
+                                format!("共 {} 个发布资产，将用多线程（{} 线程）分块下载；下载完成后自动启动安装程序，可在「任务日志」查看进度。", info.assets.len(), self.settings.threads),
+                                11.5,
+                                pal.muted,
+                            ));
+                        });
+                }
+                None => {
+                    egui::Frame::new()
+                        .fill(pal.warn_bg)
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(reg(
+                                "该版本还没有上传安装包资产（只有版本标签 / Release 说明），请点「打开发布页」在浏览器中查看。",
+                                12.0,
+                                pal.warn,
+                            ));
+                        });
+                }
+            }
+            ui.add_space(10.0);
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if let Some(a) = selfupdate::pick_asset(&info.assets) {
+                        if button(ui, &pal, "立即下载并安装", Btn::Primary).clicked() {
+                            download = Some((a.url.clone(), a.name.clone()));
+                        }
+                    }
+                    if button(ui, &pal, "打开发布页 ↗", Btn::Soft).clicked() {
+                        util::open_url(&info.html_url);
+                    }
+                    if button(ui, &pal, "稍后", Btn::Ghost).clicked() {
+                        close = true;
+                    }
+                });
+            });
+        });
+        if let Some((url, name)) = download {
+            self.submit_url_download(&url, &name, &info.version);
+            self.toast(format!("已加入下载队列：{} v{}", name, info.version), ToastKind::Info);
+            self.update_open = false;
+        } else if close {
+            self.update_open = false;
+        }
     }
 
     // ------------------------------------------------------------------ 提示条
@@ -1754,6 +2060,24 @@ impl eframe::App for App {
             self.probe_state = ProbeState::Done(res);
             self.probe_rx = None;
         }
+        // 3.5) 检查更新结果（Gitee Release）
+        let upd_res = self.update_rx.as_ref().and_then(|rx| rx.try_recv().ok());
+        if let Some(res) = upd_res {
+            self.update_rx = None;
+            match &res {
+                Ok(info) => {
+                    if selfupdate::is_newer(&info.version, VERSION) {
+                        self.toast(format!("发现新版本 v{}（当前 v{}）", info.version, VERSION), ToastKind::Ok);
+                        self.update_open = true;
+                    } else {
+                        self.toast(format!("已是最新版本 v{}（远端最新 {}）", VERSION, info.tag), ToastKind::Info);
+                    }
+                }
+                Err(e) if e.contains("尚无") => self.toast(format!("Gitee 仓库尚无 Release 或版本标签，当前 v{} 即最新", VERSION), ToastKind::Info),
+                Err(e) => self.toast(format!("检查更新失败：{}", e), ToastKind::Err),
+            }
+            self.update_state = UpdateState::Done(res);
+        }
         // 4) 任务完成事件 → toast
         let events: Vec<(u64, bool)> = {
             let mut ev = self.jobs.events.lock().unwrap();
@@ -1784,11 +2108,15 @@ impl eframe::App for App {
         if self.settings_open {
             self.settings_modal(ctx);
         }
+        if self.update_open {
+            self.update_modal(ctx);
+        }
         self.toasts_ui(ctx);
 
         let busy = self.scanning
             || self.jobs.running_count() > 0
-            || matches!(self.probe_state, ProbeState::Running);
+            || matches!(self.probe_state, ProbeState::Running)
+            || matches!(self.update_state, UpdateState::Checking);
         ctx.request_repaint_after(Duration::from_millis(if busy { 200 } else { 500 }));
     }
 }

@@ -4,7 +4,7 @@
 支持 **明 / 暗 / 跟随系统** 三种外观 + **小清新（薄荷绿 / 天空蓝）** 配色，内置 **多线程分块下载器** 与 **GitHub 镜像加速**
 （实现思路参考本机已安装的「云析 YunX-Desktop」）。
 
-> **源码仓库**：<https://gitee.com/luoronghui/soft-manager> （Gitee，`main` 分支）
+> **源码仓库**：<https://gitee.com/luoronghui/soft-manager> （Gitee，已开源，`main` 分支）
 
 ![主界面·浅色](shots/ui-main-light.png)
 
@@ -23,6 +23,7 @@
 | 环境配置 | 8 个检查项（`JAVA_HOME`/`MAVEN_HOME`/`PYTHON_HOME`/`NODE_HOME`/`ANDROID_SDK_ROOT`/`DOTNET_ROOT`/`GOROOT`/`CARGO_HOME` + PATH 条目），一键修复单项或全部：只写缺失/不一致的变量到 `HKCU\Environment`，PATH 以原样 `%VAR%` 形式追加（`REG_EXPAND_SZ`），不重复、不破坏原有顺序 |
 | 新增条目 | 弹窗填写 名称 / 分类（可选新建分类）/ winget ID / 自定义安装命令 / GitHub 仓库 / 资产正则 / 下载页 / 检测路径 / 简介，可勾选「保存后立即安装」；保存到 `%APPDATA%\SoftwareHub\custom.json`，自动进入清单并参与检测 |
 | 主题 | 浅色「清新薄荷」`#F3F8F7 / #1FBF9A`，深色「深林夜色」`#0E1817 / #3ADDB9`，跟随系统每 1.2 s 读取注册表 `AppsUseLightTheme` 自动切换；**同时写入 egui 的 light/dark 两个样式槽**，保证弹窗、输入框、下拉框、滑块样式一致 |
+| 项目仓库与自更新 | 侧栏底部「项目仓库 ↗」「检查新版」，设置页顶部「项目仓库与更新」区：一键打开 Gitee 仓库 / 发布页 / 源码链接（`https://gitee.com/luoronghui/soft-manager`）。「检查 Gitee Release 新版」在后台线程依次查询：① Gitee v5 API `releases/latest` → ② API `tags`（只打了标签没发 Release 时给出提示）→ ③ `git ls-remote --tags`（复用本机 git 凭据兜底）。发现新版时弹出「发现新版本」窗口：展示版本号 / 发布时间 / 更新说明 / 推荐资产（优先 `.msi`，其次 `Setup*.exe`），点「立即下载并安装」走多线程分块下载（`Payload::UrlDownload`，下载前预检登录页 HTML），完成后自动启动安装程序；Gitee 私人令牌（可选，仅存于本机 `settings.json`）用于 API 限流或仓库转为私有的情况 |
 | 安装包 | ① **MSI 安装包**（WiX v5，按机器安装到 `Program Files\SoftwareHub`，写入「应用和功能」卸载项、所有用户开始菜单 + 公共桌面快捷方式，安装/卸载走标准 `msiexec`，需 UAC 提权）；② **Inno Setup 安装包**（简体中文向导，按用户安装免管理员，可选桌面图标/开机启动，自带卸载 `unins000.exe`） |
 
 ## 截图
@@ -33,17 +34,26 @@
 | **设置与 GitHub 加速 · 深色** | **新增条目 · 浅色** |
 | ![设置](shots/ui-settings-dark.png) | ![新增条目](shots/ui-add-light.png) |
 
-## 产物（v1.1.0）
+## 产物（v1.2.0）
 
 | 文件 | 说明 |
 | --- | --- |
-| `dist\软件管家-1.1.0-x64.msi` | **Windows Installer 安装包**（WiX v5 构建，3.1 MB）：按机器安装到 `C:\Program Files\SoftwareHub`，需管理员（UAC）；「应用和功能」显示 `软件管家 1.1.0`（带图标），支持同 UpgradeCode 的后续版本原地升级 |
-| `dist\软件管家-Setup-1.1.0.exe` | Inno Setup 6.7 安装向导（LZMA2，简体中文界面，4.8 MB）；与 1.0.0 同 AppId，可直接覆盖升级旧版；按用户安装免管理员 |
-| `dist\SoftwareHub-1.1.0-便携版.exe` | 绿色单文件版（不解压、不写注册表） |
+| `dist\软件管家-1.2.0-x64.msi` | **Windows Installer 安装包**（WiX v5 构建）：按机器安装到 `C:\Program Files\SoftwareHub`，需管理员（UAC）；「应用和功能」显示 `软件管家 1.2.0`（带图标），支持同 UpgradeCode 的后续版本原地升级 |
+| `dist\软件管家-Setup-1.2.0.exe` | Inno Setup 6.7 安装向导（LZMA2，简体中文界面）；与旧版同 AppId，可直接覆盖升级；按用户安装免管理员 |
+| `dist\SoftwareHub-1.2.0-便携版.exe` | 绿色单文件版（不解压、不写注册表） |
 | `installer.wxs` | WiX 源文件：组件 / 快捷方式 / 图标 / 升级规则 |
 | `installer.iss` + `assets\ChineseSimplified.isl` | Inno Setup 脚本与简体中文语言文件 |
 | `assets\catalog.json` | 清单数据（由 `..\软件管家\tools\build_catalog.py` 生成并同步） |
 | `assets\icon.ico / icon.png / icon_256.rgba` | 应用图标（`tools\make_icon.py` 纯标准库生成） |
+
+## 发布新版本（让应用内「检查新版」可用）
+
+1. 同步版本号：`Cargo.toml`、`build.rs`、`src\ui.rs`（`VERSION`）、`installer.iss`、`installer.wxs`；`cargo build --release` 后打 MSI 与 Setup（见下方「从源码构建」）。
+2. 提交并打标签：`git add -A; git commit -m "release: v1.2.x"; git tag v1.2.x; git push origin main --tags`。
+   - 只推标签：应用内「检查新版」能识别出新版本，但没有下载资产，弹窗会提示「打开发布页」。
+3. 在 Gitee 仓库页 → **发行版 → 新建发行版**：标签选 `v1.2.x`，上传 `dist\` 下的 `.msi` / `Setup exe` 作为发行资产。
+   - 应用按 `releases/latest` 取最新发行版，资产按 `.msi`（+6 分）> `Setup*.exe`（+5 分）> 其它 exe（+3 分）评分挑最合适的安装包；
+   - 公开仓库匿名即可读取（60 次/小时/IP）；若仓库改为私有或触发限流，在 设置 → 项目仓库与更新 填 Gitee 私人令牌（`gitee.com` → 设置 → 私人令牌，只读 `projects` 即可）。
 
 ## 数据与配置
 
@@ -60,7 +70,7 @@
 software-hub.exe                         # 正常启动 GUI
 software-hub.exe --selftest out.txt      # 无界面自检：清单解析 / winget 解析 / 全量扫描 / 环境检测
 software-hub.exe --selftest out.txt --with-download   # 追加：镜像并发测速 / Release 查询 / 2MB 多线程下载测试
-software-hub.exe --theme-light|--theme-dark|--view-env|--open-settings|--open-add|--open-jobs   # 演示直达（不写配置）
+software-hub.exe --theme-light|--theme-dark|--view-env|--open-settings|--open-add|--open-jobs|--open-update   # 演示直达（不写配置；--open-update 启动即检查 Gitee 新版）
 ```
 
 ## 从源码构建
@@ -75,14 +85,14 @@ D:\python\Python312\python.exe ..\软件管家\tools\build_catalog.py
 cargo build --release
 
 # 3) 打 MSI 安装包（WiX v5）
-wix build installer.wxs -arch x64 -o "dist\软件管家-1.1.0-x64.msi"
+wix build installer.wxs -arch x64 -o "dist\软件管家-1.2.0-x64.msi"
 
 # 4) 打 Inno Setup 安装向导（简体中文）
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer.iss
-# 产物: dist\软件管家-Setup-1.1.0.exe
+# 产物: dist\软件管家-Setup-1.2.0.exe
 ```
 
-> 版本号需同步修改 4 处：`Cargo.toml`、`build.rs`（ProductVersion/FileVersion）、`src\ui.rs`（`VERSION`）、`installer.iss`（`MyAppVersion`/`VersionInfoVersion`）与 `installer.wxs`（`Package Version`）。`assets\ChineseSimplified.isl` 取自 Inno Setup 官方仓库 `jrsoftware/issrc` 的 `Files/Languages/ChineseSimplified.isl`。
+> 版本号需同步修改 5 处：`Cargo.toml`、`build.rs`（ProductVersion/FileVersion）、`src\ui.rs`（`VERSION`）、`installer.iss`（`MyAppVersion`/`VersionInfoVersion`）与 `installer.wxs`（`Package Version`，以及 `-o` 输出名）。`assets\ChineseSimplified.isl` 取自 Inno Setup 官方仓库 `jrsoftware/issrc` 的 `Files/Languages/ChineseSimplified.isl`。
 
 ## 代码结构
 
@@ -93,7 +103,8 @@ src/state.rs     winget list 解析、注册表扫描、PATH/目录检测、环�
 src/download.rs  多线程分块下载器、镜像测速/排序、GitHub Release 查询（API + 页面兜底）
 src/jobs.rs      任务队列（worker 池、并发闸门、winget/cmd 流式日志、取消、下载任务）
 src/theme.rs     浅色/深色调色板、系统主题读取、egui 样式写入（light+dark 双槽）
-src/ui.rs        全部界面（侧栏、顶栏、卡片网格、环境配置、任务面板、新增条目、设置、Toast）
+src/selfupdate.rs 项目仓库常量、Gitee Release/Tags API 查询、git 标签兜底、版本号比较、发布资产挑选
+src/ui.rs        全部界面（侧栏、顶栏、卡片网格、环境配置、任务面板、新增条目、设置、发现新版本、Toast）
 src/util.rs      时间/字节格式化、路径归一化等小工具
 ```
 
