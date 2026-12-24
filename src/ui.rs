@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 pub const ICON_RGBA: &[u8] = include_bytes!("../assets/icon_256.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.6.0";
+pub const VERSION: &str = "1.7.0";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
@@ -119,18 +119,23 @@ enum KomiFeed {
     Done(Result<Vec<komi::Repo>, String>),
 }
 
-/// 内嵌 Komi Store：详情页（内嵌整页）里 Release 的加载状态
+/// 内嵌 Komi Store：详情页（整页内嵌）里 Release 的加载状态
 #[derive(Clone)]
 enum KomiDetailState {
     Loading,
-    Done(Result<komi::Release, String>),
+    Done(Result<Vec<komi::Release>, String>),
 }
 
 /// Komi Store 后台线程回传消息
 enum KomiRes {
     Feed {
         key: (usize, String),
-        res: Result<Vec<komi::Repo>, String>,
+        res: Result<(Vec<komi::Repo>, bool), String>,
+    },
+    More {
+        key: (usize, String),
+        page: usize,
+        res: Result<(Vec<komi::Repo>, bool), String>,
     },
     Release {
         full_name: String,
@@ -138,7 +143,11 @@ enum KomiRes {
     },
     Detail {
         full_name: String,
-        res: Result<komi::Release, String>,
+        res: Result<Vec<komi::Release>, String>,
+    },
+    Readme {
+        full_name: String,
+        res: Result<String, String>,
     },
 }
 
@@ -212,6 +221,14 @@ pub struct App {
     komi_detail: Option<(komi::Repo, KomiDetailState)>,
     /// 详情页下载区选中的平台（默认当前平台）
     komi_plat: &'static str,
+    /// 详情页选中的 Release 下标（0 = 最新版，其余为历史版本）
+    komi_rel_idx: usize,
+    /// 详情页 README（None = 加载中）
+    komi_readme: Option<Result<String, String>>,
+    /// 卡片列表当前已加载到第几页 / 是否还有下一页 / 是否正在加载下一页
+    komi_page: usize,
+    komi_has_more: bool,
+    komi_more_loading: bool,
     komi_tr_rx: Option<Receiver<(String, Result<String, String>)>>,
     komi_tr_busy: HashSet<String>,
     /// 已翻译但用户切回「原文」显示的仓库
@@ -455,6 +472,11 @@ impl App {
             komi_pending: Vec::new(),
             komi_detail: None,
             komi_plat: komi::current_platform(),
+            komi_rel_idx: 0,
+            komi_readme: None,
+            komi_page: 1,
+            komi_has_more: false,
+            komi_more_loading: false,
             komi_tr_rx: None,
             komi_tr_busy: HashSet::new(),
             komi_orig: HashSet::new(),
@@ -739,10 +761,7 @@ impl App {
     }
 
     // ------------------------------------------------------------------ Komi Store（内嵌）
-    fn komi_fetch(&mut self, ctx: &egui::Context, tab: usize, query: String) {
-        if tab >= 4 {
-            return;
-        }
+    fn komi_query_of(tab: usize, query: &str) -> (String, &'static str) {
         let base_q = match tab {
             0 => "topic:windows stars:>300 archived:false",
             1 => "topic:utilities stars:>200 archived:false",
@@ -755,15 +774,46 @@ impl App {
         } else {
             format!("{} stars:>30 archived:false", query.trim())
         };
+        (q, sort)
+    }
+
+    fn komi_fetch(&mut self, ctx: &egui::Context, tab: usize, query: String) {
+        if tab >= 4 {
+            return;
+        }
+        let (q, sort) = Self::komi_query_of(tab, &query);
         self.komi_key = (tab, query.clone());
         self.komi_feed = KomiFeed::Loading;
+        self.komi_page = 1;
+        self.komi_has_more = false;
+        self.komi_more_loading = false;
         let tx = self.komi_res_tx.clone();
         let token = self.settings.github_token.clone();
         let ui = ctx.clone();
         std::thread::spawn(move || {
             let ag = komi::agent();
-            let res = komi::search(&ag, &q, &token, sort);
+            let res = komi::search_page(&ag, &q, &token, sort, 1);
             let _ = tx.send(KomiRes::Feed { key: (tab, query), res });
+            ui.request_repaint();
+        });
+    }
+
+    /// 卡片列表：加载下一页并追加到当前列表
+    fn komi_fetch_more(&mut self, ctx: &egui::Context) {
+        if self.komi_tab >= 4 || self.komi_more_loading || !self.komi_has_more {
+            return;
+        }
+        let (tab, query) = (self.komi_tab, self.komi_query.clone());
+        let (q, sort) = Self::komi_query_of(tab, &query);
+        let page = self.komi_page + 1;
+        self.komi_more_loading = true;
+        let tx = self.komi_res_tx.clone();
+        let token = self.settings.github_token.clone();
+        let ui = ctx.clone();
+        std::thread::spawn(move || {
+            let ag = komi::agent();
+            let res = komi::search_page(&ag, &q, &token, sort, page);
+            let _ = tx.send(KomiRes::More { key: (tab, query), page, res });
             ui.request_repaint();
         });
     }
@@ -878,6 +928,8 @@ impl App {
     /// 进入 Komi Store 详情页（整页，不是弹窗）并后台加载最新 Release（资产列表 / 更新说明）
     fn komi_open_detail(&mut self, ctx: &egui::Context, repo: komi::Repo) {
         self.komi_plat = komi::current_platform();
+        self.komi_rel_idx = 0;
+        self.komi_readme = None;
         self.komi_detail = Some((repo.clone(), KomiDetailState::Loading));
         let tx = self.komi_res_tx.clone();
         let token = self.settings.github_token.clone();
@@ -885,9 +937,23 @@ impl App {
         let ui = ctx.clone();
         std::thread::spawn(move || {
             let ag = komi::agent();
-            let res = komi::latest_release(&ag, &full, &token);
+            let res = match komi::releases(&ag, &full, &token, 12) {
+                Ok(v) => Ok(v),
+                Err(e) => komi::latest_release(&ag, &full, &token).map(|r| vec![r]).map_err(|_| e),
+            };
             let _ = tx.send(KomiRes::Detail { full_name: full, res });
             ui.request_repaint();
+        });
+        // 并行读取 README
+        let tx2 = self.komi_res_tx.clone();
+        let token2 = self.settings.github_token.clone();
+        let full2 = repo.full_name.clone();
+        let ui2 = ctx.clone();
+        std::thread::spawn(move || {
+            let ag = komi::agent();
+            let res = komi::fetch_readme(&ag, &full2, &token2);
+            let _ = tx2.send(KomiRes::Readme { full_name: full2, res });
+            ui2.request_repaint();
         });
     }
 
@@ -1797,9 +1863,26 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                     if let Some(repo) = clicked_detail {
                         self.komi_open_detail(ctx, repo);
                     }
-                    ui.add_space(2.0);
+                    // 分页：加载更多
+                    ui.add_space(4.0);
+                    let total = repos.len();
+                    ui.vertical_centered(|ui| {
+                        if self.komi_more_loading {
+                            ui.horizontal(|ui| {
+                                pill(ui, "加载中", pal.sky_bg, pal.sky);
+                                ui.label(reg("正在加载下一页…", 12.5, pal.muted));
+                            });
+                        } else if self.komi_has_more {
+                            if button_w(ui, &pal, &format!("加载更多（已显示 {} 个）", total), Btn::Soft, 220.0).clicked() {
+                                self.komi_fetch_more(ctx);
+                            }
+                        } else {
+                            ui.label(reg(format!("已显示全部 {} 个仓库", total), 11.5, pal.muted));
+                        }
+                    });
+                    ui.add_space(6.0);
                     ui.label(reg(
-                        "提示：来源为 GitHub 公开仓库；点击卡片进入详情页查看 Release 说明与分平台下载；简介翻译在详情页内（MyMemory 免费接口，译文缓存在本机）。若卡片显示「内置推荐」，说明 GitHub 匿名 API 已限流，已自动回退到内置推荐列表（填 GitHub 令牌可恢复实时搜索）。",
+                        "提示：来源为 GitHub 公开仓库；点击卡片进入详情页查看 README、历史版本与分平台下载；简介翻译在详情页内（MyMemory 免费接口，译文缓存在本机）。若卡片显示「内置推荐」，说明 GitHub 匿名 API 已限流，已自动回退到内置推荐列表（填 GitHub 令牌可恢复实时搜索与分页）。",
                         11.5,
                         pal.muted,
                     ));
@@ -3273,14 +3356,44 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
             });
         ui.add_space(10.0);
 
-        // 最新 Release
-        ui.label(bold("最新 Release", 13.5, pal.text));
+        // README（完整原文，可滚动）
+        ui.label(bold("README", 13.5, pal.text));
+        ui.add_space(4.0);
+        match &self.komi_readme {
+            None => {
+                ui.horizontal(|ui| {
+                    pill(ui, "加载中", pal.sky_bg, pal.sky);
+                    ui.label(reg("正在读取仓库 README…", 12.0, pal.muted));
+                });
+            }
+            Some(Err(_)) => {
+                ui.label(reg("（该仓库没有可读取的 README）", 12.0, pal.muted));
+            }
+            Some(Ok(md)) => {
+                let shown = md_preview(md);
+                egui::Frame::new()
+                    .fill(pal.panel)
+                    .stroke(Stroke::new(1.0, pal.border))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ScrollArea::vertical().max_height(240.0).id_salt("komi_readme").show(ui, |ui| {
+                            ui.add(egui::Label::new(reg(shown, 12.0, pal.text2)).wrap());
+                        });
+                    });
+            }
+        }
+        ui.add_space(10.0);
+
+        // 最新 Release（含历史版本切换）
+        ui.label(bold("Release 与版本", 13.5, pal.text));
         ui.add_space(4.0);
         match &state {
             KomiDetailState::Loading => {
                 ui.horizontal(|ui| {
                     pill(ui, "加载中", pal.sky_bg, pal.sky);
-                    ui.label(reg("正在获取最新 Release 与资产列表…", 12.0, pal.muted));
+                    ui.label(reg("正在获取 Release 与资产列表…", 12.0, pal.muted));
                 });
             }
             KomiDetailState::Done(Err(e)) => {
@@ -3293,7 +3406,32 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                         ui.add(egui::Label::new(reg(format!("读取 Release 失败：{}", e), 12.0, pal.warn)).wrap());
                     });
             }
-            KomiDetailState::Done(Ok(rel)) => {
+            KomiDetailState::Done(Ok(rels)) => {
+                if rels.is_empty() {
+                    ui.label(reg("该仓库还没有发布任何 Release。", 12.0, pal.muted));
+                } else {
+                let cur_idx = self.komi_rel_idx.min(rels.len() - 1);
+                // 版本选择器（最新 + 历史版本）
+                if rels.len() > 1 {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        for (i, r) in rels.iter().enumerate() {
+                            let v = r.display_ver();
+                            let label = if i == 0 { format!("最新 {}", shorten(&v, 16)) } else { shorten(&v, 18) };
+                            if seg_button(ui, pal, &label, i == cur_idx, 132.0) {
+                                self.komi_rel_idx = i;
+                            }
+                        }
+                    });
+                    ui.add_space(4.0);
+                    ui.label(reg(
+                        format!("共列出最近 {} 个 Release（按时间倒序），点上方版本可切换查看对应说明与资产。", rels.len()),
+                        11.0,
+                        pal.muted,
+                    ));
+                    ui.add_space(4.0);
+                }
+                let rel = &rels[self.komi_rel_idx.min(rels.len() - 1)];
                 ui.horizontal(|ui| {
                     pill(ui, &format!("v{}", rel.display_ver().trim_start_matches('v')), pal.accent_bg, pal.accent);
                     if !rel.published_at.is_empty() {
@@ -3318,8 +3456,9 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                         .inner_margin(Margin::same(10))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ScrollArea::vertical().max_height(110.0).id_salt("komi_rel_body").show(ui, |ui| {
-                                ui.add(egui::Label::new(reg(shorten(rel.body.trim(), 900), 12.0, pal.text2)).wrap());
+                            let full_body: String = rel.body.trim().chars().take(12000).collect();
+                            ScrollArea::vertical().max_height(180.0).id_salt("komi_rel_body").show(ui, |ui| {
+                                ui.add(egui::Label::new(reg(full_body, 12.0, pal.text2)).wrap());
                             });
                         });
                 }
@@ -3473,6 +3612,7 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                     11.0,
                     pal.muted,
                 ));
+                }
             }
         }
 
@@ -3929,6 +4069,50 @@ fn card_button(ui: &mut Ui, pal: &Palette, label: &str, kind: Btn, w: f32) -> eg
 }
 
 /// Komi Store 卡片：统一尺寸（信息区 112 + 2×2 等宽按钮），返回点击动作
+/// README Markdown 的轻量纯文本预览：去掉图片行、HTML 标签与多余空行，保留标题/正文
+fn md_preview(md: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut blank = 0usize;
+    for line in md.lines() {
+        let t = line.trim();
+        if t.starts_with("![") || t.starts_with("[![") || t.starts_with("<img") || t.starts_with("<p align") {
+            continue;
+        }
+        if t.starts_with("</") || t.starts_with("<div") || t.starts_with("<a ") {
+            continue;
+        }
+        let clean = strip_html_tags(t);
+        if clean.trim().is_empty() || matches!(clean.trim(), "." | ":" | "-" | "·" | "•") {
+            blank += 1;
+            if blank <= 1 && !out.is_empty() {
+                out.push(String::new());
+            }
+            continue;
+        }
+        blank = 0;
+        out.push(clean);
+        if out.len() > 260 {
+            out.push("…（README 较长，仅预览前 260 行，完整内容请在 GitHub 查看）".into());
+            break;
+        }
+    }
+    out.join("\n")
+}
+
+fn strip_html_tags(s: &str) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    for c in s.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out.trim().to_string()
+}
+
 /// Komi Store 卡片：整张卡面可点击，点击后进入详情页（返回 true 表示被点击）
 fn komi_card(
     ui: &mut Ui,
@@ -4179,7 +4363,37 @@ impl eframe::App for App {
             match msg {
                 KomiRes::Feed { key, res } => {
                     if key == self.komi_key {
-                        self.komi_feed = KomiFeed::Done(res);
+                        match res {
+                            Ok((repos, more)) => {
+                                self.komi_feed = KomiFeed::Done(Ok(repos));
+                                self.komi_page = 1;
+                                self.komi_has_more = more;
+                            }
+                            Err(e) => {
+                                self.komi_feed = KomiFeed::Done(Err(e));
+                                self.komi_has_more = false;
+                            }
+                        }
+                        self.komi_more_loading = false;
+                    }
+                }
+                KomiRes::More { key, page, res } => {
+                    if key == self.komi_key {
+                        self.komi_more_loading = false;
+                        match res {
+                            Ok((repos, more)) => {
+                                self.komi_page = page;
+                                self.komi_has_more = more;
+                                if let KomiFeed::Done(Ok(list)) = &mut self.komi_feed {
+                                    for r in repos {
+                                        if !list.iter().any(|x| x.full_name.eq_ignore_ascii_case(&r.full_name)) {
+                                            list.push(r);
+                                        }
+                                    }
+                                }
+                            }
+                            Err(e) => self.toast(format!("加载更多失败：{}", e), ToastKind::Err),
+                        }
                     }
                 }
                 KomiRes::Release { full_name, res } => self.komi_apply_release(full_name, res),
@@ -4187,6 +4401,14 @@ impl eframe::App for App {
                     if let Some((repo, _)) = &self.komi_detail {
                         if repo.full_name.eq_ignore_ascii_case(&full_name) {
                             self.komi_detail = Some((repo.clone(), KomiDetailState::Done(res)));
+                            self.komi_rel_idx = 0;
+                        }
+                    }
+                }
+                KomiRes::Readme { full_name, res } => {
+                    if let Some((repo, _)) = &self.komi_detail {
+                        if repo.full_name.eq_ignore_ascii_case(&full_name) {
+                            self.komi_readme = Some(res);
                         }
                     }
                 }
@@ -4301,6 +4523,7 @@ impl eframe::App for App {
             || matches!(self.probe_state, ProbeState::Running)
             || matches!(self.update_state, UpdateState::Checking)
             || matches!(self.komi_feed, KomiFeed::Loading)
+            || self.komi_more_loading
             || !self.komi_busy.is_empty()
             || !self.komi_tr_busy.is_empty()
             || matches!(self.komi_detail, Some((_, KomiDetailState::Loading)))

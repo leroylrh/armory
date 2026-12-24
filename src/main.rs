@@ -329,6 +329,21 @@ fn run_selftest(args: &[String]) {
             }
             Err(e) => log(format!("komi search FAILED: {}", e)),
         }
+        // 分页（第 2 页）
+        match komi::search_page(&ag, "topic:windows stars:>300 archived:false", "", "stars", 2) {
+            Ok((repos, more)) => log(format!("komi page2: count={} has_more={}", repos.len(), more)),
+            Err(e) => log(format!("komi page2 FAILED: {}", e)),
+        }
+        // 历史 Release 列表
+        match komi::releases(&ag, "microsoft/PowerToys", "", 12) {
+            Ok(v) => log(format!("komi releases: count={} first={} last={}", v.len(), v.first().map(|r| r.display_ver()).unwrap_or_default(), v.last().map(|r| r.display_ver()).unwrap_or_default())),
+            Err(e) => log(format!("komi releases FAILED: {}", e)),
+        }
+        // README
+        match komi::fetch_readme(&ag, "microsoft/PowerToys", "") {
+            Ok(t) => log(format!("komi readme: OK {} chars", t.chars().count())),
+            Err(e) => log(format!("komi readme FAILED: {}", e)),
+        }
     }
 
     log(format!("selftest done {}", util::now_full()));

@@ -273,25 +273,30 @@ fn is_rate_limited(e: &str) -> bool {
     e.contains("限流") || e.contains("403") || e.contains("429") || e.contains("拒绝访问")
 }
 
-/// 搜索仓库：q 已包含筛选条件（stars / topic / archived:false 等）；API 限流时回退到内置推荐
-pub fn search(agent: &ureq::Agent, q: &str, token: &str, sort: &str) -> Result<Vec<Repo>, String> {
+/// 搜索仓库（分页）：返回 (当前页仓库, 是否还有下一页)；API 限流时回退到内置推荐（仅第 1 页）
+pub fn search_page(agent: &ureq::Agent, q: &str, token: &str, sort: &str, page: usize) -> Result<(Vec<Repo>, bool), String> {
+    let page = page.max(1);
     let url = format!(
-        "{}/search/repositories?q={}&sort={}&order=desc&per_page=24",
+        "{}/search/repositories?q={}&sort={}&order=desc&per_page=24&page={}",
         API,
         urlenc(q),
-        sort
+        sort,
+        page
     );
     let v = match call_json(with_auth(agent.get(&url), token)) {
         Ok(v) => v,
         Err(e) if is_rate_limited(&e) => {
-            let fb = fallback_repos(q);
-            if !fb.is_empty() {
-                return Ok(fb);
+            if page == 1 {
+                let fb = fallback_repos(q);
+                if !fb.is_empty() {
+                    return Ok((fb, false));
+                }
             }
             return Err(e);
         }
         Err(e) => return Err(e),
     };
+    let total = v.get("total_count").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
     let items = v.get("items").and_then(|x| x.as_array()).cloned().unwrap_or_default();
     let mut out = Vec::new();
     for it in items {
@@ -311,9 +316,72 @@ pub fn search(agent: &ureq::Agent, q: &str, token: &str, sort: &str) -> Result<V
         });
     }
     if out.is_empty() {
+        if page > 1 {
+            return Ok((Vec::new(), false));
+        }
         return Err("没有搜到仓库，换个关键词或切换标签试试".into());
     }
-    Ok(out)
+    let has_more = page * 24 < total.min(960);
+    Ok((out, has_more))
+}
+
+/// 搜索仓库：q 已包含筛选条件（stars / topic / archived:false 等）；API 限流时回退到内置推荐
+pub fn search(agent: &ureq::Agent, q: &str, token: &str, sort: &str) -> Result<Vec<Repo>, String> {
+    search_page(agent, q, token, sort, 1).map(|x| x.0)
+}
+
+/// 获取仓库的历史 Release 列表（最新在前，最多 `limit` 条）
+pub fn releases(agent: &ureq::Agent, full_name: &str, token: &str, limit: usize) -> Result<Vec<Release>, String> {
+    let url = format!("{}/repos/{}/releases?per_page={}", API, full_name, limit.clamp(1, 30));
+    match call_json(with_auth(agent.get(&url), token)) {
+        Ok(v) => {
+            let mut out: Vec<Release> = v
+                .as_array()
+                .map(|a| a.iter().map(parse_release).collect())
+                .unwrap_or_default();
+            out.retain(|r| !r.tag.is_empty() || !r.assets.is_empty());
+            if out.is_empty() {
+                return Err("该仓库还没有发布任何 Release".into());
+            }
+            Ok(out)
+        }
+        Err(e) if e.contains("找不到") => {
+            let rel = latest_release(agent, full_name, token)?;
+            Ok(vec![rel])
+        }
+        Err(e) if is_rate_limited(&e) => match latest_release_html(agent, full_name) {
+            Ok(rel) => Ok(vec![rel]),
+            Err(h) => Err(format!("{}；网页版兜底也失败：{}", e, h)),
+        },
+        Err(e) => Err(e),
+    }
+}
+
+/// 读取仓库 README 原文（Markdown）；优先 GitHub API raw，失败时回退 raw.githubusercontent.com
+pub fn fetch_readme(agent: &ureq::Agent, full_name: &str, token: &str) -> Result<String, String> {
+    let url = format!("{}/repos/{}/readme", API, full_name);
+    let mut req = with_auth(agent.get(&url), token).set("Accept", "application/vnd.github.raw");
+    if token.trim().is_empty() {
+        req = req.set("Accept", "application/vnd.github.raw");
+    }
+    if let Ok(resp) = req.call() {
+        if let Ok(txt) = resp.into_string() {
+            if !txt.trim().is_empty() && !txt.trim_start().starts_with('{') {
+                return Ok(txt);
+            }
+        }
+    }
+    for name in ["HEAD/README.md", "HEAD/readme.md", "master/README.md"] {
+        let raw = format!("https://raw.githubusercontent.com/{}/{}", full_name, name);
+        if let Ok(resp) = agent.get(&raw).call() {
+            if let Ok(txt) = resp.into_string() {
+                if !txt.trim().is_empty() {
+                    return Ok(txt);
+                }
+            }
+        }
+    }
+    Err("该仓库没有可读取的 README".into())
 }
 
 fn parse_release(v: &serde_json::Value) -> Release {
