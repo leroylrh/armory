@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 pub const ICON_RGBA: &[u8] = include_bytes!("../assets/icon_256.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.11.0";
+pub const VERSION: &str = "1.12.0";
 
 /// 顶栏三大页签：本机软件 / Komi Store / YunX 下载
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -252,6 +252,9 @@ pub struct App {
     /// 当前详情页仓库是否已 Star（GitHub 账号，需令牌）
     komi_starred: std::collections::HashMap<String, bool>,
     komi_star_busy: bool,
+    /// 点关闭按钮后的「最小化 / 退出」确认弹窗
+    close_dialog: bool,
+    allow_close: bool,
 
     // ---- 内嵌 YunX 下载 ----
     yunx_input: String,
@@ -518,6 +521,8 @@ impl App {
             komi_orig: HashSet::new(),
             komi_starred: std::collections::HashMap::new(),
             komi_star_busy: false,
+            close_dialog: false,
+            allow_close: false,
             yunx_input: String::new(),
             yunx_favs: yunx::load_favs(),
             yunx_state: YunxUi::Idle,
@@ -557,6 +562,10 @@ impl App {
                     let ctx2 = cc.egui_ctx.clone();
                     app.komi_open_detail(&ctx2, repo.clone());
                     app.komi_translate(&ctx2, &repo.full_name, &repo.description);
+                }
+                "--demo-close-dialog" => {
+                    // 仅用于截图验证关闭确认弹窗
+                    app.close_dialog = true;
                 }
                 "--demo-komi-fav" => {
                     // 仅用于截图验证「收藏」页签：内存里放 3 条示例收藏，不写入磁盘
@@ -1310,7 +1319,7 @@ impl App {
     }
 
     // ------------------------------------------------------------------ 面板
-/// 顶部工作区大页签：本机软件 / Komi Store / YunX 下载
+/// 顶部通栏：品牌 + 三大工作区页签（本机软件 / Komi Store / YunX 下载），左上顶格
     fn workspace_tabs(&mut self, ctx: &egui::Context) {
         let pal = self.pal.clone();
         let total = self.entries.len();
@@ -1339,15 +1348,32 @@ impl App {
         };
         let mut pick: Option<View> = None;
         egui::TopBottomPanel::top("workspace_tabs")
-            .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin {
-                left: 22,
-                right: 22,
-                top: 12,
-                bottom: 0,
-            }))
+            .frame(
+                egui::Frame::new()
+                    .fill(pal.sidebar)
+                    .inner_margin(Margin {
+                        left: 12,
+                        right: 16,
+                        top: 8,
+                        bottom: 8,
+                    })
+                    .stroke(Stroke::new(1.0, pal.border)),
+            )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    // 品牌
+                    let (c0, c1) = pal.chip[0];
+                    cat_chip(ui, "管", c0, c1, 34.0);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.label(bold("软件管家", 15.0, pal.text));
+                        ui.label(reg(format!("JEDI-LEROY · v{}", VERSION), 9.5, pal.muted));
+                    });
+                    ui.add_space(8.0);
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(1.0, 40.0), Sense::hover());
+                    ui.painter().rect_filled(r, CornerRadius::same(1), pal.border);
+                    ui.add_space(6.0);
                     if workspace_tab(ui, &pal, "本", 0, "本机软件", &local_trail, self.view == View::Local) {
                         pick = Some(View::Local);
                     }
@@ -1364,28 +1390,13 @@ impl App {
         }
     }
 
+    /// 左侧栏：当前工作区自己的子页签（本机软件 = 概览 + 分类；Komi = 浏览/我的；YunX = 解析下载/账号）
     fn sidebar(&mut self, ctx: &egui::Context) {
         let pal = self.pal.clone();
-        let mut counts = [0usize; 4]; // total, installed, updatable, missing
-        for e in &self.entries {
-            counts[0] += 1;
-            let s = self.snap_of(e);
-            if s.installed {
-                counts[1] += 1;
-            }
-            if s.updatable() {
-                counts[2] += 1;
-            }
-            if e.optional && !s.installed {
-                counts[3] += 1;
-            }
-        }
-        let mut cat_counts: Vec<(String, usize, usize)> = Vec::new();
-        for (i, c) in self.categories.iter().enumerate() {
-            let n = self.entries.iter().filter(|e| e.category == c.id).count();
-            cat_counts.push((c.id.clone(), n, i));
-        }
-        let env_pending = self.scan.as_ref().map(|s| s.env.iter().filter(|e| !e.ok).count()).unwrap_or(0);
+        let mut new_tab: Option<LocalTab> = None;
+        let mut new_cat: Option<Option<String>> = None;
+        let mut new_komi_tab: Option<usize> = None;
+        let mut new_yunx_tab: Option<usize> = None;
 
         egui::SidePanel::left("sidebar")
             .exact_width(228.0)
@@ -1393,73 +1404,121 @@ impl App {
             .frame(
                 egui::Frame::new()
                     .fill(pal.sidebar)
-                    .inner_margin(Margin::symmetric(12, 16))
+                    .inner_margin(Margin::symmetric(12, 12))
                     .stroke(Stroke::new(1.0, pal.border)),
             )
             .show(ctx, |ui| {
-                // 品牌
-                ui.horizontal(|ui| {
-                    let (c0, c1) = pal.chip[0];
-                    cat_chip(ui, "管", c0, c1, 38.0);
-                    ui.vertical(|ui| {
-                        ui.add_space(1.0);
-                        ui.label(bold("软件管家", 17.0, pal.text));
-                        ui.label(reg(format!("JEDI-LEROY · v{}", VERSION), 10.5, pal.muted));
-                    });
-                });
-                ui.add_space(10.0);
-                ui.label(reg("概览", 11.0, pal.muted));
-                ui.add_space(2.0);
-
-                let mut new_view: Option<View> = None;
-                let mut new_tab: Option<LocalTab> = None;
-                let mut new_cat: Option<Option<String>> = None;
-                let navs: [(LocalTab, &str, usize, Color32); 4] = [
-                    (LocalTab::All, "全部软件", counts[0], pal.accent),
-                    (LocalTab::Update, "可更新", counts[2], pal.warn),
-                    (LocalTab::Installed, "已安装", counts[1], pal.ok),
-                    (LocalTab::Missing, "待安装（可选）", counts[3], pal.sky),
-                ];
-                for (t, label, n, dot) in navs {
-                    let selected = self.view == View::Local && self.local_tab == t && self.cat.is_none();
-                    if nav_item(ui, &pal, selected, label, &n.to_string(), dot, false) {
-                        new_view = Some(View::Local);
-                        new_tab = Some(t);
-                        new_cat = Some(None);
-                    }
-                }
-                // 环境配置
-                let env_sel = self.view == View::Local && self.local_tab == LocalTab::Env;
-                let env_trail = if env_pending > 0 { format!("{} 待修复", env_pending) } else { "就绪".into() };
-                if nav_item(ui, &pal, env_sel, "环境配置", &env_trail, pal.accent, false) {
-                    new_view = Some(View::Local);
-                    new_tab = Some(LocalTab::Env);
-                    new_cat = Some(None);
-                }
-
-                ui.add_space(10.0);
-                ui.label(reg("分类", 11.0, pal.muted));
-                ui.add_space(2.0);
-                let mut cat_click: Option<String> = None;
-                ScrollArea::vertical()
-                    .auto_shrink([false; 2])
-                    .max_height((ui.available_height() - 120.0).max(120.0))
-                    .show(ui, |ui| {
-                        for (id, n, i) in &cat_counts {
-                            let name = self.categories[*i].name.clone();
-                            let selected = self.view == View::Local
-                                && self.local_tab == LocalTab::All
-                                && self.cat.as_deref() == Some(id.as_str());
-                            let dot = pal.chip[i % 8].1;
-                            if nav_chip_item(ui, &pal, selected, &cat_char(&name), &name, &n.to_string(), dot, i % 8) {
-                                cat_click = Some(id.clone());
+                match self.view {
+                    View::Local => {
+                        let mut counts = [0usize; 4]; // total, installed, updatable, missing
+                        for e in &self.entries {
+                            counts[0] += 1;
+                            let s = self.snap_of(e);
+                            if s.installed {
+                                counts[1] += 1;
+                            }
+                            if s.updatable() {
+                                counts[2] += 1;
+                            }
+                            if e.optional && !s.installed {
+                                counts[3] += 1;
                             }
                         }
-                    });
-                if let Some(id) = cat_click {
-                    new_view = Some(View::Local);
-                    new_tab = Some(LocalTab::All);
-                    new_cat = Some(Some(id));
+                        let mut cat_counts: Vec<(String, usize, usize)> = Vec::new();
+                        for (i, c) in self.categories.iter().enumerate() {
+                            let n = self.entries.iter().filter(|e| e.category == c.id).count();
+                            cat_counts.push((c.id.clone(), n, i));
+                        }
+                        let env_pending = self.scan.as_ref().map(|s| s.env.iter().filter(|e| !e.ok).count()).unwrap_or(0);
+
+                        ui.label(reg("概览", 11.0, pal.muted));
+                        ui.add_space(2.0);
+                        let navs: [(LocalTab, &str, usize, Color32); 4] = [
+                            (LocalTab::All, "全部软件", counts[0], pal.accent),
+                            (LocalTab::Update, "可更新", counts[2], pal.warn),
+                            (LocalTab::Installed, "已安装", counts[1], pal.ok),
+                            (LocalTab::Missing, "待安装（可选）", counts[3], pal.sky),
+                        ];
+                        for (t, label, n, dot) in navs {
+                            let selected = self.local_tab == t && self.cat.is_none();
+                            if nav_item(ui, &pal, selected, label, &n.to_string(), dot, false) {
+                                new_tab = Some(t);
+                                new_cat = Some(None);
+                            }
+                        }
+                        // 环境配置
+                        let env_sel = self.local_tab == LocalTab::Env;
+                        let env_trail = if env_pending > 0 { format!("{} 待修复", env_pending) } else { "就绪".into() };
+                        if nav_item(ui, &pal, env_sel, "环境配置", &env_trail, pal.accent, false) {
+                            new_tab = Some(LocalTab::Env);
+                            new_cat = Some(None);
+                        }
+
+                        ui.add_space(10.0);
+                        ui.label(reg("分类", 11.0, pal.muted));
+                        ui.add_space(2.0);
+                        let mut cat_click: Option<String> = None;
+                        ScrollArea::vertical()
+                            .auto_shrink([false; 2])
+                            .max_height((ui.available_height() - 120.0).max(120.0))
+                            .show(ui, |ui| {
+                                for (id, n, i) in &cat_counts {
+                                    let name = self.categories[*i].name.clone();
+                                    let selected = self.local_tab == LocalTab::All
+                                        && self.cat.as_deref() == Some(id.as_str());
+                                    let dot = pal.chip[i % 8].1;
+                                    if nav_chip_item(ui, &pal, selected, &cat_char(&name), &name, &n.to_string(), dot, i % 8) {
+                                        cat_click = Some(id.clone());
+                                    }
+                                }
+                            });
+                        if let Some(id) = cat_click {
+                            new_tab = Some(LocalTab::All);
+                            new_cat = Some(Some(id));
+                        }
+                    }
+                    View::Komi => {
+                        ui.label(reg("Komi Store", 11.0, pal.muted));
+                        ui.add_space(2.0);
+                        let browse = ["Windows 热门", "实用工具", "开发工具", "最近更新"];
+                        let dots = [pal.accent, pal.chip[2].1, pal.chip[1].1, pal.warn];
+                        for (i, t) in browse.iter().enumerate() {
+                            if nav_item(ui, &pal, self.komi_tab == i, t, "", dots[i % 4], false) {
+                                new_komi_tab = Some(i);
+                            }
+                        }
+                        ui.add_space(10.0);
+                        ui.label(reg("我的", 11.0, pal.muted));
+                        ui.add_space(2.0);
+                        let inst_n = self.komi_file.installed.len();
+                        let fav_n = self.komi_file.favorites.len();
+                        if nav_item(ui, &pal, self.komi_tab == 4, "已安装", &inst_n.to_string(), pal.ok, false) {
+                            new_komi_tab = Some(4);
+                        }
+                        if nav_item(ui, &pal, self.komi_tab == 5, "收藏", &fav_n.to_string(), pal.warn, false) {
+                            new_komi_tab = Some(5);
+                        }
+                        ui.add_space(10.0);
+                        let tip = "点卡片进入详情页，可收藏、Star、下载或安装；收藏与已安装记录保存在本机。";
+                        ui.label(reg(tip, 10.5, pal.muted));
+                    }
+                    View::Yunx => {
+                        ui.label(reg("YunX 下载", 11.0, pal.muted));
+                        ui.add_space(2.0);
+                        let plats = yunx::account_platforms();
+                        let logged_n = self.pan_login.logged_count(&plats);
+                        let fav_n = self.yunx_favs.len();
+                        let fav_trail = if fav_n > 0 { format!("收藏 {}", fav_n) } else { String::new() };
+                        if nav_item(ui, &pal, self.yunx_tab == 0, "解析下载", &fav_trail, pal.chip[5].1, false) {
+                            new_yunx_tab = Some(0);
+                        }
+                        let acc_trail = if logged_n > 0 { format!("已登录 {}", logged_n) } else { "未登录".into() };
+                        if nav_item(ui, &pal, self.yunx_tab == 1, "账号", &acc_trail, pal.accent, false) {
+                            new_yunx_tab = Some(1);
+                        }
+                        ui.add_space(10.0);
+                        ui.label(reg("支持夸克、UC、百度、123、115、迅雷、移动云盘、蓝奏云、光鸭等平台账号。", 10.5, pal.muted));
+                    }
                 }
 
                 // 底部：仅保留设置入口
@@ -1477,17 +1536,25 @@ impl App {
                     }
                     ui.add_space(6.0);
                 });
-
-                if let Some(v) = new_view {
-                    self.view = v;
-                }
-                if let Some(t) = new_tab {
-                    self.local_tab = t;
-                }
-                if let Some(c) = new_cat {
-                    self.cat = c;
-                }
             });
+
+        if let Some(t) = new_tab {
+            self.local_tab = t;
+        }
+        if let Some(c) = new_cat {
+            self.cat = c;
+        }
+        if let Some(i) = new_komi_tab {
+            self.komi_detail = None;
+            self.komi_tab = i;
+            if i < 4 {
+                let q = self.komi_query.clone();
+                self.komi_fetch(ctx, i, q);
+            }
+        }
+        if let Some(t) = new_yunx_tab {
+            self.yunx_tab = t;
+        }
     }
 
     fn topbar(&mut self, ctx: &egui::Context) {
@@ -1498,8 +1565,21 @@ impl App {
         let missing = self.entries.iter().filter(|e| e.optional && !self.snap_of(e).installed).count();
         let is_local = self.view == View::Local;
         let title = match self.view {
-            View::Komi => "Komi Store".to_string(),
-            View::Yunx => "YunX 下载".to_string(),
+            View::Komi => {
+                if self.komi_detail.is_some() {
+                    "Komi Store · 仓库详情".to_string()
+                } else {
+                    let sub = ["Windows 热门", "实用工具", "开发工具", "最近更新", "已安装", "收藏"][self.komi_tab.min(5)];
+                    format!("Komi Store · {}", sub)
+                }
+            }
+            View::Yunx => {
+                if self.yunx_tab == 1 {
+                    "YunX 下载 · 账号".to_string()
+                } else {
+                    "YunX 下载 · 解析下载".to_string()
+                }
+            }
             View::Local => match self.local_tab {
                 LocalTab::Env => "环境配置".to_string(),
                 LocalTab::All => match &self.cat {
@@ -2001,24 +2081,12 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
         }
         ScrollArea::vertical().auto_shrink([false; 2]).id_salt("komi_scroll").show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
-            // 标签 + 搜索
+            // 当前子页签（侧栏）+ 搜索
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                let tabs = ["Windows 热门", "实用工具", "开发工具", "最近更新", "已安装", "收藏"];
-                let mut clicked_tab: Option<usize> = None;
-                for (i, t) in tabs.iter().enumerate() {
-                    let tw = if i == 5 { 80.0 } else { 104.0 };
-                    if seg_button(ui, &pal, t, self.komi_tab == i, tw) && self.komi_tab != i {
-                        clicked_tab = Some(i);
-                    }
-                }
-                if let Some(i) = clicked_tab {
-                    self.komi_tab = i;
-                    if i < 4 {
-                        let q = self.komi_query.clone();
-                        self.komi_fetch(ctx, i, q);
-                    }
-                }
+                let cur_label = ["Windows 热门", "实用工具", "开发工具", "最近更新", "已安装", "收藏"]
+                    [self.komi_tab.min(5)];
+                ui.label(bold(cur_label, 15.0, pal.text));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if button_w(ui, &pal, "刷新", Btn::Ghost, 68.0).clicked() && self.komi_tab < 4 {
                         let (t, q) = (self.komi_tab, self.komi_query.clone());
@@ -2276,20 +2344,7 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
     // ------------------------------------------------------------------ YunX（内嵌）
     fn yunx_view(&mut self, ctx: &egui::Context, ui: &mut Ui, pal: &Palette) {
         let pal = pal.clone();
-        // 两个页签：解析 / 账号
         let plats = yunx::account_platforms();
-        let logged_n = self.pan_login.logged_count(&plats);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            if seg_button(ui, &pal, "解析下载", self.yunx_tab == 0, 100.0) {
-                self.yunx_tab = 0;
-            }
-            let acc_label = if logged_n > 0 { format!("账号 ({})", logged_n) } else { "账号".to_string() };
-            if seg_button(ui, &pal, &acc_label, self.yunx_tab == 1, 100.0) {
-                self.yunx_tab = 1;
-            }
-        });
-        ui.add_space(6.0);
         if self.yunx_tab == 1 {
             ScrollArea::vertical().auto_shrink([false; 2]).id_salt("yunx_acc_scroll").show(ui, |ui| {
                 self.yunx_accounts_view(ctx, ui, &pal, &plats);
@@ -4936,8 +4991,70 @@ fn field(ui: &mut Ui, pal: &Palette, label: &str, value: &mut String, hint: &str
     ui.add_space(4.0);
 }
 
+    /// 关闭确认弹窗：最小化（后台继续运行）/ 退出程序 / 取消
+    fn close_confirm(app: &mut App, ctx: &egui::Context) {
+        if !app.close_dialog {
+            return;
+        }
+        let pal = app.pal.clone();
+        let mut do_min = false;
+        let mut do_exit = false;
+        let mut do_cancel = false;
+        egui::Modal::new(egui::Id::new("close_confirm")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.horizontal(|ui| {
+                let (c0, c1) = pal.chip[0];
+                cat_chip(ui, "管", c0, c1, 34.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.label(bold("要退出软件管家吗？", 16.0, pal.text));
+                    ui.label(reg(format!("软件管家 v{}", VERSION), 11.0, pal.muted));
+                });
+            });
+            ui.add_space(8.0);
+            ui.label(reg(
+                "「最小化」把窗口收起到任务栏继续后台运行（下载 / 安装任务不受影响）；「退出程序」直接关闭软件管家。",
+                12.5,
+                pal.muted,
+            ));
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if button_w(ui, &pal, "最小化", Btn::Primary, 104.0).clicked() {
+                    do_min = true;
+                }
+                if button_w(ui, &pal, "退出程序", Btn::Soft, 104.0).clicked() {
+                    do_exit = true;
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if button_w(ui, &pal, "取消", Btn::Ghost, 80.0).clicked() {
+                        do_cancel = true;
+                    }
+                });
+            });
+        });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            do_cancel = true;
+        }
+        if do_min {
+            app.close_dialog = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        } else if do_exit {
+            app.close_dialog = false;
+            app.allow_close = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if do_cancel {
+            app.close_dialog = false;
+        }
+    }
+
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // 0) 点窗口关闭按钮：不直接退出，弹窗让用户选「最小化 / 退出 / 取消」
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.close_dialog = true;
+        }
         // 1) 跟随系统主题轮询
         if self.settings.theme == "system" && self.last_theme_poll.elapsed() > Duration::from_millis(1200) {
             self.last_theme_poll = Instant::now();
@@ -5143,8 +5260,8 @@ impl eframe::App for App {
         self.toasts.retain(|t| t.born.elapsed() < Duration::from_millis(3600));
 
         // 6) 界面
-        self.sidebar(ctx);
         self.workspace_tabs(ctx);
+        self.sidebar(ctx);
         self.topbar(ctx);
         self.jobs_panel(ctx);
         self.central(ctx);
@@ -5157,6 +5274,7 @@ impl eframe::App for App {
         if self.update_open {
             self.update_modal(ctx);
         }
+        close_confirm(self, ctx);
         self.toasts_ui(ctx);
 
         let busy = self.scanning
