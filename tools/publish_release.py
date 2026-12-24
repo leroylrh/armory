@@ -82,10 +82,10 @@ def read_version():
 
 
 def asset_files(ver):
+    # 只发布 MSI 与 Inno Setup 安装向导；便携版不随 Release 分发
     names = [
         f"软件管家-{ver}-x64.msi",
         f"软件管家-Setup-{ver}.exe",
-        f"SoftwareHub-{ver}-便携版.exe",
     ]
     return [os.path.join(DIST, n) for n in names if os.path.isfile(os.path.join(DIST, n))]
 
@@ -106,7 +106,6 @@ def build_body(ver, assets):
     desc = {
         ".msi": "Windows Installer 安装包（推荐）：按机器安装到 `Program Files\\SoftwareHub`，需管理员（UAC），可在「应用和功能」中卸载/升级",
         "Setup": "Inno Setup 简体中文安装向导：按用户安装免管理员，可直接覆盖升级旧版",
-        "便携": "绿色便携版：单文件、免安装",
     }
     for p in assets:
         n = os.path.basename(p)
