@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 pub const ICON_RGBA: &[u8] = include_bytes!("../assets/icon_256.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.10.0";
+pub const VERSION: &str = "1.11.0";
 
 /// 顶栏三大页签：本机软件 / Komi Store / YunX 下载
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1310,10 +1310,12 @@ impl App {
     }
 
     // ------------------------------------------------------------------ 面板
-fn sidebar(&mut self, ctx: &egui::Context) {
+/// 顶部工作区大页签：本机软件 / Komi Store / YunX 下载
+    fn workspace_tabs(&mut self, ctx: &egui::Context) {
         let pal = self.pal.clone();
         let total = self.entries.len();
         let installed = self.entries.iter().filter(|e| self.snap_of(e).installed).count();
+        let updatable = self.entries.iter().filter(|e| self.snap_of(e).updatable()).count();
         let komi_installed = self.komi_file.installed.len();
         let komi_favs = self.komi_file.favorites.len();
         let yx_active = self
@@ -1322,6 +1324,68 @@ fn sidebar(&mut self, ctx: &egui::Context) {
             .lock()
             .map(|l| l.iter().filter(|j| j.title.starts_with("YunX 下载") && !j.status().is_finished()).count())
             .unwrap_or(0);
+        let local_trail = format!("已装 {} · 可更新 {} · 共 {}", installed, updatable, total);
+        let komi_trail = if komi_favs > 0 {
+            format!("收藏 {} · 已装 {}", komi_favs, komi_installed)
+        } else if komi_installed > 0 {
+            format!("GitHub · 已装 {}", komi_installed)
+        } else {
+            "发现 GitHub 软件".to_string()
+        };
+        let yunx_trail = if yx_active > 0 {
+            format!("{} 个下载进行中", yx_active)
+        } else {
+            "网盘 / 直链解析".to_string()
+        };
+        let mut pick: Option<View> = None;
+        egui::TopBottomPanel::top("workspace_tabs")
+            .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin {
+                left: 22,
+                right: 22,
+                top: 12,
+                bottom: 0,
+            }))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    if workspace_tab(ui, &pal, "本", 0, "本机软件", &local_trail, self.view == View::Local) {
+                        pick = Some(View::Local);
+                    }
+                    if workspace_tab(ui, &pal, "K", 2, "Komi Store", &komi_trail, self.view == View::Komi) {
+                        pick = Some(View::Komi);
+                    }
+                    if workspace_tab(ui, &pal, "Y", 5, "YunX 下载", &yunx_trail, self.view == View::Yunx) {
+                        pick = Some(View::Yunx);
+                    }
+                });
+            });
+        if let Some(v) = pick {
+            self.view = v;
+        }
+    }
+
+    fn sidebar(&mut self, ctx: &egui::Context) {
+        let pal = self.pal.clone();
+        let mut counts = [0usize; 4]; // total, installed, updatable, missing
+        for e in &self.entries {
+            counts[0] += 1;
+            let s = self.snap_of(e);
+            if s.installed {
+                counts[1] += 1;
+            }
+            if s.updatable() {
+                counts[2] += 1;
+            }
+            if e.optional && !s.installed {
+                counts[3] += 1;
+            }
+        }
+        let mut cat_counts: Vec<(String, usize, usize)> = Vec::new();
+        for (i, c) in self.categories.iter().enumerate() {
+            let n = self.entries.iter().filter(|e| e.category == c.id).count();
+            cat_counts.push((c.id.clone(), n, i));
+        }
+        let env_pending = self.scan.as_ref().map(|s| s.env.iter().filter(|e| !e.ok).count()).unwrap_or(0);
 
         egui::SidePanel::left("sidebar")
             .exact_width(228.0)
@@ -1343,34 +1407,59 @@ fn sidebar(&mut self, ctx: &egui::Context) {
                         ui.label(reg(format!("JEDI-LEROY · v{}", VERSION), 10.5, pal.muted));
                     });
                 });
-                ui.add_space(16.0);
-                ui.label(reg("工作区", 11.0, pal.muted));
-                ui.add_space(4.0);
+                ui.add_space(10.0);
+                ui.label(reg("概览", 11.0, pal.muted));
+                ui.add_space(2.0);
 
                 let mut new_view: Option<View> = None;
-                let local_sub = format!("已装 {} / 共 {}", installed, total);
-                let komi_sub = if komi_favs > 0 {
-                    format!("收藏 {} · 已装 {}", komi_favs, komi_installed)
-                } else if komi_installed > 0 {
-                    format!("GitHub · 已装 {}", komi_installed)
-                } else {
-                    "发现 GitHub 软件".to_string()
-                };
-                let yunx_sub = if yx_active > 0 {
-                    format!("{} 个下载进行中", yx_active)
-                } else {
-                    "网盘 / 直链解析".to_string()
-                };
-                if nav_tile(ui, &pal, self.view == View::Local, "本", "本机软件", &local_sub, 0) {
+                let mut new_tab: Option<LocalTab> = None;
+                let mut new_cat: Option<Option<String>> = None;
+                let navs: [(LocalTab, &str, usize, Color32); 4] = [
+                    (LocalTab::All, "全部软件", counts[0], pal.accent),
+                    (LocalTab::Update, "可更新", counts[2], pal.warn),
+                    (LocalTab::Installed, "已安装", counts[1], pal.ok),
+                    (LocalTab::Missing, "待安装（可选）", counts[3], pal.sky),
+                ];
+                for (t, label, n, dot) in navs {
+                    let selected = self.view == View::Local && self.local_tab == t && self.cat.is_none();
+                    if nav_item(ui, &pal, selected, label, &n.to_string(), dot, false) {
+                        new_view = Some(View::Local);
+                        new_tab = Some(t);
+                        new_cat = Some(None);
+                    }
+                }
+                // 环境配置
+                let env_sel = self.view == View::Local && self.local_tab == LocalTab::Env;
+                let env_trail = if env_pending > 0 { format!("{} 待修复", env_pending) } else { "就绪".into() };
+                if nav_item(ui, &pal, env_sel, "环境配置", &env_trail, pal.accent, false) {
                     new_view = Some(View::Local);
+                    new_tab = Some(LocalTab::Env);
+                    new_cat = Some(None);
                 }
-                ui.add_space(6.0);
-                if nav_tile(ui, &pal, self.view == View::Komi, "K", "Komi Store", &komi_sub, 2) {
-                    new_view = Some(View::Komi);
-                }
-                ui.add_space(6.0);
-                if nav_tile(ui, &pal, self.view == View::Yunx, "Y", "YunX 下载", &yunx_sub, 5) {
-                    new_view = Some(View::Yunx);
+
+                ui.add_space(10.0);
+                ui.label(reg("分类", 11.0, pal.muted));
+                ui.add_space(2.0);
+                let mut cat_click: Option<String> = None;
+                ScrollArea::vertical()
+                    .auto_shrink([false; 2])
+                    .max_height((ui.available_height() - 120.0).max(120.0))
+                    .show(ui, |ui| {
+                        for (id, n, i) in &cat_counts {
+                            let name = self.categories[*i].name.clone();
+                            let selected = self.view == View::Local
+                                && self.local_tab == LocalTab::All
+                                && self.cat.as_deref() == Some(id.as_str());
+                            let dot = pal.chip[i % 8].1;
+                            if nav_chip_item(ui, &pal, selected, &cat_char(&name), &name, &n.to_string(), dot, i % 8) {
+                                cat_click = Some(id.clone());
+                            }
+                        }
+                    });
+                if let Some(id) = cat_click {
+                    new_view = Some(View::Local);
+                    new_tab = Some(LocalTab::All);
+                    new_cat = Some(Some(id));
                 }
 
                 // 底部：仅保留设置入口
@@ -1387,13 +1476,16 @@ fn sidebar(&mut self, ctx: &egui::Context) {
                         self.settings_open = true;
                     }
                     ui.add_space(6.0);
-                    ui.separator();
-                    ui.add_space(4.0);
-                    ui.label(reg("本机软件 · Komi Store · YunX 下载", 10.5, pal.muted));
                 });
 
                 if let Some(v) = new_view {
                     self.view = v;
+                }
+                if let Some(t) = new_tab {
+                    self.local_tab = t;
+                }
+                if let Some(c) = new_cat {
+                    self.cat = c;
                 }
             });
     }
@@ -1404,6 +1496,7 @@ fn sidebar(&mut self, ctx: &egui::Context) {
         let installed = self.entries.iter().filter(|e| self.snap_of(e).installed).count();
         let updatable = self.entries.iter().filter(|e| self.snap_of(e).updatable()).count();
         let missing = self.entries.iter().filter(|e| e.optional && !self.snap_of(e).installed).count();
+        let is_local = self.view == View::Local;
         let title = match self.view {
             View::Komi => "Komi Store".to_string(),
             View::Yunx => "YunX 下载".to_string(),
@@ -1415,20 +1508,26 @@ fn sidebar(&mut self, ctx: &egui::Context) {
                         .iter()
                         .find(|x| &x.id == c)
                         .map(|x| x.name.clone())
-                        .unwrap_or_else(|| "本机软件".into()),
-                    None => "本机软件".into(),
+                        .unwrap_or_else(|| "全部软件".into()),
+                    None => "全部软件".into(),
                 },
-                LocalTab::Update => "本机软件 · 可更新".into(),
-                LocalTab::Installed => "本机软件 · 已安装".into(),
-                LocalTab::Missing => "本机软件 · 待安装".into(),
+                LocalTab::Update => "可更新".into(),
+                LocalTab::Installed => "已安装".into(),
+                LocalTab::Missing => "待安装（可选）".into(),
             },
         };
         let mut sub = match self.view {
-            View::Local => format!("共 {} 条 · 已安装 {} · 可更新 {} · 待安装 {}", total, installed, updatable, missing),
             View::Komi => "内嵌 Komi Store · 发现 GitHub 上带安装包的仓库，一键多线程加速下载并安装".to_string(),
             View::Yunx => "内嵌 YunX · 粘贴网盘分享链接或直链，分片并发 + 断点续传下载".to_string(),
+            View::Local => {
+                if self.local_tab == LocalTab::All && self.cat.is_none() {
+                    format!("共 {} 条 · 已安装 {} · 可更新 {} · 待安装 {}", total, installed, updatable, missing)
+                } else {
+                    format!("共 {} 条", self.entries_filtered().len())
+                }
+            }
         };
-        if self.view == View::Local {
+        if is_local {
             if self.scanning {
                 sub.push_str(" · 正在扫描…");
             } else if let Some(s) = &self.scan {
@@ -1438,7 +1537,12 @@ fn sidebar(&mut self, ctx: &egui::Context) {
         let active_jobs = self.jobs.running_count();
 
         egui::TopBottomPanel::top("topbar")
-            .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin::symmetric(22, 14)))
+            .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin {
+                left: 22,
+                right: 22,
+                top: 6,
+                bottom: 10,
+            }))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
@@ -1457,7 +1561,7 @@ fn sidebar(&mut self, ctx: &egui::Context) {
                         if ui.add(jb).clicked() {
                             self.jobs_open = !self.jobs_open;
                         }
-                        if self.view == View::Local {
+                        if is_local {
                             if button(ui, &pal, "重新扫描", Btn::Ghost).clicked() {
                                 self.trigger_scan();
                             }
@@ -1474,8 +1578,7 @@ fn sidebar(&mut self, ctx: &egui::Context) {
                                     self.install_missing(missing);
                                 }
                             }
-                            // 搜索框（环境配置页不显示）
-                            if self.local_tab != LocalTab::Env {
+                            // 搜索框
                             egui::Frame::new()
                                 .fill(pal.input_bg)
                                 .stroke(Stroke::new(1.0, pal.border))
@@ -1490,108 +1593,10 @@ fn sidebar(&mut self, ctx: &egui::Context) {
                                             .font(FontId::new(13.0, FontFamily::Proportional)),
                                     );
                                 });
-                            }
                         }
                     });
                 });
             });
-    }
-
-    /// 「本机软件」页签：二级页签（全部/可更新/已安装/待安装/环境配置）+ 分类筛选条
-    fn local_view(&mut self, ctx: &egui::Context, ui: &mut Ui, pal: &Palette) {
-        let total = self.entries.len();
-        let mut installed = 0usize;
-        let mut updatable = 0usize;
-        let mut missing = 0usize;
-        for e in &self.entries {
-            let s = self.snap_of(e);
-            if s.installed {
-                installed += 1;
-            }
-            if s.updatable() {
-                updatable += 1;
-            }
-            if e.optional && !s.installed {
-                missing += 1;
-            }
-        }
-        let env_pending = self.scan.as_ref().map(|s| s.env.iter().filter(|e| !e.ok).count()).unwrap_or(0);
-        let mut new_tab: Option<LocalTab> = None;
-        egui::Frame::new()
-            .fill(pal.panel)
-            .stroke(Stroke::new(1.0, pal.border))
-            .corner_radius(CornerRadius::same(14))
-            .inner_margin(Margin::symmetric(8, 6))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    let tabs: [(LocalTab, String); 5] = [
-                        (LocalTab::All, format!("全部软件 {}", total)),
-                        (LocalTab::Update, format!("可更新 {}", updatable)),
-                        (LocalTab::Installed, format!("已安装 {}", installed)),
-                        (LocalTab::Missing, format!("待安装 {}", missing)),
-                        (
-                            LocalTab::Env,
-                            if env_pending > 0 {
-                                format!("环境配置 · {} 待修复", env_pending)
-                            } else {
-                                "环境配置".to_string()
-                            },
-                        ),
-                    ];
-                    for (t, label) in &tabs {
-                        let w = 26.0 + label.chars().count() as f32 * 12.5;
-                        if seg_button(ui, pal, label, self.local_tab == *t, w) {
-                            new_tab = Some(*t);
-                        }
-                    }
-                });
-            });
-        if let Some(t) = new_tab {
-            self.local_tab = t;
-        }
-        ui.add_space(6.0);
-        if self.local_tab == LocalTab::Env {
-            self.env_view(ui, pal);
-            return;
-        }
-        // 分类筛选条（仅「全部软件」显示）
-        if self.local_tab == LocalTab::All {
-            let cats: Vec<(String, String, usize)> = self
-                .categories
-                .iter()
-                .map(|c| {
-                    let n = self.entries.iter().filter(|e| e.category == c.id).count();
-                    (c.id.clone(), c.name.clone(), n)
-                })
-                .collect();
-            let mut click_cat: Option<Option<String>> = None;
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                ui.spacing_mut().item_spacing.y = 4.0;
-                let all_label = format!("全部分类 {}", total);
-                let w0 = 26.0 + all_label.chars().count() as f32 * 12.5;
-                if seg_button(ui, pal, &all_label, self.cat.is_none(), w0) {
-                    click_cat = Some(None);
-                }
-                for (id, name, n) in &cats {
-                    let label = format!("{} {}", name, n);
-                    let w = 26.0 + label.chars().count() as f32 * 12.5;
-                    let sel = self.cat.as_deref() == Some(id.as_str());
-                    if seg_button(ui, pal, &label, sel, w) {
-                        click_cat = Some(Some(id.clone()));
-                    }
-                }
-            });
-            if let Some(c) = click_cat {
-                self.cat = c;
-            }
-            ui.add_space(4.0);
-        }
-        let _ = ctx;
-        self.list_view(ui, pal);
     }
 
     fn update_all(&mut self, n: usize) {
@@ -1635,7 +1640,13 @@ fn sidebar(&mut self, ctx: &egui::Context) {
             .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin::symmetric(22, 10)))
             .show(ctx, |ui| {
                 match self.view {
-                    View::Local => self.local_view(ctx, ui, &pal),
+                    View::Local => {
+                        if self.local_tab == LocalTab::Env {
+                            self.env_view(ui, &pal)
+                        } else {
+                            self.list_view(ui, &pal)
+                        }
+                    }
                     View::Komi => self.komi_view(ctx, ui, &pal),
                     View::Yunx => self.yunx_view(ctx, ui, &pal),
                 }
@@ -4868,6 +4879,42 @@ fn seg_button(ui: &mut Ui, pal: &Palette, label: &str, selected: bool, width: f3
     resp.clicked()
 }
 
+/// 顶部工作区大页签（本机软件 / Komi Store / YunX 下载）：图标块 + 标题 + 右侧摘要
+fn workspace_tab(ui: &mut Ui, pal: &Palette, ch: &str, idx: usize, title: &str, trailing: &str, selected: bool) -> bool {
+    let title_font = FontId::new(13.5, FontFamily::Proportional);
+    let trail_font = FontId::new(11.0, FontFamily::Proportional);
+    let title_color = if selected { pal.accent } else { pal.text };
+    let trail_color = if selected { pal.accent } else { pal.muted };
+    let tg = ui.painter().layout_no_wrap(title.to_string(), title_font, title_color);
+    let sg = ui.painter().layout_no_wrap(trailing.to_string(), trail_font, trail_color);
+    let w = 42.0 + tg.size().x + 10.0 + sg.size().x + 14.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 42.0), Sense::click());
+    let bg = if selected {
+        pal.accent_bg
+    } else if resp.hovered() {
+        pal.panel_hover
+    } else {
+        pal.panel
+    };
+    let stroke = Stroke::new(1.0, if selected { pal.accent } else { pal.border });
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(12), bg);
+    p.rect_stroke(rect.shrink(0.5), CornerRadius::same(12), stroke, egui::StrokeKind::Inside);
+    // 左侧小图标块
+    let (c0, c1) = pal.chip[idx % 8];
+    let ic = Rect::from_center_size(egui::pos2(rect.left() + 25.0, rect.center().y), Vec2::splat(24.0));
+    p.rect_filled(ic, CornerRadius::same(7), c0);
+    p.text(ic.center(), Align2::CENTER_CENTER, ch, FontId::new(12.0, FontFamily::Proportional), c1);
+    // 标题 + 右侧摘要
+    p.galley(egui::pos2(rect.left() + 42.0, rect.center().y - tg.size().y / 2.0), tg, title_color);
+    let sx = rect.right() - 14.0 - sg.size().x;
+    p.galley(egui::pos2(sx, rect.center().y - sg.size().y / 2.0), sg, trail_color);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.clicked()
+}
+
 fn stat_tile(ui: &mut Ui, pal: &Palette, width: f32, label: &str, value: &str, note: &str, color: Color32, bg: Color32) {
     let (outer, _) = ui.allocate_exact_size(Vec2::new(width, 76.0), Sense::hover());
     let p = ui.painter();
@@ -5097,6 +5144,7 @@ impl eframe::App for App {
 
         // 6) 界面
         self.sidebar(ctx);
+        self.workspace_tabs(ctx);
         self.topbar(ctx);
         self.jobs_panel(ctx);
         self.central(ctx);
