@@ -12,14 +12,18 @@ use eframe::egui::{
     Sense, Stroke, Ui, Vec2,
 };
 use std::collections::HashSet;
+use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const ICON_RGBA: &[u8] = include_bytes!("../assets/icon_256.rgba");
+/// 大页签应用图标（32×32 RGBA）：Komi Store / YunX 取自各自 GitHub 仓库
+const TAB_ICON_KOMI: &[u8] = include_bytes!("../assets/tab_komi.rgba");
+const TAB_ICON_YUNX: &[u8] = include_bytes!("../assets/tab_yunx.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.17.1";
+pub const VERSION: &str = "1.18.0";
 
 /// 顶栏三大页签：本机软件 / Komi Store / YunX 下载
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -262,6 +266,16 @@ pub struct App {
     /// 当前详情页仓库是否已 Star（GitHub 账号，需令牌）
     komi_starred: std::collections::HashMap<String, bool>,
     komi_star_busy: bool,
+    /// 大页签应用图标（本机 = 软件自身 icon，Komi / YunX = 各自 GitHub 应用图标）
+    tab_icon_local: Option<egui::TextureHandle>,
+    tab_icon_komi: Option<egui::TextureHandle>,
+    tab_icon_yunx: Option<egui::TextureHandle>,
+    /// Komi Store 卡片图标：owner 头像（GitHub）内存纹理 + 下载中 / 失败集合
+    komi_icons: std::collections::HashMap<String, egui::TextureHandle>,
+    komi_icons_pending: HashSet<String>,
+    komi_icons_failed: HashSet<String>,
+    komi_icon_tx: Sender<(String, Result<Vec<u8>, String>)>,
+    komi_icon_rx: Receiver<(String, Result<Vec<u8>, String>)>,
     /// 点关闭按钮后的「最小化 / 退出」确认弹窗
     close_dialog: bool,
     allow_close: bool,
@@ -493,7 +507,12 @@ impl App {
         let jobs = Jobs::new(settings.concurrency, rescan_flag.clone());
         let (scan_tx, scan_rx) = channel();
         let (komi_res_tx, komi_res_rx) = channel();
+        let (komi_icon_tx, komi_icon_rx) = channel();
         let komi_file = komi::load();
+        // 大页签图标：本机用应用自身 icon（256→32 盒式缩放），Komi / YunX 用各自 GitHub 应用图标
+        let tab_icon_local = raw_icon_texture(&cc.egui_ctx, "tab-icon-local", &downsample_rgba(ICON_RGBA, 256, 32));
+        let tab_icon_komi = raw_icon_texture(&cc.egui_ctx, "tab-icon-komi", TAB_ICON_KOMI);
+        let tab_icon_yunx = raw_icon_texture(&cc.egui_ctx, "tab-icon-yunx", TAB_ICON_YUNX);
 
         let mut app = App {
             base,
@@ -552,6 +571,14 @@ impl App {
             komi_readme_orig: HashSet::new(),
             komi_starred: std::collections::HashMap::new(),
             komi_star_busy: false,
+            tab_icon_local,
+            tab_icon_komi,
+            tab_icon_yunx,
+            komi_icons: std::collections::HashMap::new(),
+            komi_icons_pending: HashSet::new(),
+            komi_icons_failed: HashSet::new(),
+            komi_icon_tx,
+            komi_icon_rx,
             close_dialog: false,
             allow_close: false,
             close_remember: false,
@@ -708,18 +735,18 @@ impl App {
                     let info = selfupdate::ReleaseInfo {
                         tag: "v9.9.9".into(),
                         version: "9.9.9".into(),
-                        name: "软件管家 v9.9.9".into(),
-                        body: "### 下载\n- **软件管家-9.9.9-x64.msi**（3.19 MB）— MSI 安装包（推荐）\n- **软件管家-Setup-9.9.9.exe**（4.73 MB）— Inno Setup 安装向导".into(),
+                        name: "藏器 v9.9.9".into(),
+                        body: "### 下载\n- **藏器-9.9.9-x64.msi**（3.19 MB）— MSI 安装包（推荐）\n- **藏器-Setup-9.9.9.exe**（4.73 MB）— Inno Setup 安装向导".into(),
                         html_url: selfupdate::releases_page_url(),
                         published_at: "2026-12-24 15:45:00+08:00".into(),
                         assets: vec![
                             selfupdate::Asset {
-                                name: "软件管家-9.9.9-x64.msi".into(),
+                                name: "藏器-9.9.9-x64.msi".into(),
                                 url: "https://example.invalid/a.msi".into(),
                                 size: 3_342_336,
                             },
                             selfupdate::Asset {
-                                name: "软件管家-Setup-9.9.9.exe".into(),
+                                name: "藏器-Setup-9.9.9.exe".into(),
                                 url: "https://example.invalid/a.exe".into(),
                                 size: 4_956_449,
                             },
@@ -927,7 +954,7 @@ impl App {
     fn submit_url_download(&mut self, url: &str, name: &str, version: &str) {
         let prog = DlProgress::new();
         self.jobs.submit(
-            format!("更新 软件管家 v{}", version),
+            format!("更新 藏器 v{}", version),
             format!("Gitee Release 多线程下载 · {} 线程 · {}", self.settings.threads, name),
             Payload::UrlDownload {
                 url: url.to_string(),
@@ -1419,10 +1446,13 @@ impl App {
     }
 
     // ------------------------------------------------------------------ 面板
-/// 顶部通栏：品牌 + 三大工作区页签（本机软件 / Komi Store / YunX 下载），左上顶格
+/// 顶部通栏：仅三大工作区页签（本机软件 / Komi Store / YunX 下载），各自带应用图标
     fn workspace_tabs(&mut self, ctx: &egui::Context) {
         let pal = self.pal.clone();
         let mut pick: Option<View> = None;
+        let ic_local = self.tab_icon_local.clone();
+        let ic_komi = self.tab_icon_komi.clone();
+        let ic_yunx = self.tab_icon_yunx.clone();
         egui::TopBottomPanel::top("workspace_tabs")
             .frame(
                 egui::Frame::new()
@@ -1437,32 +1467,57 @@ impl App {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    // 品牌：黑白单色方块 + 名称 + 版本
-                    cat_chip(ui, "管", pal.accent, pal.accent_text, 28.0);
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.label(bold("软件管家", 14.0, pal.text));
-                        ui.label(reg(format!("v{}", VERSION), 11.0, pal.muted));
-                    });
-                    ui.add_space(10.0);
-                    let (r, _) = ui.allocate_exact_size(Vec2::new(1.0, 28.0), Sense::hover());
-                    ui.painter().rect_filled(r, CornerRadius::same(1), pal.border);
-                    ui.add_space(6.0);
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    if workspace_tab(ui, &pal, "", 0, "本机软件", "", self.view == View::Local) {
+                    if workspace_tab(ui, &pal, ic_local.as_ref(), "本机软件", self.view == View::Local) {
                         pick = Some(View::Local);
                     }
-                    if workspace_tab(ui, &pal, "", 0, "Komi Store", "", self.view == View::Komi) {
+                    if workspace_tab(ui, &pal, ic_komi.as_ref(), "Komi Store", self.view == View::Komi) {
                         pick = Some(View::Komi);
                     }
-                    if workspace_tab(ui, &pal, "", 0, "YunX 下载", "", self.view == View::Yunx) {
+                    if workspace_tab(ui, &pal, ic_yunx.as_ref(), "YunX 下载", self.view == View::Yunx) {
                         pick = Some(View::Yunx);
                     }
                 });
             });
         if let Some(v) = pick {
             self.view = v;
+        }
+    }
+
+    /// 确保给定仓库（owner）的 GitHub 图标已请求：内存 → 本地缓存 → 后台下载
+    fn ensure_owner_icons<I: Iterator<Item = String>>(&mut self, ctx: &egui::Context, names: I) {
+        let dir = util::appdata_dir().join("icons");
+        for full in names {
+            let owner = full.split('/').next().unwrap_or("").trim().to_ascii_lowercase();
+            if owner.is_empty()
+                || self.komi_icons.contains_key(&owner)
+                || self.komi_icons_pending.contains(&owner)
+                || self.komi_icons_failed.contains(&owner)
+            {
+                continue;
+            }
+            let path = dir.join(format!("{}.png", owner));
+            if let Ok(bytes) = std::fs::read(&path) {
+                if let Some(tex) = png_texture(ctx, &format!("komi-icon-{}", owner), &bytes, 64) {
+                    self.komi_icons.insert(owner, tex);
+                    continue;
+                }
+            }
+            self.komi_icons_pending.insert(owner.clone());
+            let tx = self.komi_icon_tx.clone();
+            let save_path = path.clone();
+            let repaint_ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let res = fetch_owner_avatar(&owner);
+                if let Ok(bytes) = &res {
+                    if let Some(parent) = save_path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    let _ = std::fs::write(&save_path, bytes);
+                }
+                let _ = tx.send((owner, res));
+                repaint_ctx.request_repaint();
+            });
         }
     }
 
@@ -1702,6 +1757,33 @@ impl App {
                         if ui.add(jb).clicked() {
                             self.jobs_open = !self.jobs_open;
                         }
+                        // Komi Store 列表：搜索框 + 刷新并入顶栏，与「任务日志」同行
+                        if self.view == View::Komi && self.komi_detail.is_none() {
+                            if button_w(ui, &pal, "刷新", Btn::Ghost, 68.0).clicked() && self.komi_tab < 4 {
+                                let (t, q) = (self.komi_tab, self.komi_query.clone());
+                                self.komi_fetch(ctx, t, q);
+                            }
+                            egui::Frame::new()
+                                .fill(pal.input_bg)
+                                .stroke(Stroke::new(1.0, pal.border))
+                                .corner_radius(CornerRadius::same(6))
+                                .inner_margin(Margin::symmetric(10, 5))
+                                .show(ui, |ui| {
+                                    let resp = ui.add(
+                                        egui::TextEdit::singleline(&mut self.komi_query)
+                                            .frame(false)
+                                            .hint_text(reg("搜索 GitHub 仓库，回车确认…", 12.5, pal.muted))
+                                            .desired_width(210.0)
+                                            .font(FontId::new(13.0, FontFamily::Proportional)),
+                                    );
+                                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                        let t = if self.komi_tab >= 4 { 0 } else { self.komi_tab };
+                                        self.komi_tab = t;
+                                        let q = self.komi_query.clone();
+                                        self.komi_fetch(ctx, t, q);
+                                    }
+                                });
+                        }
                         if is_local {
                             if button(ui, &pal, "重新扫描", Btn::Ghost).clicked() {
                                 self.trigger_scan();
@@ -1866,88 +1948,109 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                 let w = ui.available_width();
                 ui.spacing_mut().item_spacing.y = 0.0;
 
-                // ---- 固定高度的信息区：所有卡片上半部分完全等高 ----
-                ui.allocate_ui_with_layout(
-                    Vec2::new(w, CARD_TOP_H),
-                    Layout::top_down(Align::Min),
-                    |ui| {
+                // ---- 固定高度的信息区：槽位按字体行高定死，内容多少都不改变卡片高度 ----
+                // 行高取实际字体度量，避免依赖某个固定像素值导致窄字体下溢出
+                let (lh16, lh125, lh115, lh11) = ui.fonts(|f| {
+                    (
+                        f.row_height(&FontId::proportional(16.0)),
+                        f.row_height(&FontId::proportional(12.5)),
+                        f.row_height(&FontId::proportional(11.5)),
+                        f.row_height(&FontId::proportional(11.0)),
+                    )
+                });
+                let title_h = lh16 + 2.0 + lh11; // 名称 + 分类两行
+                let desc_h = lh125 * 2.0; // 描述固定两行
+                let meta_h = lh115; // 版本 / 来源固定一行
+                let id_h = 22.0; // 标识行固定一行（winget 按钮 / 路径）
+                let info_h = title_h + 4.0 + desc_h + 4.0 + meta_h + 4.0 + id_h;
+
+                fixed_region(ui, Vec2::new(w, info_h), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(w);
+                    ui.set_max_width(w);
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    // 第一行：图标 + 名称 + 状态
+                    fixed_region(ui, Vec2::new(w, title_h), Layout::left_to_right(Align::Min), |ui| {
                         ui.set_width(w);
-                        ui.spacing_mut().item_spacing.y = 4.0;
-                        // 第一行：图标 + 名称 + 状态
-                        ui.horizontal(|ui| {
-                            let name_w = (ui.available_width() - 76.0).max(80.0);
-                            ui.allocate_ui_with_layout(
-                                Vec2::new(name_w, 0.0),
-                                Layout::top_down(Align::Min),
-                                |ui| {
-                                    ui.set_max_width(name_w);
-                                    ui.spacing_mut().item_spacing.y = 2.0;
-                                    ui.add(egui::Label::new(bold(e.name.clone(), 16.0, pal.text)).truncate());
-                                    ui.add(egui::Label::new(reg(cat_name.clone(), 11.0, pal.muted)).truncate());
-                                },
-                            );
-                            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                                if updatable {
-                                    pill(ui, "可更新", pal.warn_bg, pal.warn);
-                                } else if snap.installed {
-                                    pill(ui, "已安装", pal.ok_bg, pal.ok);
-                                } else if e.optional {
-                                    pill(ui, "待安装", pal.sky_bg, pal.sky);
-                                } else {
-                                    pill(ui, "未安装", pal.panel_hover, pal.muted);
-                                }
-                            });
+                        let name_w = (w - 76.0).max(80.0);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(name_w, title_h),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_max_width(name_w);
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.add(egui::Label::new(bold(e.name.clone(), 16.0, pal.text)).truncate());
+                                ui.add(egui::Label::new(reg(cat_name.clone(), 11.0, pal.muted)).truncate());
+                            },
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                            if updatable {
+                                pill(ui, "可更新", pal.warn_bg, pal.warn);
+                            } else if snap.installed {
+                                pill(ui, "已安装", pal.ok_bg, pal.ok);
+                            } else if e.optional {
+                                pill(ui, "待安装", pal.sky_bg, pal.sky);
+                            } else {
+                                pill(ui, "未安装", pal.panel_hover, pal.muted);
+                            }
                         });
-                        // 描述：最多两行（截断到 46 字），不足两行也占满固定高度
-                        if !e.desc.is_empty() {
-                            let d = shorten(&e.desc, 46);
+                    });
+                    // 描述槽：固定两行高，超出截断；没有描述也占位
+                    fixed_region(ui, Vec2::new(w, desc_h), Layout::top_down(Align::Min), |ui| {
+                        ui.set_width(w);
+                        if !e.desc.trim().is_empty() {
+                            let d = fit_lines(ui, &e.desc, 12.5, pal.text2, w, 2);
                             ui.add(egui::Label::new(reg(d, 12.5, pal.text2)).wrap());
                         }
-                        // 版本 / 来源
-                        let mut meta: Vec<String> = Vec::new();
-                        if snap.installed && !snap.version.is_empty() {
-                            meta.push(format!("版本 {}", snap.version));
-                        }
-                        if snap.installed && !snap.via.is_empty() && snap.via != "winget" {
-                            let via = match snap.via.as_str() {
-                                "registry" => "注册表",
-                                "path" => "PATH/目录",
-                                other => other,
-                            };
-                            meta.push(format!("来源 {}", via));
-                        }
-                        if e.auto {
-                            meta.push("自动发现".into());
-                        } else if e.custom {
-                            meta.push("自定义".into());
-                        }
+                    });
+                    // 版本 / 来源
+                    let mut meta: Vec<String> = Vec::new();
+                    if snap.installed && !snap.version.is_empty() {
+                        meta.push(format!("版本 {}", snap.version));
+                    }
+                    if snap.installed && !snap.via.is_empty() && snap.via != "winget" {
+                        let via = match snap.via.as_str() {
+                            "registry" => "注册表",
+                            "path" => "PATH/目录",
+                            other => other,
+                        };
+                        meta.push(format!("来源 {}", via));
+                    }
+                    if e.auto {
+                        meta.push("自动发现".into());
+                    } else if e.custom {
+                        meta.push("自定义".into());
+                    }
+                    // 元信息槽：固定一行，缺失也占位
+                    fixed_region(ui, Vec2::new(w, meta_h), Layout::top_down(Align::Min), |ui| {
+                        ui.set_width(w);
                         if !meta.is_empty() {
                             ui.add(egui::Label::new(reg(meta.join(" · "), 11.5, pal.muted)).truncate());
                         }
-                        // 标识行：固定单行（winget ID 或 路径）
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            if !e.winget.is_empty() {
-                                let id_txt = shorten(&e.winget, 26);
-                                let b = egui::Button::new(mono(format!("winget: {}", id_txt), 11.0, pal.text2))
-                                    .fill(pal.panel_hover)
-                                    .stroke(Stroke::new(1.0, pal.border))
-                                    .corner_radius(CornerRadius::same(8));
-                                let bw = (w * 0.82).max(120.0);
-                                if ui
-                                    .add_sized([bw, 20.0], b)
-                                    .on_hover_text("点击复制 winget ID")
-                                    .clicked()
-                                {
-                                    ui.ctx().copy_text(e.winget.clone());
-                                    self.toast(format!("已复制 {}", e.winget), ToastKind::Info);
-                                }
-                            } else if let Some(p) = e.path.first() {
-                                ui.add(egui::Label::new(mono(shorten(p, 34), 11.0, pal.muted)).truncate());
+                    });
+                    // 标识行：固定单行（winget ID 或 路径）
+                    fixed_region(ui, Vec2::new(w, id_h), Layout::left_to_right(Align::Min), |ui| {
+                        ui.set_width(w);
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if !e.winget.is_empty() {
+                            let id_txt = shorten(&e.winget, 26);
+                            let b = egui::Button::new(mono(format!("winget: {}", id_txt), 11.0, pal.text2))
+                                .fill(pal.panel_hover)
+                                .stroke(Stroke::new(1.0, pal.border))
+                                .corner_radius(CornerRadius::same(8));
+                            let bw = (w * 0.82).max(120.0);
+                            if ui
+                                .add_sized([bw, 20.0], b)
+                                .on_hover_text("点击复制 winget ID")
+                                .clicked()
+                            {
+                                ui.ctx().copy_text(e.winget.clone());
+                                self.toast(format!("已复制 {}", e.winget), ToastKind::Info);
                             }
-                        });
-                    },
-                );
+                        } else if let Some(p) = e.path.first() {
+                            ui.add(egui::Label::new(mono(shorten(p, 34), 11.0, pal.muted)).truncate());
+                        }
+                    });
+                });
                 ui.add_space(6.0);
 
                 // ---- 操作区：统一 3 列 × 2 行固定尺寸插槽（每格等宽等高） ----
@@ -2101,33 +2204,6 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
         }
         ScrollArea::vertical().auto_shrink([false; 2]).id_salt("komi_scroll").show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
-            // 当前子页签（侧栏）+ 搜索
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let cur_label = ["Windows 热门", "实用工具", "开发工具", "最近更新", "已安装", "收藏"]
-                    [self.komi_tab.min(5)];
-                ui.label(bold(cur_label, 16.0, pal.text));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if button_w(ui, &pal, "刷新", Btn::Ghost, 68.0).clicked() && self.komi_tab < 4 {
-                        let (t, q) = (self.komi_tab, self.komi_query.clone());
-                        self.komi_fetch(ctx, t, q);
-                    }
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.komi_query)
-                            .hint_text("搜索 GitHub 仓库，回车确认…")
-                            .desired_width(230.0)
-                            .font(FontId::new(12.5, FontFamily::Proportional)),
-                    );
-                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        let t = if self.komi_tab >= 4 { 0 } else { self.komi_tab };
-                        self.komi_tab = t;
-                        let q = self.komi_query.clone();
-                        self.komi_fetch(ctx, t, q);
-                    }
-                });
-            });
-            ui.add_space(4.0);
-
             if self.komi_tab == 4 {
                 self.komi_installed_list(ctx, ui, &pal);
                 return;
@@ -2158,6 +2234,8 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                         });
                 }
                 KomiFeed::Done(Ok(repos)) => {
+                    // 卡片图标：按 owner 拉取 GitHub 头像（内存 / 本地缓存 / 后台下载）
+                    self.ensure_owner_icons(ctx, repos.iter().map(|r| r.full_name.clone()));
                     // 设置里开启「自动翻译」：为当前列表里还没有译文的英文简介排队翻译
                     if self.settings.auto_translate_komi {
                         let need: Vec<(String, String)> = repos
@@ -2200,13 +2278,15 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                                 let mut tr_clicked = false;
                                 let tr_busy = self.komi_tr_busy.contains(&r.full_name)
                                     || self.komi_tr_queued.contains(&r.full_name);
+                                let owner = r.full_name.split('/').next().unwrap_or("").to_ascii_lowercase();
+                                let icon = self.komi_icons.get(&owner).cloned();
                                 ui.allocate_ui_with_layout(
                                     Vec2::new(cell_w, 0.0),
                                     Layout::top_down(Align::Min),
                                     |ui| {
                                         ui.set_width(cell_w);
                                         ui.set_max_width(cell_w);
-                                        let c = komi_card(ui, &pal, cell_w, r, installed_ver.as_deref(), translated.as_deref(), self.komi_file.favorites.iter().any(|f| f.full_name.eq_ignore_ascii_case(&r.full_name)), tr_busy);
+                                        let c = komi_card(ui, &pal, cell_w, r, icon.as_ref(), installed_ver.as_deref(), translated.as_deref(), self.komi_file.favorites.iter().any(|f| f.full_name.eq_ignore_ascii_case(&r.full_name)), tr_busy);
                                         clicked = c.0;
                                         tr_clicked = c.1;
                                     },
@@ -2252,6 +2332,7 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
             pill(ui, "暂无收藏", pal.panel_hover, pal.muted);
             return;
         }
+        self.ensure_owner_icons(ctx, favs.iter().map(|r| r.full_name.clone()));
         // 设置里开启「自动翻译」：收藏列表里没有译文的英文简介也排队翻译
         if self.settings.auto_translate_komi {
             let need: Vec<(String, String)> = favs
@@ -2294,13 +2375,15 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                     let mut tr_clicked = false;
                     let tr_busy = self.komi_tr_busy.contains(&r.full_name)
                         || self.komi_tr_queued.contains(&r.full_name);
+                    let owner = r.full_name.split('/').next().unwrap_or("").to_ascii_lowercase();
+                    let icon = self.komi_icons.get(&owner).cloned();
                     ui.allocate_ui_with_layout(
                         Vec2::new(cell_w, 0.0),
                         Layout::top_down(Align::Min),
                         |ui| {
                             ui.set_width(cell_w);
                             ui.set_max_width(cell_w);
-                            let c = komi_card(ui, pal, cell_w, r, installed_ver.as_deref(), translated.as_deref(), true, tr_busy);
+                            let c = komi_card(ui, pal, cell_w, r, icon.as_ref(), installed_ver.as_deref(), translated.as_deref(), true, tr_busy);
                             clicked = c.0;
                             tr_clicked = c.1;
                         },
@@ -2326,6 +2409,7 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
             return;
         }
         let items = self.komi_file.installed.clone();
+        self.ensure_owner_icons(ctx, items.iter().map(|i| i.full_name.clone()));
         let mut upd: Option<(String, String)> = None;
         let mut open: Option<String> = None;
         let mut open_dir: Option<String> = None;
@@ -2339,8 +2423,17 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        let (c0, c1) = pal.chip[2];
-                        cat_chip(ui, &cat_char(&it.name), c0, c1, 34.0);
+                        let owner = it.full_name.split('/').next().unwrap_or("").to_ascii_lowercase();
+                        let icon = self.komi_icons.get(&owner).cloned();
+                        if let Some(tex) = icon.as_ref() {
+                            ui.add(
+                                egui::Image::new(egui::load::SizedTexture::new(tex.id(), Vec2::splat(34.0)))
+                                    .corner_radius(CornerRadius::same(8)),
+                            );
+                        } else {
+                            let (c0, c1) = pal.chip[2];
+                            cat_chip(ui, &cat_char(&it.name), c0, c1, 34.0);
+                        }
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
                             ui.horizontal(|ui| {
@@ -3132,7 +3225,7 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                                 }
                             }
                             ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                                ui.label(reg(format!("软件管家 v{}", VERSION), 11.0, pal.muted));
+                                ui.label(reg(format!("藏器 v{}", VERSION), 11.0, pal.muted));
                             });
                         });
                     });
@@ -3404,7 +3497,7 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
-                        ui.label(bold("软件管家", 16.0, pal.text));
+                        ui.label(bold("藏器", 16.0, pal.text));
                         pill(ui, &format!("v{}", VERSION), pal.accent_bg, pal.accent);
                     });
                     let link = ui
@@ -4395,6 +4488,50 @@ fn shorten(s: &str, max: usize) -> String {
     }
 }
 
+/// 固定尺寸内容区：父布局只按 `size` 占位，内容再多也不会把外层撑高（超出部分裁剪）。
+/// 卡片内的各行槽位都通过它定高，保证卡片高度不随内容变化。
+fn fixed_region<R>(ui: &mut Ui, size: Vec2, layout: Layout, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(ui.next_auto_id())
+            .max_rect(rect)
+            .layout(layout),
+    );
+    child.set_clip_rect(rect.intersect(ui.clip_rect()));
+    add(&mut child)
+}
+
+/// 按宽度折行后限制在最多 `max_lines` 行内，超出时截断并加省略号（按实际字体度量）。
+fn fit_lines(ui: &Ui, text: &str, size: f32, color: Color32, max_w: f32, max_lines: usize) -> String {
+    let text = text.trim();
+    if text.is_empty() {
+        return String::new();
+    }
+    let font = FontId::proportional(size);
+    let lines = |s: &str| -> usize {
+        ui.fonts(|f| f.layout(s.to_owned(), font.clone(), color, max_w).rows.len())
+    };
+    if lines(text) <= max_lines {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let (mut lo, mut hi) = (0usize, chars.len());
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        let mut s: String = chars[..mid].iter().collect();
+        s.push('…');
+        if lines(&s) <= max_lines {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let mut out: String = chars[..lo].iter().collect();
+    out.push('…');
+    out
+}
+
 /// 分组卡片：统一填充、描边、圆角与内边距
 fn settings_card(ui: &mut Ui, pal: &Palette, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
@@ -4653,7 +4790,6 @@ fn theme_card(
 }
 
 // ---------------- 软件卡片：统一尺寸常量与按钮 ----------------
-const CARD_TOP_H: f32 = 124.0; // 卡片信息区固定高度
 const CARD_BTN_H: f32 = 30.0; // 卡片按钮统一高度
 const CARD_BTN_GAP: f32 = 8.0; // 卡片按钮间距
 
@@ -4734,12 +4870,82 @@ fn strip_html_tags(s: &str) -> String {
     out.trim().to_string()
 }
 
+/// 256×256 RGBA → size×size RGBA（盒式平均 + alpha 加权，避免透明边缘发黑）
+fn downsample_rgba(src: &[u8], src_size: usize, size: usize) -> Vec<u8> {
+    let f = (src_size / size).max(1);
+    let mut out = vec![0u8; size * size * 4];
+    if src.len() < src_size * src_size * 4 {
+        return out;
+    }
+    for y in 0..size {
+        for x in 0..size {
+            let (mut r, mut g, mut b, mut a) = (0u32, 0u32, 0u32, 0u32);
+            for dy in 0..f {
+                for dx in 0..f {
+                    let i = ((y * f + dy) * src_size + (x * f + dx)) * 4;
+                    let al = src[i + 3] as u32;
+                    r += src[i] as u32 * al;
+                    g += src[i + 1] as u32 * al;
+                    b += src[i + 2] as u32 * al;
+                    a += al;
+                }
+            }
+            let o = (y * size + x) * 4;
+            if a > 0 {
+                out[o] = (r / a) as u8;
+                out[o + 1] = (g / a) as u8;
+                out[o + 2] = (b / a) as u8;
+                out[o + 3] = (a / (f * f) as u32) as u8;
+            }
+        }
+    }
+    out
+}
+
+/// 由 32×32 原始 RGBA 创建纹理（大页签图标）
+fn raw_icon_texture(ctx: &egui::Context, name: &str, raw: &[u8]) -> Option<egui::TextureHandle> {
+    if raw.len() != 32 * 32 * 4 {
+        return None;
+    }
+    let img = egui::ColorImage::from_rgba_unmultiplied([32, 32], raw);
+    Some(ctx.load_texture(name.to_string(), img, egui::TextureOptions::LINEAR))
+}
+
+/// PNG 字节 → 缩放为 size×size 的 egui 纹理（Komi 卡片头像）
+fn png_texture(ctx: &egui::Context, name: &str, bytes: &[u8], size: u32) -> Option<egui::TextureHandle> {
+    let img = image::load_from_memory(bytes).ok()?;
+    let rgba = img.resize_exact(size, size, image::imageops::FilterType::CatmullRom).to_rgba8();
+    let ci = egui::ColorImage::from_rgba_unmultiplied([size as usize, size as usize], rgba.as_raw());
+    Some(ctx.load_texture(name.to_string(), ci, egui::TextureOptions::LINEAR))
+}
+
+/// 从 GitHub 拉取 owner 头像（PNG 字节）
+fn fetch_owner_avatar(owner: &str) -> Result<Vec<u8>, String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(8))
+        .timeout_read(Duration::from_secs(15))
+        .user_agent("SoftwareHub/1.17 (Windows)")
+        .build();
+    let url = format!("https://avatars.githubusercontent.com/{}?s=64", owner);
+    let resp = agent.get(&url).call().map_err(|e| e.to_string())?;
+    let mut buf = Vec::new();
+    resp.into_reader()
+        .take(2 * 1024 * 1024)
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    if buf.is_empty() {
+        return Err("empty avatar".into());
+    }
+    Ok(buf)
+}
+
 /// Komi Store 卡片：整张卡面可点击，点击后进入详情页（返回 true 表示被点击）
 fn komi_card(
     ui: &mut Ui,
     pal: &Palette,
     w: f32,
     r: &komi::Repo,
+    icon: Option<&egui::TextureHandle>,
     installed: Option<&str>,
     translated: Option<&str>,
     faved: bool,
@@ -4759,17 +4965,40 @@ fn komi_card(
             ui.set_max_width(inner_w);
             ui.set_min_width(inner_w);
             ui.spacing_mut().item_spacing.y = 0.0;
-            ui.allocate_ui_with_layout(Vec2::new(inner_w, 108.0), Layout::top_down(Align::Min), |ui| {
+            // 行高取实际字体度量，各槽位定死 → 卡片高度与描述/标签多少无关
+            let (lh14, lh11, lh115) = ui.fonts(|f| {
+                (
+                    f.row_height(&FontId::proportional(14.0)),
+                    f.row_height(&FontId::proportional(11.0)),
+                    f.row_height(&FontId::proportional(11.5)),
+                )
+            });
+            let head_h = (lh14 + 1.0 + lh11).max(30.0);
+            let desc_h = lh115 * 2.0;
+            let tag_h = lh115 + 6.0; // pill 上下内边距各 3
+            let info_h = head_h + 4.0 + desc_h + 4.0 + tag_h;
+
+            fixed_region(ui, Vec2::new(inner_w, info_h), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(inner_w);
-                ui.set_min_width(inner_w);
                 ui.set_max_width(inner_w);
+                ui.set_min_width(inner_w);
                 ui.spacing_mut().item_spacing.y = 4.0;
-                ui.horizontal(|ui| {
+                // 标题行：图标 + 名称 / 仓库名 + 星标
+                fixed_region(ui, Vec2::new(inner_w, head_h), Layout::left_to_right(Align::Center), |ui| {
+                    ui.set_width(inner_w);
                     ui.set_max_width(inner_w);
-                    let (c0, c1) = pal.chip[2];
-                    cat_chip(ui, &cat_char(&r.name), c0, c1, 30.0);
+                    if let Some(tex) = icon {
+                        ui.add(
+                            egui::Image::new(egui::load::SizedTexture::new(tex.id(), Vec2::splat(30.0)))
+                                .corner_radius(CornerRadius::same(7)),
+                        );
+                    } else {
+                        let (c0, c1) = pal.chip[2];
+                        cat_chip(ui, &cat_char(&r.name), c0, c1, 30.0);
+                    }
                     let tw = (inner_w - 30.0 - 8.0 - 66.0).max(60.0);
-                    ui.allocate_ui_with_layout(Vec2::new(tw, 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(tw);
                         ui.set_max_width(tw);
                         ui.set_min_width(tw);
                         ui.spacing_mut().item_spacing.y = 1.0;
@@ -4784,37 +5013,64 @@ fn komi_card(
                         }
                     });
                 });
+                // 描述槽：固定两行高，超出截断；无描述占位
                 let desc = if r.description.is_empty() {
                     "（没有描述）".to_string()
                 } else if let Some(t) = translated {
-                    shorten(t, 48)
+                    t.to_string()
                 } else {
-                    shorten(&r.description, 48)
+                    r.description.clone()
                 };
-                ui.add(egui::Label::new(reg(desc, 11.5, pal.text2)).wrap());
-                ui.horizontal(|ui| {
+                fixed_region(ui, Vec2::new(inner_w, desc_h), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(inner_w);
+                    let d = fit_lines(ui, &desc, 11.5, pal.text2, inner_w, 2);
+                    if !d.is_empty() {
+                        ui.add(egui::Label::new(reg(d, 11.5, pal.text2)).wrap());
+                    }
+                });
+                // 标签槽：固定单行高，只显示宽度放得下的完整标签（不出现半个标签）
+                fixed_region(ui, Vec2::new(inner_w, tag_h), Layout::left_to_right(Align::Center), |ui| {
+                    ui.set_width(inner_w);
+                    ui.set_max_width(inner_w);
                     ui.spacing_mut().item_spacing.x = 6.0;
+                    let mut tags: Vec<(String, Color32, Color32)> = Vec::new();
                     if translated.is_some() {
-                        pill(ui, "中文", pal.accent_bg, pal.accent);
+                        tags.push(("中文".into(), pal.accent_bg, pal.accent));
                     }
                     if faved {
-                        pill(ui, "★ 已收藏", pal.warn_bg, pal.warn);
+                        tags.push(("★ 已收藏".into(), pal.warn_bg, pal.warn));
                     }
                     if !r.language.is_empty() {
                         let (bg, fg) = pal.chip[1];
-                        pill(ui, &r.language, bg, fg);
+                        tags.push((r.language.clone(), bg, fg));
                     }
                     for (i, t) in r.topics.iter().take(2).enumerate() {
                         let (bg, fg) = pal.chip[(i + 3) % 8];
-                        pill(ui, &shorten(t, 14), bg, fg);
+                        tags.push((shorten(t, 14), bg, fg));
                     }
                     if let Some(v) = installed {
-                        pill(ui, &format!("已装 v{}", v), pal.ok_bg, pal.ok);
+                        tags.push((format!("已装 v{}", v), pal.ok_bg, pal.ok));
+                    }
+                    let mut used = 0.0f32;
+                    for (text, bg, fg) in tags {
+                        let tw = ui.fonts(|f| {
+                            f.layout(text.clone(), FontId::proportional(11.5), fg, f32::INFINITY)
+                                .size()
+                                .x
+                        });
+                        let pill_w = tw + 14.0 + 2.0; // 左右内边距 7 + 测量余量
+                        if used > 0.0 && used + 6.0 + pill_w > inner_w {
+                            break;
+                        }
+                        pill(ui, &text, bg, fg);
+                        used += if used > 0.0 { 6.0 + pill_w } else { pill_w };
                     }
                 });
             });
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            // 底部操作行：固定高度
+            fixed_region(ui, Vec2::new(inner_w, lh115), Layout::left_to_right(Align::Center), |ui| {
+                ui.set_width(inner_w);
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.label(reg("查看详情与下载", 11.5, pal.accent));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -4984,24 +5240,40 @@ fn seg_button(ui: &mut Ui, pal: &Palette, label: &str, selected: bool, width: f3
     resp.clicked()
 }
 
-/// 顶部工作区页签（本机软件 / Komi Store / YunX 下载）：纯文字 + 选中底线
-fn workspace_tab(ui: &mut Ui, pal: &Palette, _ch: &str, _idx: usize, title: &str, _trailing: &str, selected: bool) -> bool {
+/// 顶部工作区页签（本机软件 / Komi Store / YunX 下载）：应用图标 + 文字 + 选中底线
+fn workspace_tab(ui: &mut Ui, pal: &Palette, icon: Option<&egui::TextureHandle>, title: &str, selected: bool) -> bool {
     let fam = if selected { FontFamily::Name("bold".into()) } else { FontFamily::Proportional };
     let font = FontId::new(14.0, fam);
     let color = if selected { pal.text } else { pal.text2 };
     let tg = ui.painter().layout_no_wrap(title.to_string(), font, color);
-    let w = tg.size().x + 32.0;
+    let icon_sz = 16.0;
+    let icon_gap = if icon.is_some() { 6.0 } else { 0.0 };
+    let pad = 12.0;
+    let w = icon_sz + icon_gap + tg.size().x + pad * 2.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::click());
     let p = ui.painter();
     if resp.hovered() && !selected {
         p.rect_filled(rect, CornerRadius::same(5), pal.panel_hover);
     }
     if selected {
-        let line = Rect::from_min_size(egui::pos2(rect.left() + 12.0, rect.bottom() - 2.0), Vec2::new(rect.width() - 24.0, 2.0));
+        let line = Rect::from_min_size(
+            egui::pos2(rect.left() + pad - 4.0, rect.bottom() - 2.0),
+            Vec2::new(rect.width() - (pad - 4.0) * 2.0, 2.0),
+        );
         p.rect_filled(line, CornerRadius::same(1), pal.accent);
     }
+    let x0 = rect.center().x - (icon_sz + icon_gap + tg.size().x) / 2.0;
+    if let Some(tex) = icon {
+        let ir = Rect::from_center_size(egui::pos2(x0 + icon_sz / 2.0, rect.center().y), Vec2::splat(icon_sz));
+        p.image(
+            tex.id(),
+            ir,
+            Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    }
     p.galley(
-        egui::pos2(rect.center().x - tg.size().x / 2.0, rect.center().y - tg.size().y / 2.0),
+        egui::pos2(x0 + icon_sz + icon_gap, rect.center().y - tg.size().y / 2.0),
         tg,
         color,
     );
@@ -5031,11 +5303,11 @@ fn field(ui: &mut Ui, pal: &Palette, label: &str, value: &mut String, hint: &str
             ui.set_width(380.0);
             ui.horizontal(|ui| {
                 let (c0, c1) = pal.chip[0];
-                cat_chip(ui, "管", c0, c1, 34.0);
+                cat_chip(ui, "藏", c0, c1, 34.0);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.label(bold("要退出软件管家吗？", 16.0, pal.text));
-                    ui.label(reg(format!("软件管家 v{}", VERSION), 11.0, pal.muted));
+                    ui.label(bold("要退出藏器吗？", 16.0, pal.text));
+                    ui.label(reg(format!("藏器 v{}", VERSION), 11.0, pal.muted));
                 });
             });
             ui.add_space(14.0);
@@ -5148,6 +5420,22 @@ impl eframe::App for App {
                 Err(e) => self.toast(format!("检查更新失败：{}", e), ToastKind::Err),
             }
             self.update_state = UpdateState::Done(res);
+        }
+        // 3.55) Komi Store 卡片图标（GitHub 头像）下载结果
+        while let Ok((owner, res)) = self.komi_icon_rx.try_recv() {
+            self.komi_icons_pending.remove(&owner);
+            match res {
+                Ok(bytes) => {
+                    if let Some(tex) = png_texture(ctx, &format!("komi-icon-{}", owner), &bytes, 64) {
+                        self.komi_icons.insert(owner, tex);
+                    } else {
+                        self.komi_icons_failed.insert(owner);
+                    }
+                }
+                Err(_) => {
+                    self.komi_icons_failed.insert(owner);
+                }
+            }
         }
         // 3.6) Komi Store / YunX 后台消息
         while let Ok(msg) = self.komi_res_rx.try_recv() {

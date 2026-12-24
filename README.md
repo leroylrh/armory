@@ -1,5 +1,6 @@
-# 软件管家 · Software Hub（Rust 桌面版）
+# 藏器 · Armory（Rust 桌面版）
 
+> 原「软件管家 / Software Hub」，自 v1.18.0 起更名为 **藏器 · Armory** —— 君子藏器于身，待时而动。
 本地 Windows 软件环境清单 + 可视化安装/更新台，使用 **Rust + egui/eframe** 原生实现（单 exe，约 8 MB），
 支持 **明 / 暗 / 跟随系统** 三种外观 + **简洁黑白（单色灰阶 + 琥珀提示）** 配色，内置 **多线程分块下载器** 与 **GitHub 镜像加速**
 （实现思路参考本机已安装的「云析 YunX-Desktop」）。
@@ -47,7 +48,7 @@
 | `installer.wxs` | WiX 源文件：组件 / 快捷方式 / 图标 / 升级规则 |
 | `installer.iss` + `assets\ChineseSimplified.isl` | Inno Setup 脚本与简体中文语言文件 |
 | `assets\catalog.json` | 清单数据（由 `..\软件管家\tools\build_catalog.py` 生成并同步） |
-| `assets\icon.ico / icon.png / icon_256.rgba` | 应用图标（`tools\make_icon.py` 纯标准库生成） |
+| `assets\icon.ico / icon.png / icon_256.rgba` | 应用图标（`tools\make_icon.py` 生成：石墨黑底 + 7 枚模块拼成的字母 A + 中心琥珀金模块） |
 
 ## 发布新版本（让应用内「检查新版」可用）
 
@@ -230,3 +231,11 @@ src/util.rs      时间/字节格式化、路径归一化等小工具
 ## v1.17.0 Release / README 显示高度
 
 - Komi Store 详情页「最新 Release」更新说明滚动区高度从 180 提高到 360；「README」阅读区高度从 240 提高到 520，README 预览行数上限从 260 行提高到 420 行
+
+## v1.18.0 品牌焕新：藏器 · Armory
+
+- **新名称**：中文 **藏器**（《周易·系辞下》「君子藏器于身，待时而动」），英文 **Armory**（工具库 / 军械库）——软件、工具与运行环境被妥帖收纳、随时可用
+- **新图标**：石墨黑圆角底 + 7 枚象牙白圆角模块在 3×3 网格上拼成字母 A（Armory / 软件模块化），正中心一枚琥珀金模块作为焦点，与界面「纯黑白灰阶 + 一点琥珀」的主题同源；输出 256/128/64/48/32/24/16 多尺寸 ICO、PNG 与 egui 用 RGBA（`tools/make_icon.py` 改用 Pillow 在 2048 基准绘制后降采样，边缘更平滑）
+- **界面品牌同步**：窗口标题 `藏器 · Armory`、顶栏品牌 `藏器 / Armory · v1.18.0`（品牌方块字 `藏`）、设置页、退出确认弹窗与更新日志文案全部换新
+- **安装包与产物**：`dist\藏器-1.18.0-x64.msi`、`dist\藏器-Setup-1.18.0.exe`；安装目录改为 `Program Files\Armory`（Inno Setup 在 `{autopf}\Armory`）。保留原 AppId / UpgradeCode、可执行文件名 `software-hub.exe` 与数据目录 `%APPDATA%\SoftwareHub`，已装旧版可原地覆盖升级、配置不丢
+- **品牌展示页**：`brand-armory.html`（命名释义、图标构造、多尺寸明暗底预览与色板）

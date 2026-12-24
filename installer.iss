@@ -1,8 +1,8 @@
-; 软件管家（Software Hub）Inno Setup 安装脚本
+; 藏器（Armory）Inno Setup 安装脚本
 ; 编译：ISCC.exe installer.iss   （需先执行 cargo build --release）
 
-#define MyAppName "软件管家"
-#define MyAppVersion "1.17.1"
+#define MyAppName "藏器"
+#define MyAppVersion "1.18.0"
 #define MyAppPublisher "JEDI-LEROY"
 #define MyAppExeName "software-hub.exe"
 
@@ -12,13 +12,13 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-DefaultDirName={autopf}\SoftwareHub
+DefaultDirName={autopf}\Armory
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=dist
-OutputBaseFilename=软件管家-Setup-{#MyAppVersion}
+OutputBaseFilename=藏器-Setup-{#MyAppVersion}
 SetupIconFile=assets\icon.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName}
@@ -29,7 +29,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 CloseApplications=yes
-VersionInfoVersion=1.17.1.0
+VersionInfoVersion=1.18.0.0
 VersionInfoProductName={#MyAppName}
 VersionInfoDescription={#MyAppName} - 本地软件环境清单与一键安装/更新
 

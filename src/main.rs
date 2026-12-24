@@ -23,7 +23,7 @@ fn main() -> eframe::Result<()> {
     }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("软件管家 · Software Hub")
+            .with_title("藏器 · Armory")
             .with_inner_size([1380.0, 880.0])
             .with_min_inner_size([1080.0, 700.0])
             .with_icon(Arc::new(egui::IconData {
@@ -35,13 +35,13 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "软件管家",
+        "藏器",
         options,
         Box::new(|cc| Ok(Box::new(ui::App::new(cc)))),
     )
 }
 
-/// 无界面自检：`software-hub.exe --selftest [out.txt] [--with-download]`
+/// 无界面自检：`software-hub.exe --selftest [out.txt] [--with-download]`（可执行文件名沿用软件名，便于旧版本原地升级）
 fn run_selftest(args: &[String]) {
     let out_path = args
         .iter()
@@ -210,7 +210,7 @@ fn run_selftest(args: &[String]) {
         selfupdate::is_newer("v1.1.0", "1.1.0"),
         selfupdate::is_newer("1.0.9", "1.1.0")
     ));
-    let pick_names = ["notes.txt", "软件管家-1.2.0-x64.msi", "软件管家-Setup-1.2.0.exe", "source.zip"];
+    let pick_names = ["notes.txt", "藏器-1.2.0-x64.msi", "藏器-Setup-1.2.0.exe", "source.zip"];
     let fake: Vec<selfupdate::Asset> = pick_names
         .iter()
         .map(|n| selfupdate::Asset { name: n.to_string(), url: String::new(), size: 1 })

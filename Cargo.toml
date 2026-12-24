@@ -1,8 +1,8 @@
 [package]
 name = "software-hub"
-version = "1.17.1"
+version = "1.18.0"
 edition = "2021"
-description = "Software Hub - local software inventory, one-click install/update"
+description = "Armory (藏器) - local software inventory, one-click install/update"
 repository = "https://gitee.com/luoronghui/soft-manager"
 homepage = "https://gitee.com/luoronghui/soft-manager"
 build = "build.rs"
@@ -19,6 +19,7 @@ regex = "1"
 winreg = "0.52"
 ureq = { version = "2.12", default-features = false, features = ["tls", "gzip"] }
 open = "5"
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [build-dependencies]
 winresource = "0.1"

@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 软件管家（Software Hub）MSI 安装包定义（WiX v5）
-     构建：wix build installer.wxs -arch x64 -o dist\软件管家-1.1.0-x64.msi
+<!-- 藏器（Armory）MSI 安装包定义（WiX v5）
+     构建：wix build installer.wxs -arch x64 -o dist\藏器-1.18.0-x64.msi
      需先执行 cargo build [release 模式] -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package
-      Name="软件管家"
+      Name="藏器"
       Manufacturer="JEDI-LEROY"
-      Version="1.17.1"
+      Version="1.18.0"
       UpgradeCode="5E7A5C1D-8B2F-4D63-9E1A-2C4F6B7D8A90"
       Scope="perMachine"
       Language="2052"
@@ -14,7 +14,7 @@
 
     <SummaryInformation
         Codepage="936"
-        Description="软件管家 - 本地软件环境清单与一键安装/更新"
+        Description="藏器 - 本地软件环境清单与一键安装/更新"
         Comments="Rust + egui 原生桌面应用，支持多线程下载/更新与 GitHub 镜像加速" />
 
     <MajorUpgrade DowngradeErrorMessage="已安装更高版本的 [ProductName]，无需重复安装。" />
@@ -29,7 +29,7 @@
 
     <!-- 主程序与文档 -->
     <StandardDirectory Id="ProgramFiles64Folder">
-      <Directory Id="INSTALLFOLDER" Name="SoftwareHub">
+      <Directory Id="INSTALLFOLDER" Name="Armory">
         <Component Id="MainExe" Guid="A1B2C3D4-0001-4E5F-9A0B-1C2D3E4F5A61">
           <File Id="SoftwareHubExe" Source="target\release\software-hub.exe" KeyPath="yes" />
           <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
@@ -44,8 +44,8 @@
     <StandardDirectory Id="ProgramMenuFolder">
       <Component Id="StartMenuShortcut" Guid="A1B2C3D4-0003-4E5F-9A0B-1C2D3E4F5A63">
         <Shortcut Id="StartMenuSC"
-                  Name="软件管家"
-                  Description="软件管家 - 本地软件环境清单与一键安装/更新"
+                  Name="藏器"
+                  Description="藏器 - 本地软件环境清单与一键安装/更新"
                   Target="[INSTALLFOLDER]software-hub.exe"
                   WorkingDirectory="INSTALLFOLDER"
                   Icon="AppIcon"
@@ -58,8 +58,8 @@
     <StandardDirectory Id="DesktopFolder">
       <Component Id="DesktopShortcut" Guid="A1B2C3D4-0004-4E5F-9A0B-1C2D3E4F5A64">
         <Shortcut Id="DesktopSC"
-                  Name="软件管家"
-                  Description="软件管家 - 本地软件环境清单与一键安装/更新"
+                  Name="藏器"
+                  Description="藏器 - 本地软件环境清单与一键安装/更新"
                   Target="[INSTALLFOLDER]software-hub.exe"
                   WorkingDirectory="INSTALLFOLDER"
                   Icon="AppIcon"

@@ -84,8 +84,8 @@ def read_version():
 def asset_files(ver):
     # 只发布 MSI 与 Inno Setup 安装向导；便携版不随 Release 分发
     names = [
-        f"软件管家-{ver}-x64.msi",
-        f"软件管家-Setup-{ver}.exe",
+        f"藏器-{ver}-x64.msi",
+        f"藏器-Setup-{ver}.exe",
     ]
     return [os.path.join(DIST, n) for n in names if os.path.isfile(os.path.join(DIST, n))]
 
@@ -102,9 +102,9 @@ def notes_from_git():
 
 
 def build_body(ver, assets):
-    lines = [f"## 软件管家 v{ver}", "", "### 下载", ""]
+    lines = [f"## 藏器 v{ver}", "", "### 下载", ""]
     desc = {
-        ".msi": "Windows Installer 安装包（推荐）：按机器安装到 `Program Files\\SoftwareHub`，需管理员（UAC），可在「应用和功能」中卸载/升级",
+        ".msi": "Windows Installer 安装包（推荐）：按机器安装到 `Program Files\\Armory`，需管理员（UAC），可在「应用和功能」中卸载/升级",
         "Setup": "Inno Setup 简体中文安装向导：按用户安装免管理员，可直接覆盖升级旧版",
     }
     for p in assets:
@@ -189,7 +189,7 @@ def main():
             "POST",
             f"/repos/{OWNER}/{REPO}/releases",
             token,
-            body={"tag_name": tag, "name": f"软件管家 {tag}", "body": body, "prerelease": False, "target_commitish": "main"},
+            body={"tag_name": tag, "name": f"藏器 {tag}", "body": body, "prerelease": False, "target_commitish": "main"},
         )
         if code not in (200, 201) or not isinstance(rel, dict) or not rel.get("id"):
             die("创建 Release 失败 → " + api_err(code, rel))
