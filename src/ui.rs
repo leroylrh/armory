@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 pub const ICON_RGBA: &[u8] = include_bytes!("../assets/icon_256.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.16.0";
+pub const VERSION: &str = "1.17.0";
 
 /// 顶栏三大页签：本机软件 / Komi Store / YunX 下载
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -4280,7 +4280,7 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             let full_body: String = rel.body.trim().chars().take(12000).collect();
-                            ScrollArea::vertical().max_height(180.0).id_salt("komi_rel_body").show(ui, |ui| {
+                            ScrollArea::vertical().max_height(360.0).id_salt("komi_rel_body").show(ui, |ui| {
                                 ui.add(egui::Label::new(reg(full_body, 12.0, pal.text2)).wrap());
                             });
                         });
@@ -4352,7 +4352,7 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                     .inner_margin(Margin::same(12))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ScrollArea::vertical().max_height(240.0).id_salt("komi_readme").show(ui, |ui| {
+                        ScrollArea::vertical().max_height(520.0).id_salt("komi_readme").show(ui, |ui| {
                             ui.add(egui::Label::new(reg(shown, 12.0, pal.text2)).wrap());
                         });
                     });
@@ -4937,8 +4937,8 @@ fn md_preview(md: &str) -> String {
         }
         blank = 0;
         out.push(clean);
-        if out.len() > 260 {
-            out.push("…（README 较长，仅预览前 260 行，完整内容请在 GitHub 查看）".into());
+        if out.len() > 420 {
+            out.push("…（README 较长，仅预览前 420 行，完整内容请在 GitHub 查看）".into());
             break;
         }
     }
