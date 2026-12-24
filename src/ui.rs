@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 pub const ICON_RGBA: &[u8] = include_bytes!("../assets/icon_256.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.14.0";
+pub const VERSION: &str = "1.15.0";
 
 /// 顶栏三大页签：本机软件 / Komi Store / YunX 下载
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -4068,17 +4068,19 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
             });
         ui.add_space(10.0);
 
-        // 最新 Release（仅显示最新版）
-        ui.label(bold("最新 Release", 13.5, pal.text));
-        ui.add_space(4.0);
+        // 详情顺序：下载 → 最新 Release → README
         match &state {
             KomiDetailState::Loading => {
+                ui.label(bold("最新 Release", 13.5, pal.text));
+                ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     pill(ui, "加载中", pal.sky_bg, pal.sky);
                     ui.label(reg("正在获取 Release 与资产列表…", 12.0, pal.muted));
                 });
             }
             KomiDetailState::Done(Err(e)) => {
+                ui.label(bold("最新 Release", 13.5, pal.text));
+                ui.add_space(4.0);
                 egui::Frame::new()
                     .fill(pal.warn_bg)
                     .corner_radius(CornerRadius::same(10))
@@ -4090,37 +4092,6 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
             }
             KomiDetailState::Done(Ok(rels)) => {
                 if let Some(rel) = rels.first() {
-                ui.horizontal(|ui| {
-                    pill(ui, &format!("v{}", rel.display_ver().trim_start_matches('v')), pal.accent_bg, pal.accent);
-                    if !rel.published_at.is_empty() {
-                        ui.label(reg(
-                            format!("发布于 {}", rel.published_at.chars().take(10).collect::<String>()),
-                            11.5,
-                            pal.muted,
-                        ));
-                    }
-                    ui.label(reg(format!("{} 个资产", rel.assets.len()), 11.5, pal.muted));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if !rel.html_url.is_empty() && button(ui, pal, "Release 页面 ↗", Btn::Ghost).clicked() {
-                            util::open_url(&rel.html_url);
-                        }
-                    });
-                });
-                if !rel.body.trim().is_empty() {
-                    ui.add_space(4.0);
-                    egui::Frame::new()
-                        .fill(pal.panel_hover)
-                        .corner_radius(CornerRadius::same(10))
-                        .inner_margin(Margin::same(10))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            let full_body: String = rel.body.trim().chars().take(12000).collect();
-                            ScrollArea::vertical().max_height(180.0).id_salt("komi_rel_body").show(ui, |ui| {
-                                ui.add(egui::Label::new(reg(full_body, 12.0, pal.text2)).wrap());
-                            });
-                        });
-                }
-                ui.add_space(10.0);
                 ui.label(bold("下载", 13.5, pal.text));
                 ui.add_space(4.0);
 
@@ -4270,13 +4241,46 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                     11.0,
                     pal.muted,
                 ));
+                ui.add_space(10.0);
+                ui.label(bold("最新 Release", 13.5, pal.text));
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    pill(ui, &format!("v{}", rel.display_ver().trim_start_matches('v')), pal.accent_bg, pal.accent);
+                    if !rel.published_at.is_empty() {
+                        ui.label(reg(
+                            format!("发布于 {}", rel.published_at.chars().take(10).collect::<String>()),
+                            11.5,
+                            pal.muted,
+                        ));
+                    }
+                    ui.label(reg(format!("{} 个资产", rel.assets.len()), 11.5, pal.muted));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if !rel.html_url.is_empty() && button(ui, pal, "Release 页面 ↗", Btn::Ghost).clicked() {
+                            util::open_url(&rel.html_url);
+                        }
+                    });
+                });
+                if !rel.body.trim().is_empty() {
+                    ui.add_space(4.0);
+                    egui::Frame::new()
+                        .fill(pal.panel_hover)
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            let full_body: String = rel.body.trim().chars().take(12000).collect();
+                            ScrollArea::vertical().max_height(180.0).id_salt("komi_rel_body").show(ui, |ui| {
+                                ui.add(egui::Label::new(reg(full_body, 12.0, pal.text2)).wrap());
+                            });
+                        });
+                }
                 } else {
                     ui.label(reg("该仓库还没有发布任何 Release。", 12.0, pal.muted));
                 }
             }
         }
 
-        // README（放在下载区之后；可显示译文）
+        // README（放在下载、Release 之后；可显示译文）
         ui.add_space(10.0);
         let rd_busy = self.komi_readme_tr_busy.contains(&repo.full_name);
         let rd_has_tr = self.komi_file.readme_translations.contains_key(&repo.full_name);
