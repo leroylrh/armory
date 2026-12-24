@@ -519,6 +519,94 @@ pub fn pick_asset(assets: &[Asset]) -> Option<usize> {
     best.map(|b| b.1)
 }
 
+/// 当前运行平台（详情页下载默认选中）
+pub fn current_platform() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "Windows"
+    } else if cfg!(target_os = "macos") {
+        "macOS"
+    } else {
+        "Linux"
+    }
+}
+
+/// 资产所属平台（按文件名判断）：Windows / macOS / Linux / 源码 / 其他
+pub fn asset_platform(name: &str) -> &'static str {
+    let n = name.to_lowercase();
+    let is_src = n.starts_with("source code")
+        || n.contains("sourcecode")
+        || n.contains("source-code")
+        || n.contains("source_code")
+        || (n.ends_with(".zip") && n.contains("source"))
+        || (n.ends_with(".tar.gz") && n.contains("source"));
+    if is_src {
+        return "源码";
+    }
+    let mac = n.ends_with(".dmg")
+        || n.ends_with(".pkg")
+        || n.contains("darwin")
+        || n.contains("macos")
+        || n.contains("osx")
+        || n.contains("-mac")
+        || n.contains("mac-")
+        || n.contains("mac_")
+        || n.contains("universal");
+    if mac {
+        return "macOS";
+    }
+    let win = n.ends_with(".msi")
+        || n.ends_with(".msix")
+        || n.ends_with(".msixbundle")
+        || n.ends_with(".exe")
+        || n.contains("windows")
+        || n.contains("win64")
+        || n.contains("win32")
+        || n.contains("-win")
+        || n.contains("win-")
+        || n.contains("win_");
+    if win {
+        return "Windows";
+    }
+    let linux = n.ends_with(".deb")
+        || n.ends_with(".rpm")
+        || n.ends_with(".appimage")
+        || n.ends_with(".snap")
+        || n.ends_with(".flatpak")
+        || n.contains("linux");
+    if linux {
+        return "Linux";
+    }
+    if n.ends_with(".apk") || n.ends_with(".aab") || n.contains("android") {
+        return "其他";
+    }
+    "其他"
+}
+
+/// 签名/校验类附属文件（不展示为可下载资产）
+pub fn is_aux_asset(name: &str) -> bool {
+    let n = name.to_lowercase();
+    n.ends_with(".sha256")
+        || n.ends_with(".sha512")
+        || n.ends_with(".sig")
+        || n.ends_with(".asc")
+        || n.ends_with(".txt")
+        || n.ends_with(".blockmap")
+        || n.ends_with(".yml")
+        || n.ends_with(".yaml")
+        || n.ends_with(".json")
+        || n.ends_with(".md5")
+}
+
+/// 某个平台内推荐的资产下标：Windows 用全局 pick_asset；其他平台取第一个有效资产
+pub fn recommend_in(assets: &[Asset], platform: &str) -> Option<usize> {
+    if platform == "Windows" {
+        return pick_asset(assets);
+    }
+    assets
+        .iter()
+        .position(|a| !is_aux_asset(&a.name) && asset_platform(&a.name) == platform)
+}
+
 pub fn fmt_stars(n: u64) -> String {
     if n >= 10000 {
         format!("{:.1}w", n as f64 / 10000.0)
