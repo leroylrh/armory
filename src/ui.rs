@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 pub const ICON_RGBA: &[u8] = include_bytes!("../assets/icon_256.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.15.0";
+pub const VERSION: &str = "1.16.0";
 
 /// 顶栏三大页签：本机软件 / Komi Store / YunX 下载
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -599,6 +599,17 @@ impl App {
                 "--demo-close-dialog" => {
                     // 仅用于截图验证关闭确认弹窗
                     app.close_dialog = true;
+                }
+                "--demo-komi-detail-all" => {
+                    // 仅用于截图验证下载列表高度：默认选「全部」平台
+                    app.view = View::Komi;
+                    let repo = komi::fallback_repos("")
+                        .into_iter()
+                        .find(|r| r.full_name == "microsoft/PowerToys")
+                        .unwrap_or_else(|| komi::fallback_repos("")[0].clone());
+                    let ctx2 = cc.egui_ctx.clone();
+                    app.komi_open_detail(&ctx2, repo);
+                    app.komi_plat = "全部";
                 }
                 "--demo-komi-fav" => {
                     // 仅用于截图验证「收藏」页签：内存里放 3 条示例收藏，不写入磁盘
@@ -4193,7 +4204,7 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
 
                 // 其余资产列表
                 let mut listed = 0usize;
-                ScrollArea::vertical().max_height(300.0).id_salt("komi_plat_assets").show(ui, |ui| {
+                ScrollArea::vertical().max_height(380.0).id_salt("komi_plat_assets").show(ui, |ui| {
                     ui.vertical(|ui| {
                         for (i, a) in rel.assets.iter().enumerate() {
                             if komi::is_aux_asset(&a.name) {
