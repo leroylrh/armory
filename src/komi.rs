@@ -7,7 +7,8 @@ use std::time::Duration;
 
 pub const API: &str = "https://api.github.com";
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Repo {
     pub full_name: String,
     pub name: String,
@@ -69,6 +70,51 @@ pub struct KomiFile {
     pub installed: Vec<InstalledItem>,
     /// 简介中文翻译缓存：full_name -> 译文
     pub translations: std::collections::HashMap<String, String>,
+    /// 本地收藏的仓库（保存仓库信息快照，离线也能展示）
+    pub favorites: Vec<Repo>,
+}
+
+/// 查询某仓库是否已被当前 GitHub 账号 Star（需令牌）：204 = 已 Star，404 = 未 Star
+pub fn star_status(agent: &ureq::Agent, full_name: &str, token: &str) -> Result<bool, String> {
+    if token.trim().is_empty() {
+        return Err("需要 GitHub 令牌".into());
+    }
+    let url = format!("{}/user/starred/{}", API, full_name);
+    match with_auth(agent.get(&url), token).call() {
+        Ok(_) => Ok(true),
+        Err(ureq::Error::Status(404, _)) => Ok(false),
+        Err(ureq::Error::Status(401, _)) => Err("GitHub 令牌无效或已过期".into()),
+        Err(ureq::Error::Status(c, resp)) => {
+            let body = resp.into_string().unwrap_or_default();
+            Err(status_msg(c, &body))
+        }
+        Err(e) => Err(format!("网络请求失败: {}", e)),
+    }
+}
+
+/// Star / 取消 Star 某仓库（PUT / DELETE /user/starred/{owner}/{repo}）
+pub fn set_star(agent: &ureq::Agent, full_name: &str, token: &str, star: bool) -> Result<(), String> {
+    if token.trim().is_empty() {
+        return Err("需要先在设置里填写 GitHub 令牌".into());
+    }
+    let url = format!("{}/user/starred/{}", API, full_name);
+    let req = if star {
+        agent.put(&url)
+    } else {
+        agent.delete(&url)
+    };
+    let req = with_auth(req, token).set("Content-Length", "0");
+    match req.call() {
+        Ok(_) => Ok(()),
+        Err(ureq::Error::Status(401, _)) => Err("GitHub 令牌无效或缺少权限（需带 Star 权限的令牌）".into()),
+        Err(ureq::Error::Status(403, _)) => Err("令牌没有权限 Star 该仓库（需要 classic 令牌含 public_repo 权限）".into()),
+        Err(ureq::Error::Status(404, _)) => Err("找不到该仓库".into()),
+        Err(ureq::Error::Status(c, resp)) => {
+            let body = resp.into_string().unwrap_or_default();
+            Err(status_msg(c, &body))
+        }
+        Err(e) => Err(format!("网络请求失败: {}", e)),
+    }
 }
 
 /// 调用 MyMemory 免费翻译接口把英文简介译成简体中文（已含中文则直接返回）

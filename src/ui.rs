@@ -19,17 +19,24 @@ use std::time::{Duration, Instant};
 
 pub const ICON_RGBA: &[u8] = include_bytes!("../assets/icon_256.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.9.0";
+pub const VERSION: &str = "1.10.0";
 
+/// 顶栏三大页签：本机软件 / Komi Store / YunX 下载
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
+    Local,
+    Komi,
+    Yunx,
+}
+
+/// 「本机软件」页签内的二级页签
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LocalTab {
     All,
     Update,
     Installed,
     Missing,
     Env,
-    Komi,
-    Yunx,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -149,6 +156,14 @@ enum KomiRes {
         full_name: String,
         res: Result<String, String>,
     },
+    StarStatus {
+        full_name: String,
+        res: Result<bool, String>,
+    },
+    Star {
+        full_name: String,
+        res: Result<bool, String>,
+    },
 }
 
 /// 内嵌 YunX 下载页的状态
@@ -182,6 +197,7 @@ pub struct App {
     last_theme_poll: Instant,
 
     view: View,
+    local_tab: LocalTab,
     cat: Option<String>,
     search: String,
 
@@ -233,6 +249,9 @@ pub struct App {
     komi_tr_busy: HashSet<String>,
     /// 已翻译但用户切回「原文」显示的仓库
     komi_orig: HashSet<String>,
+    /// 当前详情页仓库是否已 Star（GitHub 账号，需令牌）
+    komi_starred: std::collections::HashMap<String, bool>,
+    komi_star_busy: bool,
 
     // ---- 内嵌 YunX 下载 ----
     yunx_input: String,
@@ -457,7 +476,8 @@ impl App {
             dark,
             pal,
             last_theme_poll: Instant::now(),
-            view: View::All,
+            view: View::Local,
+            local_tab: LocalTab::All,
             cat: None,
             search: String::new(),
             scan: None,
@@ -496,6 +516,8 @@ impl App {
             komi_tr_rx: None,
             komi_tr_busy: HashSet::new(),
             komi_orig: HashSet::new(),
+            komi_starred: std::collections::HashMap::new(),
+            komi_star_busy: false,
             yunx_input: String::new(),
             yunx_favs: yunx::load_favs(),
             yunx_state: YunxUi::Idle,
@@ -520,7 +542,10 @@ impl App {
         // 调试/演示参数（不写入设置文件）
         for a in std::env::args().skip(1) {
             match a.as_str() {
-                "--view-env" => app.view = View::Env,
+                "--view-env" => {
+                    app.view = View::Local;
+                    app.local_tab = LocalTab::Env;
+                }
                 "--view-komi" => app.view = View::Komi,
                 "--view-yunx" => app.view = View::Yunx,
                 "--demo-komi-detail" => {
@@ -532,6 +557,26 @@ impl App {
                     let ctx2 = cc.egui_ctx.clone();
                     app.komi_open_detail(&ctx2, repo.clone());
                     app.komi_translate(&ctx2, &repo.full_name, &repo.description);
+                }
+                "--demo-komi-fav" => {
+                    // 仅用于截图验证「收藏」页签：内存里放 3 条示例收藏，不写入磁盘
+                    app.view = View::Komi;
+                    app.komi_tab = 5;
+                    app.komi_file.favorites = komi::fallback_repos("").into_iter().take(3).collect();
+                    app.komi_starred.insert("microsoft/PowerToys".into(), true);
+                }
+                "--demo-komi-fav-detail" => {
+                    app.view = View::Komi;
+                    let repos = komi::fallback_repos("");
+                    let repo = repos
+                        .iter()
+                        .find(|r| r.full_name == "microsoft/PowerToys")
+                        .cloned()
+                        .unwrap_or_else(|| repos[0].clone());
+                    app.komi_file.favorites = vec![repo.clone()];
+                    app.komi_starred.insert(repo.full_name.clone(), true);
+                    let ctx2 = cc.egui_ctx.clone();
+                    app.komi_open_detail(&ctx2, repo);
                 }
                 "--open-pan-login" => {
                     app.view = View::Yunx;
@@ -1025,6 +1070,37 @@ impl App {
             let _ = tx2.send(KomiRes::Readme { full_name: full2, res });
             ui2.request_repaint();
         });
+        // 已有 GitHub 令牌时并行查询该仓库是否已 Star
+        let token_star = self.settings.github_token.trim().to_string();
+        if !token_star.is_empty() {
+            let tx3 = self.komi_res_tx.clone();
+            let full3 = repo.full_name.clone();
+            let ui3 = ctx.clone();
+            std::thread::spawn(move || {
+                let ag = komi::agent();
+                let res = komi::star_status(&ag, &full3, &token_star);
+                let _ = tx3.send(KomiRes::StarStatus { full_name: full3, res });
+                ui3.request_repaint();
+            });
+        }
+    }
+
+    /// Komi Store：Star / 取消 Star 仓库（GitHub 账号，需令牌）
+    fn komi_toggle_star(&mut self, ctx: &egui::Context, full_name: &str, star: bool) {
+        if self.komi_star_busy {
+            return;
+        }
+        self.komi_star_busy = true;
+        let tx = self.komi_res_tx.clone();
+        let token = self.settings.github_token.clone();
+        let full = full_name.to_string();
+        let ui = ctx.clone();
+        std::thread::spawn(move || {
+            let ag = komi::agent();
+            let res = komi::set_star(&ag, &full, &token, star).map(|_| star);
+            let _ = tx.send(KomiRes::Star { full_name: full, res });
+            ui.request_repaint();
+        });
     }
 
     /// 翻译仓库简介为中文并写入 komi.json 缓存
@@ -1195,23 +1271,31 @@ impl App {
         let mut out: Vec<Entry> = Vec::new();
         for e in &self.entries {
             let snap = self.snap_of(e);
-            if self.view == View::All {
-                if let Some(c) = &self.cat {
-                    if &e.category != c {
-                        continue;
+            if self.view == View::Local {
+                match self.local_tab {
+                    LocalTab::All => {
+                        if let Some(c) = &self.cat {
+                            if &e.category != c {
+                                continue;
+                            }
+                        }
                     }
-                }
-            } else if self.view == View::Update {
-                if !snap.updatable() {
-                    continue;
-                }
-            } else if self.view == View::Installed {
-                if !snap.installed {
-                    continue;
-                }
-            } else if self.view == View::Missing {
-                if snap.installed || !e.optional {
-                    continue;
+                    LocalTab::Update => {
+                        if !snap.updatable() {
+                            continue;
+                        }
+                    }
+                    LocalTab::Installed => {
+                        if !snap.installed {
+                            continue;
+                        }
+                    }
+                    LocalTab::Missing => {
+                        if snap.installed || !e.optional {
+                            continue;
+                        }
+                    }
+                    LocalTab::Env => {}
                 }
             }
             if !q.is_empty() {
@@ -1226,28 +1310,18 @@ impl App {
     }
 
     // ------------------------------------------------------------------ 面板
-    fn sidebar(&mut self, ctx: &egui::Context) {
+fn sidebar(&mut self, ctx: &egui::Context) {
         let pal = self.pal.clone();
-        let mut counts = [0usize; 4]; // total, installed, updatable, missing
-        for e in &self.entries {
-            counts[0] += 1;
-            let s = self.snap_of(e);
-            if s.installed {
-                counts[1] += 1;
-            }
-            if s.updatable() {
-                counts[2] += 1;
-            }
-            if e.optional && !s.installed {
-                counts[3] += 1;
-            }
-        }
-        let mut cat_counts: Vec<(String, usize, usize)> = Vec::new();
-        for (i, c) in self.categories.iter().enumerate() {
-            let n = self.entries.iter().filter(|e| e.category == c.id).count();
-            cat_counts.push((c.id.clone(), n, i));
-        }
-        let env_pending = self.scan.as_ref().map(|s| s.env.iter().filter(|e| !e.ok).count()).unwrap_or(0);
+        let total = self.entries.len();
+        let installed = self.entries.iter().filter(|e| self.snap_of(e).installed).count();
+        let komi_installed = self.komi_file.installed.len();
+        let komi_favs = self.komi_file.favorites.len();
+        let yx_active = self
+            .jobs
+            .list
+            .lock()
+            .map(|l| l.iter().filter(|j| j.title.starts_with("YunX 下载") && !j.status().is_finished()).count())
+            .unwrap_or(0);
 
         egui::SidePanel::left("sidebar")
             .exact_width(228.0)
@@ -1269,74 +1343,37 @@ impl App {
                         ui.label(reg(format!("JEDI-LEROY · v{}", VERSION), 10.5, pal.muted));
                     });
                 });
-                ui.add_space(10.0);
-                ui.label(reg("概览", 11.0, pal.muted));
-                ui.add_space(2.0);
+                ui.add_space(16.0);
+                ui.label(reg("工作区", 11.0, pal.muted));
+                ui.add_space(4.0);
 
                 let mut new_view: Option<View> = None;
-                let mut new_cat: Option<Option<String>> = None;
-                let navs: [(View, &str, usize, Color32); 4] = [
-                    (View::All, "全部软件", counts[0], pal.accent),
-                    (View::Update, "可更新", counts[2], pal.warn),
-                    (View::Installed, "已安装", counts[1], pal.ok),
-                    (View::Missing, "待安装（可选）", counts[3], pal.sky),
-                ];
-                for (v, label, n, dot) in navs {
-                    let selected = self.view == v && self.cat.is_none();
-                    if nav_item(ui, &pal, selected, label, &n.to_string(), dot, false) {
-                        new_view = Some(v);
-                        new_cat = Some(None);
-                    }
+                let local_sub = format!("已装 {} / 共 {}", installed, total);
+                let komi_sub = if komi_favs > 0 {
+                    format!("收藏 {} · 已装 {}", komi_favs, komi_installed)
+                } else if komi_installed > 0 {
+                    format!("GitHub · 已装 {}", komi_installed)
+                } else {
+                    "发现 GitHub 软件".to_string()
+                };
+                let yunx_sub = if yx_active > 0 {
+                    format!("{} 个下载进行中", yx_active)
+                } else {
+                    "网盘 / 直链解析".to_string()
+                };
+                if nav_tile(ui, &pal, self.view == View::Local, "本", "本机软件", &local_sub, 0) {
+                    new_view = Some(View::Local);
                 }
-                // 环境配置
-                let env_sel = self.view == View::Env;
-                let env_trail = if env_pending > 0 { format!("{} 待修复", env_pending) } else { "就绪".into() };
-                if nav_item(ui, &pal, env_sel, "环境配置", &env_trail, pal.accent, false) {
-                    new_view = Some(View::Env);
-                    new_cat = Some(None);
+                ui.add_space(6.0);
+                if nav_tile(ui, &pal, self.view == View::Komi, "K", "Komi Store", &komi_sub, 2) {
+                    new_view = Some(View::Komi);
                 }
-                ui.add_space(8.0);
-                ui.label(reg("内嵌扩展", 11.0, pal.muted));
-                ui.add_space(2.0);
-                {
-                    let komi_sel = self.view == View::Komi;
-                    let komi_trail = if self.komi_file.installed.is_empty() { "GitHub".to_string() } else { format!("已装 {}", self.komi_file.installed.len()) };
-                    if nav_item(ui, &pal, komi_sel, "Komi Store", &komi_trail, pal.chip[2].1, false) {
-                        new_view = Some(View::Komi);
-                        new_cat = Some(None);
-                    }
-                    let yunx_sel = self.view == View::Yunx;
-                    let yx_active = self.jobs.list.lock().map(|l| l.iter().filter(|j| j.title.starts_with("YunX 下载") && !j.status().is_finished()).count()).unwrap_or(0);
-                    let yx_trail = if yx_active > 0 { format!("{} 进行中", yx_active) } else { "网盘/直链".to_string() };
-                    if nav_item(ui, &pal, yunx_sel, "YunX 下载", &yx_trail, pal.chip[5].1, false) {
-                        new_view = Some(View::Yunx);
-                        new_cat = Some(None);
-                    }
+                ui.add_space(6.0);
+                if nav_tile(ui, &pal, self.view == View::Yunx, "Y", "YunX 下载", &yunx_sub, 5) {
+                    new_view = Some(View::Yunx);
                 }
 
-                ui.add_space(10.0);
-                ui.label(reg("分类", 11.0, pal.muted));
-                ui.add_space(2.0);
-                let mut cat_click: Option<String> = None;
-                ScrollArea::vertical()
-                    .auto_shrink([false; 2])
-                    .max_height((ui.available_height() - 120.0).max(120.0))
-                    .show(ui, |ui| {
-                        for (id, n, i) in &cat_counts {
-                            let name = self.categories[*i].name.clone();
-                            let selected = self.view == View::All && self.cat.as_deref() == Some(id.as_str());
-                            let dot = pal.chip[i % 8].1;
-                            if nav_chip_item(ui, &pal, selected, &cat_char(&name), &name, &n.to_string(), dot, i % 8) {
-                                cat_click = Some(id.clone());
-                            }
-                        }
-                    });
-                if let Some(id) = cat_click {
-                    new_view = Some(View::All);
-                    new_cat = Some(Some(id));
-                }
-
-                // 底部：仅保留设置入口（主题切换、下载与加速、项目仓库/检查新版都在设置弹窗内）
+                // 底部：仅保留设置入口
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                     ui.add_space(2.0);
                     let newer = self.update_state.newer().map(|i| i.version.clone());
@@ -1350,13 +1387,13 @@ impl App {
                         self.settings_open = true;
                     }
                     ui.add_space(6.0);
+                    ui.separator();
+                    ui.add_space(4.0);
+                    ui.label(reg("本机软件 · Komi Store · YunX 下载", 10.5, pal.muted));
                 });
 
                 if let Some(v) = new_view {
                     self.view = v;
-                    self.cat = new_cat.unwrap_or(None);
-                } else if let Some(c) = new_cat {
-                    self.cat = c;
                 }
             });
     }
@@ -1367,28 +1404,31 @@ impl App {
         let installed = self.entries.iter().filter(|e| self.snap_of(e).installed).count();
         let updatable = self.entries.iter().filter(|e| self.snap_of(e).updatable()).count();
         let missing = self.entries.iter().filter(|e| e.optional && !self.snap_of(e).installed).count();
-        let title = match (self.view, &self.cat) {
-            (View::Env, _) => "环境配置".to_string(),
-            (View::Komi, _) => "Komi Store".to_string(),
-            (View::Yunx, _) => "YunX 下载".to_string(),
-            (View::All, Some(c)) => self
-                .categories
-                .iter()
-                .find(|x| &x.id == c)
-                .map(|x| x.name.clone())
-                .unwrap_or_else(|| "全部软件".into()),
-            (View::All, None) => "全部软件".into(),
-            (View::Update, _) => "可更新".into(),
-            (View::Installed, _) => "已安装".into(),
-            (View::Missing, _) => "待安装（可选）".into(),
+        let title = match self.view {
+            View::Komi => "Komi Store".to_string(),
+            View::Yunx => "YunX 下载".to_string(),
+            View::Local => match self.local_tab {
+                LocalTab::Env => "环境配置".to_string(),
+                LocalTab::All => match &self.cat {
+                    Some(c) => self
+                        .categories
+                        .iter()
+                        .find(|x| &x.id == c)
+                        .map(|x| x.name.clone())
+                        .unwrap_or_else(|| "本机软件".into()),
+                    None => "本机软件".into(),
+                },
+                LocalTab::Update => "本机软件 · 可更新".into(),
+                LocalTab::Installed => "本机软件 · 已安装".into(),
+                LocalTab::Missing => "本机软件 · 待安装".into(),
+            },
         };
         let mut sub = match self.view {
-            View::All => format!("共 {} 条 · 已安装 {} · 可更新 {} · 待安装 {}", total, installed, updatable, missing),
+            View::Local => format!("共 {} 条 · 已安装 {} · 可更新 {} · 待安装 {}", total, installed, updatable, missing),
             View::Komi => "内嵌 Komi Store · 发现 GitHub 上带安装包的仓库，一键多线程加速下载并安装".to_string(),
             View::Yunx => "内嵌 YunX · 粘贴网盘分享链接或直链，分片并发 + 断点续传下载".to_string(),
-            _ => format!("共 {} 条", self.entries_filtered().len()),
         };
-        if !matches!(self.view, View::Komi | View::Yunx) {
+        if self.view == View::Local {
             if self.scanning {
                 sub.push_str(" · 正在扫描…");
             } else if let Some(s) = &self.scan {
@@ -1417,7 +1457,7 @@ impl App {
                         if ui.add(jb).clicked() {
                             self.jobs_open = !self.jobs_open;
                         }
-                        if !matches!(self.view, View::Komi | View::Yunx) {
+                        if self.view == View::Local {
                             if button(ui, &pal, "重新扫描", Btn::Ghost).clicked() {
                                 self.trigger_scan();
                             }
@@ -1434,7 +1474,8 @@ impl App {
                                     self.install_missing(missing);
                                 }
                             }
-                            // 搜索框
+                            // 搜索框（环境配置页不显示）
+                            if self.local_tab != LocalTab::Env {
                             egui::Frame::new()
                                 .fill(pal.input_bg)
                                 .stroke(Stroke::new(1.0, pal.border))
@@ -1449,10 +1490,108 @@ impl App {
                                             .font(FontId::new(13.0, FontFamily::Proportional)),
                                     );
                                 });
+                            }
                         }
                     });
                 });
             });
+    }
+
+    /// 「本机软件」页签：二级页签（全部/可更新/已安装/待安装/环境配置）+ 分类筛选条
+    fn local_view(&mut self, ctx: &egui::Context, ui: &mut Ui, pal: &Palette) {
+        let total = self.entries.len();
+        let mut installed = 0usize;
+        let mut updatable = 0usize;
+        let mut missing = 0usize;
+        for e in &self.entries {
+            let s = self.snap_of(e);
+            if s.installed {
+                installed += 1;
+            }
+            if s.updatable() {
+                updatable += 1;
+            }
+            if e.optional && !s.installed {
+                missing += 1;
+            }
+        }
+        let env_pending = self.scan.as_ref().map(|s| s.env.iter().filter(|e| !e.ok).count()).unwrap_or(0);
+        let mut new_tab: Option<LocalTab> = None;
+        egui::Frame::new()
+            .fill(pal.panel)
+            .stroke(Stroke::new(1.0, pal.border))
+            .corner_radius(CornerRadius::same(14))
+            .inner_margin(Margin::symmetric(8, 6))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    let tabs: [(LocalTab, String); 5] = [
+                        (LocalTab::All, format!("全部软件 {}", total)),
+                        (LocalTab::Update, format!("可更新 {}", updatable)),
+                        (LocalTab::Installed, format!("已安装 {}", installed)),
+                        (LocalTab::Missing, format!("待安装 {}", missing)),
+                        (
+                            LocalTab::Env,
+                            if env_pending > 0 {
+                                format!("环境配置 · {} 待修复", env_pending)
+                            } else {
+                                "环境配置".to_string()
+                            },
+                        ),
+                    ];
+                    for (t, label) in &tabs {
+                        let w = 26.0 + label.chars().count() as f32 * 12.5;
+                        if seg_button(ui, pal, label, self.local_tab == *t, w) {
+                            new_tab = Some(*t);
+                        }
+                    }
+                });
+            });
+        if let Some(t) = new_tab {
+            self.local_tab = t;
+        }
+        ui.add_space(6.0);
+        if self.local_tab == LocalTab::Env {
+            self.env_view(ui, pal);
+            return;
+        }
+        // 分类筛选条（仅「全部软件」显示）
+        if self.local_tab == LocalTab::All {
+            let cats: Vec<(String, String, usize)> = self
+                .categories
+                .iter()
+                .map(|c| {
+                    let n = self.entries.iter().filter(|e| e.category == c.id).count();
+                    (c.id.clone(), c.name.clone(), n)
+                })
+                .collect();
+            let mut click_cat: Option<Option<String>> = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().item_spacing.y = 4.0;
+                let all_label = format!("全部分类 {}", total);
+                let w0 = 26.0 + all_label.chars().count() as f32 * 12.5;
+                if seg_button(ui, pal, &all_label, self.cat.is_none(), w0) {
+                    click_cat = Some(None);
+                }
+                for (id, name, n) in &cats {
+                    let label = format!("{} {}", name, n);
+                    let w = 26.0 + label.chars().count() as f32 * 12.5;
+                    let sel = self.cat.as_deref() == Some(id.as_str());
+                    if seg_button(ui, pal, &label, sel, w) {
+                        click_cat = Some(Some(id.clone()));
+                    }
+                }
+            });
+            if let Some(c) = click_cat {
+                self.cat = c;
+            }
+            ui.add_space(4.0);
+        }
+        let _ = ctx;
+        self.list_view(ui, pal);
     }
 
     fn update_all(&mut self, n: usize) {
@@ -1496,10 +1635,9 @@ impl App {
             .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin::symmetric(22, 10)))
             .show(ctx, |ui| {
                 match self.view {
-                    View::Env => self.env_view(ui, &pal),
+                    View::Local => self.local_view(ctx, ui, &pal),
                     View::Komi => self.komi_view(ctx, ui, &pal),
                     View::Yunx => self.yunx_view(ctx, ui, &pal),
-                    _ => self.list_view(ui, &pal),
                 }
             });
     }
@@ -1807,8 +1945,8 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                         util::open_url(&e.github);
                     }
                     Some(6) => {
-                        self.view = View::Env;
-                        self.cat = None;
+                        self.view = View::Local;
+                        self.local_tab = LocalTab::Env;
                     }
                     Some(7) => {
                         if e.auto && !e.winget.is_empty() {
@@ -1855,10 +1993,11 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
             // 标签 + 搜索
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                let tabs = ["Windows 热门", "实用工具", "开发工具", "最近更新", "已安装"];
+                let tabs = ["Windows 热门", "实用工具", "开发工具", "最近更新", "已安装", "收藏"];
                 let mut clicked_tab: Option<usize> = None;
                 for (i, t) in tabs.iter().enumerate() {
-                    if seg_button(ui, &pal, t, self.komi_tab == i, 104.0) && self.komi_tab != i {
+                    let tw = if i == 5 { 80.0 } else { 104.0 };
+                    if seg_button(ui, &pal, t, self.komi_tab == i, tw) && self.komi_tab != i {
                         clicked_tab = Some(i);
                     }
                 }
@@ -1892,6 +2031,10 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
 
             if self.komi_tab == 4 {
                 self.komi_installed_list(ctx, ui, &pal);
+                return;
+            }
+            if self.komi_tab == 5 {
+                self.komi_favorites_list(ctx, ui, &pal);
                 return;
             }
             match self.komi_feed.clone() {
@@ -1943,7 +2086,7 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                                     |ui| {
                                         ui.set_width(cell_w);
                                         ui.set_max_width(cell_w);
-                                        clicked = komi_card(ui, &pal, cell_w, r, installed_ver.as_deref(), translated.as_deref());
+                                        clicked = komi_card(ui, &pal, cell_w, r, installed_ver.as_deref(), translated.as_deref(), self.komi_file.favorites.iter().any(|f| f.full_name.eq_ignore_ascii_case(&r.full_name)));
                                     },
                                 );
                                 if clicked {
@@ -1982,6 +2125,67 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                 }
             }
         });
+    }
+
+    fn komi_favorites_list(&mut self, ctx: &egui::Context, ui: &mut Ui, pal: &Palette) {
+        let favs = self.komi_file.favorites.clone();
+        if favs.is_empty() {
+            ui.horizontal(|ui| {
+                pill(ui, "暂无", pal.panel_hover, pal.muted);
+                ui.label(reg(
+                    "还没有收藏仓库：点击任意卡片进入详情页，点右上角「☆ 收藏」即可加入这里。",
+                    12.5,
+                    pal.muted,
+                ));
+            });
+            return;
+        }
+        let gap = 12.0;
+        let avail = ui.available_width();
+        let cols = (((avail + gap) / (330.0 + gap)).floor() as usize).clamp(1, 4);
+        let cell_w = ((avail - gap * (cols - 1) as f32) / cols as f32).floor();
+        let mut clicked_detail: Option<komi::Repo> = None;
+        for row in favs.chunks(cols) {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for r in row {
+                    let installed_ver = self
+                        .komi_file
+                        .installed
+                        .iter()
+                        .find(|x| x.full_name.eq_ignore_ascii_case(&r.full_name))
+                        .map(|x| x.version.clone());
+                    let translated = if self.komi_orig.contains(&r.full_name) {
+                        None
+                    } else {
+                        self.komi_file.translations.get(&r.full_name).cloned()
+                    };
+                    let mut clicked = false;
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(cell_w, 0.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_width(cell_w);
+                            ui.set_max_width(cell_w);
+                            clicked = komi_card(ui, pal, cell_w, r, installed_ver.as_deref(), translated.as_deref(), true);
+                        },
+                    );
+                    if clicked {
+                        clicked_detail = Some(r.clone());
+                    }
+                }
+            });
+            ui.add_space(gap - 4.0);
+        }
+        if let Some(repo) = clicked_detail {
+            self.komi_open_detail(ctx, repo);
+        }
+        ui.add_space(2.0);
+        ui.label(reg(
+            "收藏保存在本机 komi.json；点卡片进入详情页可取消收藏、Star、下载或安装。",
+            11.5,
+            pal.muted,
+        ));
     }
 
     fn komi_installed_list(&mut self, ctx: &egui::Context, ui: &mut Ui, pal: &Palette) {
@@ -3457,6 +3661,9 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
         let mut back = false;
         let mut open_gh = false;
         let mut do_translate = false;
+        let mut do_star: Option<bool> = None;
+        let mut do_fav_toggle = false;
+        let mut open_settings_star = false;
         let mut do_install: Option<(String, String, String, komi::Asset)> = None;
         let mut do_download: Option<(String, String, komi::Asset)> = None;
         let cur_plat = komi::current_platform();
@@ -3470,6 +3677,34 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if button(ui, pal, "GitHub ↗", Btn::Soft).clicked() {
                     open_gh = true;
+                }
+                // Star（需 GitHub 令牌）
+                let starred = *self.komi_starred.get(&repo.full_name).unwrap_or(&false);
+                let star_label = if self.komi_star_busy {
+                    "Star 处理中…"
+                } else if starred {
+                    "★ 已 Star"
+                } else {
+                    "☆ Star"
+                };
+                if button(ui, pal, star_label, if starred { Btn::Soft } else { Btn::Ghost }).clicked()
+                    && !self.komi_star_busy
+                {
+                    if self.settings.github_token.trim().is_empty() {
+                        open_settings_star = true;
+                    } else {
+                        do_star = Some(!starred);
+                    }
+                }
+                // 本地收藏
+                let faved = self
+                    .komi_file
+                    .favorites
+                    .iter()
+                    .any(|r| r.full_name.eq_ignore_ascii_case(&repo.full_name));
+                let fav_label = if faved { "★ 已收藏" } else { "☆ 收藏" };
+                if button(ui, pal, fav_label, if faved { Btn::Soft } else { Btn::Ghost }).clicked() {
+                    do_fav_toggle = true;
                 }
                 let has_tr = self.komi_file.translations.contains_key(&repo.full_name);
                 let tr_busy = self.komi_tr_busy.contains(&repo.full_name);
@@ -3496,6 +3731,34 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                 }
             });
         });
+        if do_fav_toggle {
+            if let Some(pos) = self
+                .komi_file
+                .favorites
+                .iter()
+                .position(|r| r.full_name.eq_ignore_ascii_case(&repo.full_name))
+            {
+                self.komi_file.favorites.remove(pos);
+                komi::save(&self.komi_file);
+                self.toast("已取消收藏", ToastKind::Info);
+            } else {
+                self.komi_file.favorites.insert(0, repo.clone());
+                komi::save(&self.komi_file);
+                self.toast(format!("已收藏 {}", repo.name), ToastKind::Ok);
+            }
+        }
+        if let Some(target) = do_star {
+            self.komi_toggle_star(ctx, &repo.full_name, target);
+        }
+        if open_settings_star {
+            self.toast(
+                "Star 需要 GitHub 令牌：请在「设置 → 项目与更新」填写（需含 Star 权限）",
+                ToastKind::Warn,
+            );
+            self.settings_backup = self.settings.clone();
+            self.settings_tab = SettingsTab::Repo;
+            self.settings_open = true;
+        }
         ui.add_space(8.0);
 
         // 仓库头部卡片
@@ -4389,6 +4652,7 @@ fn komi_card(
     r: &komi::Repo,
     installed: Option<&str>,
     translated: Option<&str>,
+    faved: bool,
 ) -> bool {
     let mut clicked = false;
     let frame = egui::Frame::new()
@@ -4440,6 +4704,9 @@ fn komi_card(
                     if translated.is_some() {
                         pill(ui, "中文", pal.accent_bg, pal.accent);
                     }
+                    if faved {
+                        pill(ui, "★ 已收藏", pal.warn_bg, pal.warn);
+                    }
                     if !r.language.is_empty() {
                         let (bg, fg) = pal.chip[1];
                         pill(ui, &r.language, bg, fg);
@@ -4476,6 +4743,46 @@ fn komi_card(
         clicked = true;
     }
     clicked
+}
+
+
+/// 侧栏工作区大卡片（带图标块、标题、副说明）
+fn nav_tile(ui: &mut Ui, pal: &Palette, selected: bool, ch: &str, title: &str, subtitle: &str, idx: usize) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 46.0), Sense::click());
+    let p = ui.painter();
+    if selected {
+        p.rect_filled(rect, CornerRadius::same(12), pal.accent_bg);
+        let bar = Rect::from_min_size(egui::pos2(rect.left() + 1.0, rect.top() + 11.0), Vec2::new(3.0, 24.0));
+        p.rect_filled(bar, CornerRadius::same(2), pal.accent);
+    } else if resp.hovered() {
+        p.rect_filled(rect, CornerRadius::same(12), pal.panel_hover);
+    }
+    let (bg, fg) = pal.chip[idx % 8];
+    let cr = Rect::from_min_size(egui::pos2(rect.left() + 12.0, rect.center().y - 14.0), Vec2::splat(28.0));
+    p.rect_filled(cr, CornerRadius::same(8), if selected { pal.panel } else { bg });
+    p.text(
+        cr.center(),
+        Align2::CENTER_CENTER,
+        ch,
+        FontId::new(12.5, FontFamily::Name("bold".into())),
+        if selected { pal.accent } else { fg },
+    );
+    let fam = if selected { FontFamily::Name("bold".into()) } else { FontFamily::Proportional };
+    p.text(
+        egui::pos2(rect.left() + 50.0, rect.center().y - 8.0),
+        Align2::LEFT_CENTER,
+        title,
+        FontId::new(13.5, fam),
+        if selected { pal.accent } else { pal.text },
+    );
+    p.text(
+        egui::pos2(rect.left() + 50.0, rect.center().y + 9.0),
+        Align2::LEFT_CENTER,
+        subtitle,
+        FontId::new(10.5, FontFamily::Proportional),
+        pal.muted,
+    );
+    resp.clicked()
 }
 
 fn nav_item(ui: &mut Ui, pal: &Palette, selected: bool, label: &str, trailing: &str, dot: Color32, _small: bool) -> bool {
@@ -4680,6 +4987,25 @@ impl eframe::App for App {
                         }
                     }
                 }
+                KomiRes::StarStatus { full_name, res } => {
+                    if let Ok(b) = res {
+                        self.komi_starred.insert(full_name, b);
+                    }
+                }
+                KomiRes::Star { full_name, res } => {
+                    self.komi_star_busy = false;
+                    match res {
+                        Ok(star) => {
+                            self.komi_starred.insert(full_name.clone(), star);
+                            if star {
+                                self.toast(format!("已 Star {}", full_name), ToastKind::Ok);
+                            } else {
+                                self.toast(format!("已取消 Star {}", full_name), ToastKind::Info);
+                            }
+                        }
+                        Err(e) => self.toast(format!("Star 失败：{}", e), ToastKind::Err),
+                    }
+                }
             }
         }
         // 简介翻译结果
@@ -4793,6 +5119,7 @@ impl eframe::App for App {
             || self.komi_more_loading
             || !self.komi_busy.is_empty()
             || !self.komi_tr_busy.is_empty()
+            || self.komi_star_busy
             || matches!(self.komi_detail, Some((_, KomiDetailState::Loading)))
             || matches!(self.yunx_state, YunxUi::Parsing(_))
             || self.yunx_resolving.is_some()
