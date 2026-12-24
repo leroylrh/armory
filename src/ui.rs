@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 pub const ICON_RGBA: &[u8] = include_bytes!("../assets/icon_256.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.7.1";
+pub const VERSION: &str = "1.7.2";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
@@ -976,10 +976,7 @@ impl App {
         let ui = ctx.clone();
         std::thread::spawn(move || {
             let ag = komi::agent();
-            let res = match komi::releases(&ag, &full, &token, 12) {
-                Ok(v) => Ok(v),
-                Err(e) => komi::latest_release(&ag, &full, &token).map(|r| vec![r]).map_err(|_| e),
-            };
+            let res = komi::latest_release(&ag, &full, &token).map(|r| vec![r]);
             let _ = tx.send(KomiRes::Detail { full_name: full, res });
             ui.request_repaint();
         });
@@ -3425,8 +3422,8 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
         }
         ui.add_space(10.0);
 
-        // 最新 Release（含历史版本切换）
-        ui.label(bold("Release 与版本", 13.5, pal.text));
+        // 最新 Release（仅显示最新版）
+        ui.label(bold("最新 Release", 13.5, pal.text));
         ui.add_space(4.0);
         match &state {
             KomiDetailState::Loading => {
@@ -3446,31 +3443,10 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                     });
             }
             KomiDetailState::Done(Ok(rels)) => {
-                if rels.is_empty() {
+                let Some(rel) = rels.first() else {
                     ui.label(reg("该仓库还没有发布任何 Release。", 12.0, pal.muted));
-                } else {
-                let cur_idx = self.komi_rel_idx.min(rels.len() - 1);
-                // 版本选择器（最新 + 历史版本）
-                if rels.len() > 1 {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        for (i, r) in rels.iter().enumerate() {
-                            let v = r.display_ver();
-                            let label = if i == 0 { format!("最新 {}", shorten(&v, 16)) } else { shorten(&v, 18) };
-                            if seg_button(ui, pal, &label, i == cur_idx, 132.0) {
-                                self.komi_rel_idx = i;
-                            }
-                        }
-                    });
-                    ui.add_space(4.0);
-                    ui.label(reg(
-                        format!("共列出最近 {} 个 Release（按时间倒序），点上方版本可切换查看对应说明与资产。", rels.len()),
-                        11.0,
-                        pal.muted,
-                    ));
-                    ui.add_space(4.0);
-                }
-                let rel = &rels[self.komi_rel_idx.min(rels.len() - 1)];
+                    return;
+                };
                 ui.horizontal(|ui| {
                     pill(ui, &format!("v{}", rel.display_ver().trim_start_matches('v')), pal.accent_bg, pal.accent);
                     if !rel.published_at.is_empty() {
@@ -3651,7 +3627,6 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                     11.0,
                     pal.muted,
                 ));
-                }
             }
         }
 
