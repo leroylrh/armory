@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 pub const ICON_RGBA: &[u8] = include_bytes!("../assets/icon_256.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.7.0";
+pub const VERSION: &str = "1.7.1";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
@@ -260,7 +260,13 @@ fn reg(text: impl Into<String>, size: f32, color: Color32) -> RichText {
     RichText::new(text).size(size).color(color)
 }
 fn mono(text: impl Into<String>, size: f32, color: Color32) -> RichText {
-    RichText::new(text).size(size).color(color).family(FontFamily::Monospace)
+    let t: String = text.into();
+    // 等宽字体不含中文字形：文本含中文/全角字符时改用比例字体，避免显示成方块乱码
+    if t.chars().any(|c| (c as u32) >= 0x2E80) {
+        RichText::new(t).size(size).color(color)
+    } else {
+        RichText::new(t).size(size).color(color).family(FontFamily::Monospace)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -385,6 +391,13 @@ fn load_fonts(ctx: &egui::Context) {
             .entry(FontFamily::Monospace)
             .or_default()
             .insert(0, "consola".into());
+    }
+    // 等宽字体族补上中文字体回退，避免含中文的文件名/文本显示为方块乱码
+    if has_reg {
+        let m = fonts.families.entry(FontFamily::Monospace).or_default();
+        if !m.iter().any(|x| x == "yahei") {
+            m.push("yahei".into());
+        }
     }
     let mut bf: Vec<String> = Vec::new();
     if has_bold {
@@ -542,6 +555,32 @@ impl App {
                 "--open-jobs" => app.jobs_open = true,
                 "--open-update" => {
                     app.start_update_check(&cc.egui_ctx);
+                }
+                "--demo-update" => {
+                    // 仅用于截图验证更新弹窗排版：伪造一个较新的版本，不联网、不下载
+                    let info = selfupdate::ReleaseInfo {
+                        tag: "v9.9.9".into(),
+                        version: "9.9.9".into(),
+                        name: "软件管家 v9.9.9".into(),
+                        body: "### 下载\n- **软件管家-9.9.9-x64.msi**（3.19 MB）— MSI 安装包（推荐）\n- **软件管家-Setup-9.9.9.exe**（4.73 MB）— Inno Setup 安装向导".into(),
+                        html_url: selfupdate::releases_page_url(),
+                        published_at: "2026-12-24 15:45:00+08:00".into(),
+                        assets: vec![
+                            selfupdate::Asset {
+                                name: "软件管家-9.9.9-x64.msi".into(),
+                                url: "https://example.invalid/a.msi".into(),
+                                size: 3_342_336,
+                            },
+                            selfupdate::Asset {
+                                name: "软件管家-Setup-9.9.9.exe".into(),
+                                url: "https://example.invalid/a.exe".into(),
+                                size: 4_956_449,
+                            },
+                        ],
+                        source: "演示数据",
+                    };
+                    app.update_state = UpdateState::Done(Ok(info));
+                    app.update_open = true;
                 }
                 "--theme-light" => {
                     app.settings.theme = "light".into();
