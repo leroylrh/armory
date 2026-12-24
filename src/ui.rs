@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 pub const ICON_RGBA: &[u8] = include_bytes!("../assets/icon_256.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.13.0";
+pub const VERSION: &str = "1.14.0";
 
 /// 顶栏三大页签：本机软件 / Komi Store / YunX 下载
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -265,6 +265,8 @@ pub struct App {
     /// 点关闭按钮后的「最小化 / 退出」确认弹窗
     close_dialog: bool,
     allow_close: bool,
+    /// 关闭确认弹窗里「记住我的选择」勾选状态
+    close_remember: bool,
 
     // ---- 内嵌 YunX 下载 ----
     yunx_input: String,
@@ -537,6 +539,7 @@ impl App {
             komi_star_busy: false,
             close_dialog: false,
             allow_close: false,
+            close_remember: false,
             yunx_input: String::new(),
             yunx_favs: yunx::load_favs(),
             yunx_state: YunxUi::Idle,
@@ -3357,6 +3360,25 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                 ui.label(reg("分类标签配色会随主题自动适配", 11.5, pal.muted));
             });
         });
+        ui.add_space(6.0);
+        section_title(ui, pal, "关闭窗口时", "点右上角关闭按钮后的行为；也可在关闭弹窗里勾选「记住我的选择」");
+        settings_card(ui, pal, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let cur = self.settings.close_action.clone();
+                for (key, label) in [("ask", "每次询问"), ("minimize", "直接最小化到任务栏"), ("exit", "直接退出程序")] {
+                    if seg_button(ui, pal, label, cur == key, 150.0) && cur != key {
+                        self.settings.close_action = key.into();
+                        self.settings.dirty = true;
+                    }
+                }
+            });
+            ui.label(reg(
+                "「直接最小化到任务栏」会在后台继续下载 / 安装；「直接退出程序」点关闭即退出。",
+                11.5,
+                pal.muted,
+            ));
+        });
     }
 
     // ---------- 设置 · 页签：下载与加速 ----------
@@ -5255,6 +5277,15 @@ fn field(ui: &mut Ui, pal: &Palette, label: &str, value: &mut String, hint: &str
                 pal.muted,
             ));
             ui.add_space(14.0);
+            // 「记住我的选择」勾选项：下次点关闭直接执行已选动作，不再弹窗
+            let mut remember = app.close_remember;
+            if ui
+                .checkbox(&mut remember, reg("记住我的选择（下次点关闭直接执行，可在 设置 → 外观 改回「每次询问」）", 12.0, pal.text2))
+                .changed()
+            {
+                app.close_remember = remember;
+            }
+            ui.add_space(10.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 if button_w(ui, &pal, "最小化", Btn::Primary, 104.0).clicked() {
@@ -5275,9 +5306,21 @@ fn field(ui: &mut Ui, pal: &Palette, label: &str, value: &mut String, hint: &str
         }
         if do_min {
             app.close_dialog = false;
+            if app.close_remember {
+                app.settings.close_action = "minimize".into();
+                app.close_remember = false;
+                app.settings.dirty = false;
+                app.save_settings();
+            }
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         } else if do_exit {
             app.close_dialog = false;
+            if app.close_remember {
+                app.settings.close_action = "exit".into();
+                app.close_remember = false;
+                app.settings.dirty = false;
+                app.save_settings();
+            }
             app.allow_close = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         } else if do_cancel {
@@ -5287,10 +5330,21 @@ fn field(ui: &mut Ui, pal: &Palette, label: &str, value: &mut String, hint: &str
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // 0) 点窗口关闭按钮：不直接退出，弹窗让用户选「最小化 / 退出 / 取消」
+        // 0) 点窗口关闭按钮：已记住的选择直接执行；否则弹窗让用户选「最小化 / 退出 / 取消」
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.close_dialog = true;
+            match self.settings.close_action.as_str() {
+                "minimize" => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                }
+                "exit" => {
+                    self.allow_close = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                _ => {
+                    self.close_dialog = true;
+                }
+            }
         }
         // 1) 跟随系统主题轮询
         if self.settings.theme == "system" && self.last_theme_poll.elapsed() > Duration::from_millis(1200) {

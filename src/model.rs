@@ -124,6 +124,8 @@ pub struct Settings {
     pub github_token: String,
     /// Komi Store 自动翻译：简介与 README 自动译为中文（需在设置中开启）
     pub auto_translate_komi: bool,
+    /// 点关闭按钮时的行为：ask（每次询问）| minimize（直接最小化）| exit（直接退出）
+    pub close_action: String,
     #[serde(skip)]
     pub dirty: bool,
 }
@@ -141,6 +143,7 @@ impl Default for Settings {
             gitee_token: String::new(),
             github_token: String::new(),
             auto_translate_komi: false,
+            close_action: "ask".into(),
             dirty: false,
         }
     }
