@@ -11,3 +11,5 @@
 _test_*
 .DS_Store
 Thumbs.db
+# WorkBuddy local memory
+/.workbuddy/

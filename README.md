@@ -1,7 +1,7 @@
 # 软件管家 · Software Hub（Rust 桌面版）
 
 本地 Windows 软件环境清单 + 可视化安装/更新台，使用 **Rust + egui/eframe** 原生实现（单 exe，约 8 MB），
-支持 **明 / 暗 / 跟随系统** 三种外观 + **小清新（薄荷绿 / 天空蓝）** 配色，内置 **多线程分块下载器** 与 **GitHub 镜像加速**
+支持 **明 / 暗 / 跟随系统** 三种外观 + **简洁黑白（单色灰阶 + 琥珀提示）** 配色，内置 **多线程分块下载器** 与 **GitHub 镜像加速**
 （实现思路参考本机已安装的「云析 YunX-Desktop」）。
 
 > **源码仓库**：<https://gitee.com/luoronghui/soft-manager> （Gitee，已开源，`main` 分支）
@@ -23,8 +23,8 @@
 | 任务队列 | 4 个常驻 worker 线程 + 可配置并发上限（1~4，默认 2）；实时日志（winget / cmd 输出逐行流式、可取消）、进度条、速度/剩余量、失败原因提示；任务完成后自动重新扫描环境 |
 | 环境配置 | 8 个检查项（`JAVA_HOME`/`MAVEN_HOME`/`PYTHON_HOME`/`NODE_HOME`/`ANDROID_SDK_ROOT`/`DOTNET_ROOT`/`GOROOT`/`CARGO_HOME` + PATH 条目），一键修复单项或全部：只写缺失/不一致的变量到 `HKCU\Environment`，PATH 以原样 `%VAR%` 形式追加（`REG_EXPAND_SZ`），不重复、不破坏原有顺序 |
 | 新增条目 | 弹窗填写 名称 / 分类（可选新建分类）/ winget ID / 自定义安装命令 / GitHub 仓库 / 资产正则 / 下载页 / 检测路径 / 简介，可勾选「保存后立即安装」；保存到 `%APPDATA%\SoftwareHub\custom.json`，自动进入清单并参与检测 |
-| 主题 | 浅色「清新薄荷」`#F3F8F7 / #1FBF9A`，深色「深林夜色」`#0E1817 / #3ADDB9`，跟随系统每 1.2 s 读取注册表 `AppsUseLightTheme` 自动切换；**同时写入 egui 的 light/dark 两个样式槽**，保证弹窗、输入框、下拉框、滑块样式一致 |
-| 项目仓库与自更新 | 侧栏底部「项目仓库 ↗」「检查新版」，设置页顶部「项目仓库与更新」区：一键打开 Gitee 仓库 / 发布页 / 源码链接（`https://gitee.com/luoronghui/soft-manager`）。「检查 Gitee Release 新版」在后台线程依次查询：① Gitee v5 API `releases/latest` → ② API `tags`（只打了标签没发 Release 时给出提示）→ ③ `git ls-remote --tags`（复用本机 git 凭据兜底）。发现新版时弹出「发现新版本」窗口：展示版本号 / 发布时间 / 更新说明 / 推荐资产（优先 `.msi`，其次 `Setup*.exe`），点「立即下载并安装」走多线程分块下载（`Payload::UrlDownload`，下载前预检登录页 HTML），完成后自动启动安装程序；Gitee 私人令牌（可选，仅存于本机 `settings.json`）用于 API 限流或仓库转为私有的情况 |
+| 主题 | Swiss Minimal 简洁风：浅色「简洁白」`#F7F7F5 / #171717`，深色「简洁黑」`#0E0E0D / #F5F5F2`；纯黑白灰阶，仅「可更新 / 警告」使用琥珀（浅 `#92400E` / 深 `#FBBF24`）；字体 Segoe UI + 微软雅黑，分类色统一中性；跟随系统每 1.2 s 读取注册表 `AppsUseLightTheme` 自动切换；**同时写入 egui 的 light/dark 两个样式槽**，保证弹窗、输入框、下拉框、滑块样式一致。界面去冗余：统计数字只在侧栏出现一次，批量按钮随筛选上下文显示，设置说明收进悬停提示 |
+| 项目仓库与自更新 | 设置 →「项目与更新」：一键打开 Gitee 仓库 / 发布页 / 源码链接（`https://gitee.com/luoronghui/soft-manager`）。「检查 Gitee Release 新版」在后台线程依次查询：① Gitee v5 API `releases/latest` → ② API `tags`（只打了标签没发 Release 时给出提示）→ ③ `git ls-remote --tags`（复用本机 git 凭据兜底）。发现新版时弹出「发现新版本」窗口：展示版本号 / 发布时间 / 更新说明 / 推荐资产（优先 `.msi`，其次 `Setup*.exe`），点「立即下载并安装」走多线程分块下载（`Payload::UrlDownload`，下载前预检登录页 HTML），完成后自动启动安装程序；Gitee 私人令牌（可选，仅存于本机 `settings.json`）用于 API 限流或仓库转为私有的情况 |
 | 安装包 | ① **MSI 安装包**（WiX v5，按机器安装到 `Program Files\SoftwareHub`，写入「应用和功能」卸载项、所有用户开始菜单 + 公共桌面快捷方式，安装/卸载走标准 `msiexec`，需 UAC 提权）；② **Inno Setup 安装包**（简体中文向导，按用户安装免管理员，可选桌面图标/开机启动，自带卸载 `unins000.exe`） |
 
 ## 截图
