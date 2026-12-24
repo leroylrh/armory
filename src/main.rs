@@ -10,6 +10,8 @@ mod theme;
 mod ui;
 mod util;
 mod yunx;
+#[cfg(windows)]
+mod winmenu;
 
 use eframe::egui;
 use std::io::Write;

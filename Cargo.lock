@@ -2865,11 +2865,12 @@ dependencies = [
 
 [[package]]
 name = "software-hub"
-version = "1.18.0"
+version = "1.18.1"
 dependencies = [
  "eframe",
  "image",
  "open",
+ "raw-window-handle",
  "regex",
  "serde",
  "serde_json",

@@ -23,7 +23,7 @@ pub const ICON_RGBA: &[u8] = include_bytes!("../assets/icon_256.rgba");
 const TAB_ICON_KOMI: &[u8] = include_bytes!("../assets/tab_komi.rgba");
 const TAB_ICON_YUNX: &[u8] = include_bytes!("../assets/tab_yunx.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.18.0";
+pub const VERSION: &str = "1.18.1";
 
 /// 顶栏三大页签：本机软件 / Komi Store / YunX 下载
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -600,6 +600,16 @@ impl App {
             ui_ctx: cc.egui_ctx.clone(),
         };
         app.rebuild_entries();
+        // Windows：系统菜单追加「退出藏器」+ 常驻托盘图标（关闭最小化后仍有退出入口）
+        #[cfg(windows)]
+        {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let Ok(h) = cc.window_handle() {
+                if let RawWindowHandle::Win32(w) = h.as_raw() {
+                    crate::winmenu::init(w.hwnd.get(), cc.egui_ctx.clone());
+                }
+            }
+        }
         if let Some(c) = app.categories.first() {
             app.add.category = c.id.clone();
         }
@@ -5363,7 +5373,19 @@ fn field(ui: &mut Ui, pal: &Palette, label: &str, value: &mut String, hint: &str
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // 0) 点窗口关闭按钮：已记住的选择直接执行；否则弹窗让用户选「最小化 / 退出 / 取消」
+        // 0) Windows 托盘 / 系统菜单的「退出」「打开」请求
+        #[cfg(windows)]
+        {
+            if crate::winmenu::take_show() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+            if crate::winmenu::take_exit() {
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+        // 0.1) 点窗口关闭按钮：已记住的选择直接执行；否则弹窗让用户选「最小化 / 退出 / 取消」
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             match self.settings.close_action.as_str() {
