@@ -865,3 +865,64 @@ pub fn human_size(n: u64) -> String {
 pub fn speed_text(bps: f64) -> String {
     fmt_speed(bps)
 }
+// ----------------------------------------------------------------------------
+// 收藏（解析页）：保存分享链接 / 提取码 / 标题，供以后一键再次解析
+// ----------------------------------------------------------------------------
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FavItem {
+    /// 以链接本身作为去重键
+    pub url: String,
+    pub title: String,
+    pub platform: String,
+    pub passcode: String,
+    pub time: String,
+}
+
+fn favs_path() -> PathBuf {
+    crate::util::appdata_dir().join("yunx_favs.json")
+}
+
+pub fn load_favs() -> Vec<FavItem> {
+    fs::read_to_string(favs_path())
+        .ok()
+        .and_then(|s| serde_json::from_str::<Vec<FavItem>>(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_favs(v: &[FavItem]) {
+    if let Ok(s) = serde_json::to_string_pretty(v) {
+        let _ = fs::write(favs_path(), s);
+    }
+}
+
+/// 根据输入文本构造收藏项（自动识别平台、提取链接与提取码）
+pub fn make_fav(input: &str, fallback_title: &str) -> Option<FavItem> {
+    let p = detect(input);
+    if !p.url.starts_with("http") && !p.url.starts_with("magnet:") {
+        return None;
+    }
+    let first_line = input
+        .lines()
+        .map(|l| l.trim())
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let mut title: String = if fallback_title.trim().is_empty() {
+        first_line.to_string()
+    } else {
+        fallback_title.trim().to_string()
+    };
+    if title.chars().count() > 56 {
+        title = title.chars().take(56).collect::<String>() + "…";
+    }
+    if title.is_empty() {
+        title = p.url.clone();
+    }
+    Some(FavItem {
+        url: p.url.clone(),
+        title,
+        platform: p.platform.label().to_string(),
+        passcode: p.passcode.clone(),
+        time: crate::util::now_full(),
+    })
+}

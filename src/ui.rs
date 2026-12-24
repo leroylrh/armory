@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 pub const ICON_RGBA: &[u8] = include_bytes!("../assets/icon_256.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.8.0";
+pub const VERSION: &str = "1.9.0";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
@@ -236,6 +236,7 @@ pub struct App {
 
     // ---- 内嵌 YunX 下载 ----
     yunx_input: String,
+    yunx_favs: Vec<yunx::FavItem>,
     yunx_state: YunxUi,
     yunx_ctx: Option<yunx::QuarkCtx>,
     yunx_rx: Option<Receiver<Result<(yunx::QuarkCtx, Vec<yunx::PanFile>), String>>>,
@@ -496,6 +497,7 @@ impl App {
             komi_tr_busy: HashSet::new(),
             komi_orig: HashSet::new(),
             yunx_input: String::new(),
+            yunx_favs: yunx::load_favs(),
             yunx_state: YunxUi::Idle,
             yunx_ctx: None,
             yunx_rx: None,
@@ -536,6 +538,33 @@ impl App {
                     app.yunx_tab = 1;
                     app.pan_edit_platform = "quark".into();
                     app.pan_cookie_edit = app.pan_login.get("quark");
+                }
+                "--demo-yunx-fav" => {
+                    // 仅用于截图验证收藏区排版：内存里放两条示例收藏，不写入磁盘
+                    app.view = View::Yunx;
+                    app.yunx_tab = 0;
+                    let sample = "https://pan.quark.cn/s/abcdef123456 提取码：ab12";
+                    app.yunx_input = sample.into();
+                    app.yunx_favs = vec![
+                        yunx::make_fav(sample, "PowerToys 安装包合集"),
+                        yunx::make_fav("https://github.com/microsoft/PowerToys/releases/download/v0.103.3551/PowerToysSetup-0.103.3551.0-x64.exe", "PowerToysSetup-0.103.3551.0-x64.exe"),
+                        yunx::make_fav("https://pan.baidu.com/s/1AbCdEfGhIjK 提取码：8k2m", "开发工具离线包（百度网盘）"),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                    app.yunx_state = YunxUi::Listed {
+                        platform: yunx::Platform::Quark,
+                        url: "https://pan.quark.cn/s/abcdef123456".into(),
+                        files: vec![yunx::PanFile {
+                            fid: "demo-fid-001".into(),
+                            name: "PowerToysSetup-0.103.3551.0-x64.exe".into(),
+                            size: 315_700_000,
+                            is_dir: false,
+                            token: String::new(),
+                        }],
+                        error: String::new(),
+                    };
                 }
                 "--open-settings" => {
                     app.settings_open = true;
@@ -1024,6 +1053,29 @@ impl App {
             let _ = tx.send((full, res));
             ui.request_repaint();
         });
+    }
+
+    /// 解析页：收藏 / 取消收藏当前输入里的链接
+    fn yunx_toggle_fav(&mut self, input: &str, fallback_title: &str) {
+        let Some(item) = yunx::make_fav(input, fallback_title) else {
+            self.toast("当前输入里没有可收藏的链接", ToastKind::Warn);
+            return;
+        };
+        if let Some(pos) = self.yunx_favs.iter().position(|f| f.url == item.url) {
+            self.yunx_favs.remove(pos);
+            yunx::save_favs(&self.yunx_favs);
+            self.toast("已取消收藏", ToastKind::Info);
+        } else {
+            let title = item.title.clone();
+            self.yunx_favs.insert(0, item);
+            yunx::save_favs(&self.yunx_favs);
+            self.toast(format!("已加入收藏：{}", title), ToastKind::Ok);
+        }
+    }
+
+    fn yunx_is_fav(&self, input: &str) -> bool {
+        let p = yunx::detect(input);
+        !p.url.is_empty() && self.yunx_favs.iter().any(|f| f.url == p.url)
     }
 
     // ------------------------------------------------------------------ YunX（内嵌）
@@ -2054,6 +2106,14 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                         self.yunx_state = YunxUi::Idle;
                         self.yunx_ctx = None;
                     }
+                    {
+                        let faved = self.yunx_is_fav(&self.yunx_input);
+                        let label = if faved { "★ 已收藏" } else { "★ 收藏" };
+                        if button(ui, &pal, label, if faved { Btn::Ghost } else { Btn::Soft }).clicked() {
+                            let inp = self.yunx_input.clone();
+                            self.yunx_toggle_fav(&inp, "");
+                        }
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         pill(ui, "其他网盘仅识别", pal.panel_hover, pal.muted);
                         pill(ui, "夸克分享", pal.ok_bg, pal.ok);
@@ -2117,6 +2177,13 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                                 let name = self.yunx_filename.clone();
                                 self.yunx_submit_download(&name, &url);
                             }
+                            let faved = self.yunx_favs.iter().any(|f| f.url == url);
+                            let fav_label = if faved { "★ 已收藏" } else { "★ 收藏" };
+                            if button(ui, &pal, fav_label, if faved { Btn::Ghost } else { Btn::Soft }).clicked() {
+                                let inp = url.clone();
+                                let t = self.yunx_filename.clone();
+                                self.yunx_toggle_fav(&inp, &t);
+                            }
                             ui.label(reg(format!("保存到 {}", yunx::yunx_dir().display()), 11.5, pal.muted));
                         });
                     });
@@ -2130,6 +2197,20 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if button(ui, &pal, "打开分享页 ↗", Btn::Ghost).clicked() {
                                     util::open_url(&url);
+                                }
+                                let faved = self.yunx_favs.iter().any(|f| f.url == url);
+                                let fav_label = if faved { "★ 已收藏" } else { "★ 收藏" };
+                                if button_w(ui, &pal, fav_label, if faved { Btn::Ghost } else { Btn::Soft }, 92.0).clicked() {
+                                    let inp = if self.yunx_input.contains(&url) {
+                                        self.yunx_input.clone()
+                                    } else {
+                                        url.clone()
+                                    };
+                                    let t = files
+                                        .first()
+                                        .map(|f| f.name.clone())
+                                        .unwrap_or_else(|| format!("{} · {}", platform.label(), url));
+                                    self.yunx_toggle_fav(&inp, &t);
                                 }
                                 ui.label(reg(format!("共 {} 项", files.len()), 12.0, pal.muted));
                             });
@@ -2194,6 +2275,76 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                             }
                         }
                     });
+                }
+            }
+            // 我的收藏
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(bold("我的收藏", 13.5, pal.text));
+                pill(ui, &format!("{}", self.yunx_favs.len()), pal.accent_bg, pal.accent);
+                ui.label(reg("点「解析」自动填回输入框并重新识别；收藏保存在本机 yunx_favs.json", 11.5, pal.muted));
+            });
+            ui.add_space(2.0);
+            if self.yunx_favs.is_empty() {
+                settings_card(ui, &pal, |ui| {
+                    ui.horizontal(|ui| {
+                        pill(ui, "暂无", pal.panel_hover, pal.muted);
+                        ui.label(reg("解析链接后点「★ 收藏」即可加入这里，下次一键解析。", 12.0, pal.muted));
+                    });
+                });
+            } else {
+                let favs = self.yunx_favs.clone();
+                let mut remove_idx: Option<usize> = None;
+                let mut reparse: Option<String> = None;
+                let mut open_u: Option<String> = None;
+                for (i, f) in favs.iter().enumerate() {
+                    settings_card(ui, &pal, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Label::new(bold(format!("★ {}", f.title), 13.0, pal.text)).truncate());
+                            let (bg, fg) = pal.chip[0];
+                            pill(ui, &f.platform, bg, fg);
+                            if !f.passcode.is_empty() {
+                                pill(ui, &format!("提取码 {}", f.passcode), pal.warn_bg, pal.warn);
+                            }
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if button_w(ui, &pal, "删除", Btn::Ghost, 56.0).clicked() {
+                                    remove_idx = Some(i);
+                                }
+                                if button_w(ui, &pal, "打开 ↗", Btn::Ghost, 68.0).clicked() {
+                                    open_u = Some(f.url.clone());
+                                }
+                                if button_w(ui, &pal, "解析", Btn::Primary, 64.0).clicked() {
+                                    let inp = if f.passcode.is_empty() {
+                                        f.url.clone()
+                                    } else {
+                                        format!("{}\n提取码：{}", f.url, f.passcode)
+                                    };
+                                    reparse = Some(inp);
+                                }
+                            });
+                        });
+                        ui.add(
+                            egui::Label::new(mono(shorten(&f.url, 88), 11.0, pal.muted))
+                                .truncate()
+                                .sense(Sense::click()),
+                        );
+                        ui.label(reg(format!("收藏于 {}", f.time), 11.0, pal.muted));
+                    });
+                    ui.add_space(4.0);
+                }
+                if let Some(i) = remove_idx {
+                    if i < self.yunx_favs.len() {
+                        self.yunx_favs.remove(i);
+                        yunx::save_favs(&self.yunx_favs);
+                        self.toast("已从收藏移除", ToastKind::Info);
+                    }
+                }
+                if let Some(u) = open_u {
+                    util::open_url(&u);
+                }
+                if let Some(inp) = reparse {
+                    self.yunx_input = inp;
+                    self.yunx_start(ctx);
                 }
             }
             ui.add_space(4.0);
