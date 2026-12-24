@@ -122,6 +122,8 @@ pub struct Settings {
     /// GitHub 令牌（可选）：内嵌 Komi Store 访问 GitHub API 时提高限额；只保存在本机 settings.json
     #[serde(default)]
     pub github_token: String,
+    /// Komi Store 自动翻译：简介与 README 自动译为中文（需在设置中开启）
+    pub auto_translate_komi: bool,
     #[serde(skip)]
     pub dirty: bool,
 }
@@ -138,6 +140,7 @@ impl Default for Settings {
             auto_discover: true,
             gitee_token: String::new(),
             github_token: String::new(),
+            auto_translate_komi: false,
             dirty: false,
         }
     }
