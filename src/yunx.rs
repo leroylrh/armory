@@ -1,0 +1,623 @@
+//! 内嵌 YunX（云析）风格下载模块：
+//! 1) 文本自动识别：直链 / GitHub / 夸克分享（内嵌解析）/ 其他网盘（提示打开网页）
+//! 2) 多线程分片 + 断点续传下载（进度写入 <文件>.shxmeta，中断后可续传）
+
+use crate::download::{self, DlProgress};
+use crate::util::{fmt_bytes, fmt_speed};
+use serde::{Deserialize, Serialize};
+use std::fs::{self, File, OpenOptions};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+// ----------------------------------------------------------------------------
+// 链接识别
+// ----------------------------------------------------------------------------
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Platform {
+    Direct,
+    GitHub,
+    Quark,
+    Uc,
+    Lanzou,
+    Baidu,
+    Pan115,
+    Pan123,
+    Pan139,
+    Xunlei,
+    Guangya,
+    Magnet,
+    Video,
+    Unknown,
+}
+
+impl Platform {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Platform::Direct => "直链",
+            Platform::GitHub => "GitHub",
+            Platform::Quark => "夸克网盘",
+            Platform::Uc => "UC 网盘",
+            Platform::Lanzou => "蓝奏云",
+            Platform::Baidu => "百度网盘",
+            Platform::Pan115 => "115 网盘",
+            Platform::Pan123 => "123 云盘",
+            Platform::Pan139 => "移动云盘",
+            Platform::Xunlei => "迅雷云盘",
+            Platform::Guangya => "光鸭云盘",
+            Platform::Magnet => "磁力 / BT",
+            Platform::Video => "视频平台",
+            Platform::Unknown => "未知链接",
+        }
+    }
+    /// 是否内嵌了直接解析
+    pub fn embedded(&self) -> bool {
+        matches!(self, Platform::Direct | Platform::GitHub | Platform::Quark)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Parsed {
+    pub platform: Platform,
+    pub url: String,
+    pub passcode: String,
+    pub pwd_id: String,
+}
+
+fn host_of(url: &str) -> String {
+    let rest = url.split("://").nth(1).unwrap_or(url);
+    rest.split('/').next().unwrap_or("").to_lowercase()
+}
+
+/// 从粘贴文本中识别链接与提取码
+pub fn detect(text: &str) -> Parsed {
+    let t = text.trim();
+    let magnet_re = regex::Regex::new(r#"(?i)magnet:\?[^\s"'<>]+"#).unwrap();
+    if let Some(m) = magnet_re.find(t) {
+        return Parsed {
+            platform: Platform::Magnet,
+            url: m.as_str().to_string(),
+            passcode: String::new(),
+            pwd_id: String::new(),
+        };
+    }
+    let url_re = regex::Regex::new(r#"https?://[^\s""'<>，。；、）\)\]]+"#).unwrap();
+    let url = url_re
+        .find(t)
+        .map(|m| m.as_str().trim_end_matches(&['.', ',', ';', ')'][..]).to_string())
+        .unwrap_or_default();
+
+    // 提取码：优先 URL 的 ?pwd=，其次正文 提取码/密码/pwd
+    let mut passcode = String::new();
+    if let Ok(re) = regex::Regex::new(r"(?i)[?&]pwd=([A-Za-z0-9]{2,12})") {
+        if let Some(c) = re.captures(&url) {
+            passcode = c[1].to_string();
+        }
+    }
+    if passcode.is_empty() {
+        if let Ok(re) = regex::Regex::new(r"(?i)(?:提取码|提取碼|密码|密碼|访问码|pwd|passcode)\s*[:：=]?\s*([A-Za-z0-9]{4,12})") {
+            if let Some(c) = re.captures(t) {
+                passcode = c[1].to_string();
+            }
+        }
+    }
+
+    if url.is_empty() {
+        return Parsed { platform: Platform::Unknown, url, passcode, pwd_id: String::new() };
+    }
+    let host = host_of(&url);
+    let mut pwd_id = String::new();
+    let platform = if host.contains("pan.quark.cn") {
+        if let Some(seg) = url.split("/s/").nth(1) {
+            pwd_id = seg.split(&['?', '#', '/'][..]).next().unwrap_or("").to_string();
+        }
+        Platform::Quark
+    } else if host.contains("drive.uc.cn") || host.contains("fast.uc.cn") || host.contains("uc.cn") {
+        Platform::Uc
+    } else if host.contains("lanzou") {
+        Platform::Lanzou
+    } else if host.contains("pan.baidu.com") || host.contains("yun.baidu.com") {
+        Platform::Baidu
+    } else if host.contains("115.com") {
+        Platform::Pan115
+    } else if host.contains("123pan") || host.contains("123865") || host.contains("123684") || host.contains("123912") {
+        Platform::Pan123
+    } else if host.contains("139.com") {
+        Platform::Pan139
+    } else if host.contains("xunlei.com") {
+        Platform::Xunlei
+    } else if host.contains("guangyapan") || host.contains("gy.cn") {
+        Platform::Guangya
+    } else if host.contains("bilibili.com")
+        || host.contains("b23.tv")
+        || host.contains("douyin.com")
+        || host.contains("iesdouyin.com")
+        || host.contains("xiaohongshu.com")
+        || host.contains("xhslink.com")
+        || host.contains("weibo.com")
+        || host.contains("kuaishou.com")
+        || host.contains("acfun.cn")
+        || host.contains("pixiv.net")
+    {
+        Platform::Video
+    } else if host.contains("github.com") || host.contains("raw.githubusercontent.com") {
+        Platform::GitHub
+    } else {
+        Platform::Direct
+    };
+    Parsed { platform, url, passcode, pwd_id }
+}
+
+// ----------------------------------------------------------------------------
+// 夸克分享解析（匿名：token → 文件列表 → 尝试取下载直链）
+// ----------------------------------------------------------------------------
+const QUARK_API: &str = "https://drive-pc.quark.cn/1/clouddrive";
+
+#[derive(Clone, Debug, Default)]
+pub struct QuarkCtx {
+    pub pwd_id: String,
+    pub stoken: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct PanFile {
+    pub fid: String,
+    pub name: String,
+    pub size: u64,
+    pub is_dir: bool,
+    pub token: String,
+}
+
+pub fn browser_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(10))
+        .timeout_read(Duration::from_secs(20))
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        .build()
+}
+
+fn q_urlenc(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.as_bytes() {
+        match *b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(*b as char),
+            other => out.push_str(&format!("%{:02X}", other)),
+        }
+    }
+    out
+}
+
+fn quark_msg(v: &serde_json::Value) -> String {
+    let code = v.get("code").and_then(|x| x.as_i64()).unwrap_or(-1);
+    let msg = v
+        .get("message")
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("code {}", code));
+    match code {
+        41008 => format!("需要提取码或提取码错误（{}）", msg),
+        41006 => format!("分享不存在或已被取消（{}）", msg),
+        41004 => format!("分享已过期（{}）", msg),
+        _ => msg,
+    }
+}
+
+fn quark_req(agent: &ureq::Agent, method: &str, path_query: &str, body: Option<&serde_json::Value>) -> Result<serde_json::Value, String> {
+    let url = format!("{}{}", QUARK_API, path_query);
+    let req = if method == "POST" {
+        let r = agent
+            .post(&url)
+            .set("Content-Type", "application/json;charset=UTF-8")
+            .set("Accept", "application/json, text/plain, */*")
+            .set("Referer", "https://pan.quark.cn/")
+            .set("Origin", "https://pan.quark.cn");
+        let payload = body.map(|b| b.to_string()).unwrap_or_else(|| "{}".to_string());
+        r.send_string(&payload)
+    } else {
+        agent
+            .get(&url)
+            .set("Accept", "application/json, text/plain, */*")
+            .set("Referer", "https://pan.quark.cn/")
+            .call()
+    };
+    match req {
+        Ok(resp) => {
+            let s = resp.into_string().map_err(|e| format!("读取夸克响应失败: {}", e))?;
+            serde_json::from_str(&s).map_err(|e| format!("夸克接口返回异常: {}", e))
+        }
+        Err(ureq::Error::Status(code, resp)) => {
+            let s = resp.into_string().unwrap_or_default();
+            Err(format!(
+                "夸克接口 HTTP {}：{}",
+                code,
+                s.chars().take(120).collect::<String>()
+            ))
+        }
+        Err(e) => Err(format!("无法连接夸克接口: {}", e)),
+    }
+}
+
+fn quark_ok(v: &serde_json::Value) -> bool {
+    v.get("code").and_then(|x| x.as_i64()).unwrap_or(0) == 0
+}
+
+/// 列出夸克分享里的文件（匿名）
+pub fn quark_list(agent: &ureq::Agent, pwd_id: &str, passcode: &str) -> Result<(QuarkCtx, Vec<PanFile>), String> {
+    if pwd_id.trim().is_empty() {
+        return Err("不是有效的夸克分享链接（缺少 /s/<id>）".into());
+    }
+    let body = serde_json::json!({"pwd_id": pwd_id, "passcode": passcode});
+    let v = quark_req(agent, "POST", "/share/sharepage/token?pr=ucpro&fr=pc", Some(&body))?;
+    if !quark_ok(&v) {
+        return Err(format!("夸克分享校验失败：{}", quark_msg(&v)));
+    }
+    let stoken = v
+        .get("data")
+        .and_then(|d| d.get("stoken"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    if stoken.is_empty() {
+        return Err("夸克接口未返回 stoken".into());
+    }
+    let q = format!(
+        "/share/sharepage/detail?pr=ucpro&fr=pc&pwd_id={}&stoken={}&pdir_fid=0&force=0&_page=1&_size=50&_fetch_banner=0&_fetch_share=1&_fetch_total=1&_sort=file_type:asc,updated_at:desc",
+        q_urlenc(pwd_id),
+        q_urlenc(&stoken)
+    );
+    let d = quark_req(agent, "GET", &q, None)?;
+    if !quark_ok(&d) {
+        return Err(format!("获取夸克分享列表失败：{}", quark_msg(&d)));
+    }
+    let mut files = Vec::new();
+    if let Some(list) = d.get("data").and_then(|x| x.get("list")).and_then(|x| x.as_array()) {
+        for it in list {
+            let fid = it.get("fid").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            if fid.is_empty() {
+                continue;
+            }
+            files.push(PanFile {
+                fid,
+                name: it.get("file_name").and_then(|x| x.as_str()).unwrap_or("未命名").to_string(),
+                size: it.get("size").and_then(|x| x.as_u64()).unwrap_or(0),
+                is_dir: it.get("dir").and_then(|x| x.as_bool()).unwrap_or(false),
+                token: it.get("share_fid_token").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            });
+        }
+    }
+    if files.is_empty() {
+        return Err("分享里没有可列出的文件".into());
+    }
+    Ok((QuarkCtx { pwd_id: pwd_id.to_string(), stoken }, files))
+}
+
+/// 尝试获取夸克分享文件的下载直链（匿名可能被限制，失败时给出明确原因）
+pub fn quark_download_url(agent: &ureq::Agent, ctx: &QuarkCtx, f: &PanFile) -> Result<String, String> {
+    let _ = (&ctx.pwd_id, &ctx.stoken);
+    let body = serde_json::json!({"fids": [f.fid], "fid_token_list": [f.token], "target": ""});
+    let v = quark_req(agent, "POST", "/share/sharepage/download?pr=ucpro&fr=pc", Some(&body))?;
+    if !quark_ok(&v) {
+        return Err(format!(
+            "夸克未返回下载直链（{}）。匿名解析通常只能列文件，直链需要登录 Cookie；可在浏览器打开分享页下载。",
+            quark_msg(&v)
+        ));
+    }
+    let d = v.get("data").cloned().unwrap_or(serde_json::Value::Null);
+    let pick = |x: &serde_json::Value| x.get("download_url").and_then(|s| s.as_str()).map(|s| s.to_string());
+    if let Some(u) = pick(&d).filter(|s| !s.is_empty()) {
+        return Ok(u);
+    }
+    if let Some(arr) = d.as_array() {
+        for it in arr {
+            if let Some(u) = pick(it).filter(|s| !s.is_empty()) {
+                return Ok(u);
+            }
+        }
+    }
+    if let Some(arr) = d.get("list").and_then(|x| x.as_array()) {
+        for it in arr {
+            if let Some(u) = pick(it).filter(|s| !s.is_empty()) {
+                return Ok(u);
+            }
+        }
+    }
+    Err("夸克未返回下载直链，可在浏览器打开分享页下载。".into())
+}
+
+// ----------------------------------------------------------------------------
+// 多线程分片 + 断点续传（YunX 风格）
+// ----------------------------------------------------------------------------
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct ResumeMeta {
+    url: String,
+    total: u64,
+    chunk_size: u64,
+    /// 每个分块已完成的字节数
+    done: Vec<u64>,
+}
+
+fn meta_path(dest: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.shxmeta", dest.display()))
+}
+
+fn persist_meta(path: &Path, url: &str, total: u64, chunk_size: u64, done: &[u64]) {
+    let m = ResumeMeta { url: url.to_string(), total, chunk_size, done: done.to_vec() };
+    if let Ok(s) = serde_json::to_string(&m) {
+        let _ = fs::write(path, s);
+    }
+}
+
+/// 分片并发 + 断点续传下载；取消或失败时保留 `<dest>.shxmeta` 与已下载分块，下次自动续传。
+pub fn download_resume(
+    agent: &ureq::Agent,
+    cands_in: &[String],
+    dest: &Path,
+    threads: usize,
+    prog: &Arc<DlProgress>,
+    cancel: &Arc<AtomicBool>,
+) -> Result<(), String> {
+    if cands_in.is_empty() {
+        return Err("没有下载地址".into());
+    }
+    let mut info: Option<download::RangeInfo> = None;
+    let mut first_err = String::new();
+    for u in cands_in {
+        match download::probe_size(agent, u) {
+            Ok(i) => {
+                info = Some(i);
+                break;
+            }
+            Err(e) => first_err = e,
+        }
+    }
+    let Some(info) = info else {
+        return Err(format!("无法连接下载源: {}", first_err));
+    };
+    let total = info.total;
+    let threads = threads.max(1);
+    if !info.ranges || total < download::MIN_CHUNK * 2 || threads == 1 {
+        let mut g = agent.clone();
+        // 不支持 Range：退化为整文件多线程/单线程（无法续传）
+        let _ = &mut g;
+        prog.set_msg("该下载源不支持 Range 分块，改为整文件下载");
+        return download::download_multithread(agent, cands_in, dest, threads, prog, cancel);
+    }
+    prog.total.store(total, Ordering::Relaxed);
+
+    download::ensure_parent(dest)?;
+    let mpath = meta_path(dest);
+    let mut chunk_size = (total / (threads as u64 * download::PLAN_CHUNKS as u64))
+        .max(download::MIN_CHUNK)
+        .min(8 * 1024 * 1024);
+    let mut n_chunks = ((total + chunk_size - 1) / chunk_size) as usize;
+    if n_chunks > download::MAX_CHUNKS {
+        n_chunks = download::MAX_CHUNKS;
+        chunk_size = (total + n_chunks as u64 - 1) / n_chunks as u64;
+    }
+    let chunk_len = move |i: usize| -> u64 {
+        let start = i as u64 * chunk_size;
+        let end = ((i as u64 + 1) * chunk_size - 1).min(total - 1);
+        if start > end {
+            0
+        } else {
+            end - start + 1
+        }
+    };
+
+    // 读取断点
+    let mut resumed = false;
+    let mut done: Vec<u64> = vec![0; n_chunks];
+    let mut file: Option<File> = None;
+    if let Ok(s) = fs::read_to_string(&mpath) {
+        if let Ok(m) = serde_json::from_str::<ResumeMeta>(&s) {
+            if m.total == total && m.chunk_size == chunk_size && m.done.len() == n_chunks {
+                if let Ok(f) = OpenOptions::new().read(true).write(true).open(dest) {
+                    let flen = f.metadata().map(|x| x.len()).unwrap_or(0);
+                    if flen == total {
+                        done = m.done.iter().enumerate().map(|(i, &d)| d.min(chunk_len(i))).collect();
+                        file = Some(f);
+                        resumed = done.iter().any(|&d| d > 0);
+                    }
+                }
+            }
+        }
+    }
+    let file = if let Some(f) = file {
+        f
+    } else {
+        let f = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(dest)
+            .map_err(|e| format!("创建文件失败: {}", e))?;
+        f.set_len(total).map_err(|e| format!("预分配失败: {}", e))?;
+        f
+    };
+    let file = Arc::new(file);
+    let done_now: u64 = done.iter().sum();
+    prog.done.store(done_now, Ordering::Relaxed);
+    let resume_note = if resumed {
+        format!("（断点续传，已有 {}）", fmt_bytes(done_now))
+    } else {
+        "（可断点续传）".to_string()
+    };
+    prog.set_msg(&format!(
+        "总大小 {} · {} 线程 · Range 分片{} · {} 候选通道",
+        fmt_bytes(total),
+        threads,
+        resume_note,
+        cands_in.len()
+    ));
+    let done_shared = Arc::new(Mutex::new(done));
+    let cands: Vec<String> = cands_in.to_vec();
+    let work: Vec<usize> = (0..n_chunks)
+        .filter(|&i| {
+            let d = done_shared.lock().map(|g| g[i]).unwrap_or(0);
+            d < chunk_len(i)
+        })
+        .collect();
+    let cursor = Arc::new(AtomicUsize::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+    let fail: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let meta_url = cands_in[0].clone();
+
+    let mut handles = Vec::new();
+    for _ in 0..threads.min(work.len().max(1)) {
+        let agent = agent.clone();
+        let file = file.clone();
+        let work = work.clone();
+        let cursor = cursor.clone();
+        let stop = stop.clone();
+        let fail = fail.clone();
+        let cands = cands.clone();
+        let prog = prog.clone();
+        let cancel = cancel.clone();
+        let done_shared = done_shared.clone();
+        let mpath = mpath.clone();
+        let meta_url = meta_url.clone();
+        handles.push(std::thread::spawn(move || {
+            let nc = cands.len().max(1);
+            loop {
+                if stop.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let wi = cursor.fetch_add(1, Ordering::Relaxed);
+                if wi >= work.len() {
+                    break;
+                }
+                let idx = work[wi];
+                let start = idx as u64 * chunk_size;
+                let end = ((idx as u64 + 1) * chunk_size - 1).min(total - 1);
+                let clen = end - start + 1;
+                let mut ok = false;
+                let mut last_err = String::from("未知错误");
+                for attempt in 0..(download::CHUNK_RETRIES * 2) {
+                    if stop.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let cur = done_shared.lock().map(|g| g[idx]).unwrap_or(0);
+                    if cur >= clen {
+                        ok = true;
+                        break;
+                    }
+                    let pos0 = start + cur;
+                    let url = &cands[(attempt as usize) % nc];
+                    match agent.get(url).set("Range", &format!("bytes={}-{}", pos0, end)).call() {
+                        Ok(r) if r.status() == 206 => {
+                            let mut reader = r.into_reader();
+                            let mut buf = vec![0u8; download::READ_BUF];
+                            let mut pos = pos0;
+                            let mut good = true;
+                            loop {
+                                if stop.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
+                                    good = false;
+                                    break;
+                                }
+                                let want = ((end - pos + 1) as usize).min(buf.len());
+                                let n = match reader.read(&mut buf[..want]) {
+                                    Ok(0) => break,
+                                    Ok(n) => n,
+                                    Err(e) => {
+                                        last_err = format!("分块 #{} 读取中断: {}", idx, e);
+                                        good = false;
+                                        break;
+                                    }
+                                };
+                                if let Err(e) = download::write_all_at(&file, &buf[..n], pos) {
+                                    last_err = format!("写入失败: {}", e);
+                                    good = false;
+                                    stop.store(true, Ordering::Relaxed);
+                                    break;
+                                }
+                                pos += n as u64;
+                                prog.done.fetch_add(n as u64, Ordering::Relaxed);
+                                if let Ok(mut g) = done_shared.lock() {
+                                    g[idx] = g[idx] + n as u64;
+                                    let snap = g.clone();
+                                    let path = mpath.clone();
+                                    // 每 1MB 落盘一次进度（小分块则每块结束落盘）
+                                    if g[idx] % (1024 * 1024) < n as u64 {
+                                        persist_meta(&path, &meta_url, total, chunk_size, &snap);
+                                    }
+                                }
+                            }
+                            if good && pos == end + 1 {
+                                if let Ok(g) = done_shared.lock() {
+                                    persist_meta(&mpath, &meta_url, total, chunk_size, &g);
+                                }
+                                ok = true;
+                                break;
+                            }
+                            if last_err.starts_with("写入失败") {
+                                break;
+                            }
+                            if !good {
+                                if let Ok(g) = done_shared.lock() {
+                                    persist_meta(&mpath, &meta_url, total, chunk_size, &g);
+                                }
+                            }
+                            last_err = format!("分块 #{} 不完整 ({}/{})", idx, pos - start, clen);
+                        }
+                        Ok(_) => {
+                            last_err = format!("分块 #{} 服务器未按 Range 返回", idx);
+                        }
+                        Err(e) => {
+                            last_err = format!("分块 #{} 通道失败: {}", idx, e);
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(300 * (attempt as u64 + 1).min(4)));
+                }
+                if !ok && !stop.load(Ordering::Relaxed) && !cancel.load(Ordering::Relaxed) {
+                    if let Ok(mut g) = fail.lock() {
+                        if g.is_none() {
+                            *g = Some(last_err.clone());
+                        }
+                    }
+                    stop.store(true, Ordering::Relaxed);
+                }
+            }
+        }));
+    }
+    for h in handles {
+        let _ = h.join();
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err("已取消（已保留下载进度，下次继续可断点续传）".into());
+    }
+    if let Some(e) = fail.lock().ok().and_then(|g| g.clone()) {
+        return Err(format!("{}（已保留进度，可重试续传）", e));
+    }
+    let all_done = done_shared
+        .lock()
+        .map(|g| g.iter().enumerate().all(|(i, &d)| d >= chunk_len(i)))
+        .unwrap_or(false);
+    if all_done {
+        let _ = fs::remove_file(&mpath);
+        Ok(())
+    } else {
+        Err("下载未完成（已保留进度，可重试续传）".into())
+    }
+}
+
+/// 供 UI 展示：下载目录下的 YunX 子目录
+pub fn yunx_dir() -> PathBuf {
+    crate::util::downloads_dir().join("SoftwareHub").join("YunX")
+}
+
+pub fn human_size(n: u64) -> String {
+    if n == 0 {
+        "未知大小".into()
+    } else {
+        fmt_bytes(n)
+    }
+}
+
+/// 给 selftest 用的速度格式
+pub fn speed_text(bps: f64) -> String {
+    fmt_speed(bps)
+}

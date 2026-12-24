@@ -4,8 +4,8 @@ fn main() {
         res.set_icon("assets/icon.ico");
         res.set("ProductName", "Software Hub");
         res.set("FileDescription", "Software Hub - one-click install & update");
-        res.set("ProductVersion", "1.3.0");
-        res.set("FileVersion", "1.3.0.0");
+        res.set("ProductVersion", "1.4.0");
+        res.set("FileVersion", "1.4.0.0");
         let _ = res.compile();
     }
 }

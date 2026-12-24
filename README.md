@@ -123,3 +123,12 @@ src/util.rs      时间/字节格式化、路径归一化等小工具
 - 部分 winget 条目带空格/未知版本（`Unknown`）的 ARP 注册表来源行，解析时按 winget 输出列启发式识别；命中清单的条目均为正常 winget ID。
 - GitHub 镜像速度因网络环境而异，界面「测速」结果仅供参考；下载时以实测排序为准并自动回退直连。
 - winget 安装器需要管理员的包会弹出 UAC 或在无交互下失败，任务日志会给出退出码说明。
+## v1.4.0 新增：内嵌 Komi Store 与 YunX
+
+| 模块 | 说明 |
+| --- | --- |
+| 内嵌 Komi Store（侧栏「内嵌扩展 → Komi Store」） | GitHub 应用发现：按标签（Windows 热门 / 实用工具 / 开发工具 / 最近更新 / 已安装）或关键词调用 GitHub Search API，3 列等高卡片展示描述、语言、topics、stars；点「安装最新版」→ 后台解析仓库最新 Release → `pick_asset` 挑最合适的 Windows 资产（`.msi` > `.exe` > `.zip`，排除 arm/linux/mac/apk/源码/校验文件）→ 复用现有 `Payload::UrlDownload` 多线程分块 + 镜像加速下载 → 自动启动安装器或打开目录；安装记录写入 `%APPDATA%\SoftwareHub\komi.json`，卡片显示「已装 vX」并可「更新 / 重装」；侧栏显示已安装数量。API 限流（匿名 60 次/时、搜索 10 次/分）时自动回退：搜索用内置推荐仓库列表（卡片标「内置推荐」），Release 改为抓取 `github.com/.../releases/latest` + `expanded_assets` 页面解析；设置页可填 GitHub 令牌（只存本机）恢复实时接口 |
+| 内嵌 YunX 下载（侧栏「内嵌扩展 → YunX 下载」） | 粘贴分享文本或直链 → `yunx::detect` 自动识别平台与提取码（夸克 / UC / 蓝奏云 / 百度 / 115 / 123 / 139 / 迅雷 / 光鸭 / 磁力 / 视频站 / GitHub / 直链）。直链与 GitHub 链接直接进入「开始下载」（可改文件名），走 **分片并发 + 断点续传** 引擎：`Range` 探测总大小 → 64 块以内分片、每线程独立 `write_all_at` 偏移写 → 进度以 1 MB 粒度写入 `<文件>.shxmeta`，中断/取消后重试只补未完成分片，全部完成删除 meta；GitHub 链路同样走镜像测速排序；保存到 `%USERPROFILE%\Downloads\SoftwareHub\YunX`。夸克分享走匿名接口（`/share/sharepage/token` → `detail` 列表 → `download` 取直链；匿名拿不到直链时给出明确原因并可「打开分享页 ↗」）。其他网盘 / 磁力 / 视频站仅识别并提示打开原链接（不内嵌解析） |
+
+截图：`shots/ui-komi-light.png`、`shots/ui-komi-dark.png`、`shots/ui-yunx-light.png`、`shots/ui-yunx-dark.png`。
+自检：`software-hub.exe --selftest out.txt --with-download` 会额外输出 `yunx detect`（7 类样例）、`komi pick_asset`、`komi search`、各仓库 `komi release` / 资产探测，以及一次真实的 YunX 断点续传下载校验。

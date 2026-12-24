@@ -1,0 +1,490 @@
+//! 内嵌 Komi Store（GitHub 应用发现 / 安装）：
+//! 搜索 GitHub 上带安装包的仓库 → 自动挑选 Windows 资产 → 走多线程 + 镜像加速下载并启动安装，
+//! 安装记录保存在 %APPDATA%\SoftwareHub\komi.json。
+
+use serde::{Deserialize, Serialize};
+use std::time::Duration;
+
+pub const API: &str = "https://api.github.com";
+
+#[derive(Clone, Debug, Default)]
+pub struct Repo {
+    pub full_name: String,
+    pub name: String,
+    pub description: String,
+    pub html_url: String,
+    pub stars: u64,
+    pub language: String,
+    pub topics: Vec<String>,
+    pub pushed_at: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Asset {
+    pub name: String,
+    pub url: String,
+    pub size: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Release {
+    pub tag: String,
+    pub name: String,
+    pub published_at: String,
+    pub html_url: String,
+    pub body: String,
+    pub assets: Vec<Asset>,
+}
+
+impl Release {
+    pub fn display_ver(&self) -> String {
+        let t = self.tag.trim();
+        if t.is_empty() {
+            self.name.clone()
+        } else {
+            t.to_string()
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct InstalledItem {
+    #[serde(default)]
+    pub full_name: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub asset: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub time: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KomiFile {
+    pub installed: Vec<InstalledItem>,
+}
+
+pub fn load() -> KomiFile {
+    let p = crate::util::appdata_dir().join("komi.json");
+    std::fs::read_to_string(p)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save(f: &KomiFile) {
+    let p = crate::util::appdata_dir().join("komi.json");
+    if let Ok(s) = serde_json::to_string_pretty(f) {
+        let _ = std::fs::write(p, s);
+    }
+}
+
+pub fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(10))
+        .timeout_read(Duration::from_secs(20))
+        .user_agent("SoftwareHub/1.4 (Windows)")
+        .build()
+}
+
+fn urlenc(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.as_bytes() {
+        match *b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(*b as char),
+            b' ' => out.push('+'),
+            other => out.push_str(&format!("%{:02X}", other)),
+        }
+    }
+    out
+}
+
+fn status_msg(code: u16, body: &str) -> String {
+    if code == 403 || code == 429 {
+        if body.to_lowercase().contains("rate limit") {
+            format!(
+                "GitHub API 限流（匿名 60 次/小时、搜索 10 次/分钟）——稍后重试，或在「设置 → 项目与更新 → 高级」里填写 GitHub 令牌（HTTP {}）",
+                code
+            )
+        } else {
+            "GitHub API 拒绝访问（403），可能触发了限流".into()
+        }
+    } else if code == 404 {
+        "GitHub 上找不到该资源（仓库可能没有发布 Release）".into()
+    } else {
+        format!("GitHub API 返回 HTTP {}", code)
+    }
+}
+
+fn call_json(req: ureq::Request) -> Result<serde_json::Value, String> {
+    match req.call() {
+        Ok(resp) => {
+            let body = resp.into_string().map_err(|e| format!("读取响应失败: {}", e))?;
+            serde_json::from_str(&body).map_err(|e| format!("解析 JSON 失败: {}", e))
+        }
+        Err(ureq::Error::Status(code, resp)) => {
+            let body = resp.into_string().unwrap_or_default();
+            Err(status_msg(code, &body))
+        }
+        Err(e) => Err(format!("网络请求失败: {}", e)),
+    }
+}
+
+fn with_auth(req: ureq::Request, token: &str) -> ureq::Request {
+    let r = req
+        .set("Accept", "application/vnd.github+json")
+        .set("X-GitHub-Api-Version", "2022-11-28");
+    let t = token.trim();
+    if t.is_empty() {
+        r
+    } else {
+        r.set("Authorization", &format!("Bearer {}", t))
+    }
+}
+
+#[derive(Deserialize)]
+struct RawRepo {
+    full_name: String,
+    name: String,
+    #[serde(default)]
+    description: Option<String>,
+    html_url: String,
+    #[serde(default)]
+    stargazers_count: u64,
+    #[serde(default)]
+    language: Option<String>,
+    #[serde(default)]
+    topics: Vec<String>,
+    #[serde(default)]
+    pushed_at: String,
+}
+
+/// API 匿名限流时的兜底：内置常用 Windows 开源软件仓库（stars=0 表示"内置推荐"）
+pub fn fallback_repos(query: &str) -> Vec<Repo> {
+    let raw: &[(&str, &str, &str, &str)] = &[
+        ("microsoft/PowerToys", "PowerToys", "微软官方系统增强工具箱：窗口管理、命令面板、取色器、批量重命名等", "C#"),
+        ("microsoft/terminal", "terminal", "Windows 终端（Windows Terminal）：多标签、GPU 加速的命令行终端", "C++"),
+        ("files-community/Files", "Files", "现代文件管理器，多标签、双栏、云盘集成", "C#"),
+        ("localsend/localsend", "localsend", "跨平台局域网文件互传（AirDrop 替代）", "Dart"),
+        ("rustdesk/rustdesk", "rustdesk", "开源远程桌面，可自建中继服务器", "Rust"),
+        ("pbatard/rufus", "rufus", "轻量 USB 启动盘制作工具（Windows / Linux 镜像）", "C"),
+        ("ShareX/ShareX", "ShareX", "截图、录屏、上传与自动化工作流工具", "C#"),
+        ("notepad-plus-plus/notepad-plus-plus", "notepad-plus-plus", "Notepad++ 文本编辑器", "C++"),
+        ("obsproject/obs-studio", "obs-studio", "OBS Studio 直播与录屏软件", "C++"),
+        ("bitwarden/clients", "clients", "Bitwarden 密码管理器（桌面端）", "TypeScript"),
+        ("clash-verge-rev/clash-verge-rev", "clash-verge-rev", "基于 Tauri 的现代代理客户端", "Rust"),
+        ("2dust/v2rayN", "v2rayN", "Windows 代理客户端（v2ray / xray / sing-box 内核）", "C#"),
+        ("dbeaver/dbeaver", "dbeaver", "通用数据库管理工具（MySQL / PostgreSQL / SQLite 等）", "Java"),
+        ("git/git", "git", "Git for Windows 官方仓库", "C"),
+        ("ventoy/Ventoy", "Ventoy", "多启动 U 盘工具，镜像直接拷贝即可启动", "C"),
+        ("Greenshot/greenshot", "greenshot", "轻量截图与标注工具", "C#"),
+        ("hluk/CopyQ", "CopyQ", "带历史与脚本的剪贴板管理器", "C++"),
+        ("AutoHotkey/AutoHotkey", "AutoHotkey", "Windows 自动化脚本工具", "C++"),
+        ("alacritty/alacritty", "alacritty", "GPU 加速的跨平台终端", "Rust"),
+        ("microsoft/PowerToys", "PowerToys", "微软官方系统增强工具箱", "C#"),
+        ("sumatrapdfreader/sumatrapdf", "sumatrapdf", "轻量快速的 PDF / 电子书阅读器", "C++"),
+        ("Codeusa/Borderless-Gaming", "Borderless-Gaming", "无边框窗口化游戏工具（游戏开发者常用）", "C#"),
+        ("handbrake/HandBrake", "HandBrake", "开源视频转码工具", "C"),
+        ("blender/blender", "blender", "开源 3D 创作套件（建模 / 渲染 / 动画）", "C++"),
+        ("Klocman/Bulk-Crap-Uninstaller", "Bulk-Crap-Uninstaller", "批量卸载 / 清理残留的卸载工具", "C#"),
+    ];
+    let q = query.to_lowercase();
+    let words: Vec<&str> = q
+        .split_whitespace()
+        .filter(|w| !w.contains(':') && !w.contains('>') && *w != "stars")
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for (full, name, desc, lang) in raw {
+        if !seen.insert(full.to_lowercase()) {
+            continue;
+        }
+        let hay = format!("{} {} {}", full, desc, lang).to_lowercase();
+        if words.iter().any(|w| !hay.contains(w)) && !words.is_empty() {
+            continue;
+        }
+        out.push(Repo {
+            full_name: full.to_string(),
+            name: name.to_string(),
+            description: desc.to_string(),
+            html_url: format!("https://github.com/{}", full),
+            stars: 0,
+            language: lang.to_string(),
+            topics: Vec::new(),
+            pushed_at: String::new(),
+        });
+    }
+    if out.is_empty() {
+        // 关键词没命中时回退到全部推荐
+        if q.is_empty() {
+            return Vec::new();
+        }
+        return fallback_repos("");
+    }
+    out
+}
+
+fn is_rate_limited(e: &str) -> bool {
+    e.contains("限流") || e.contains("403") || e.contains("429") || e.contains("拒绝访问")
+}
+
+/// 搜索仓库：q 已包含筛选条件（stars / topic / archived:false 等）；API 限流时回退到内置推荐
+pub fn search(agent: &ureq::Agent, q: &str, token: &str, sort: &str) -> Result<Vec<Repo>, String> {
+    let url = format!(
+        "{}/search/repositories?q={}&sort={}&order=desc&per_page=24",
+        API,
+        urlenc(q),
+        sort
+    );
+    let v = match call_json(with_auth(agent.get(&url), token)) {
+        Ok(v) => v,
+        Err(e) if is_rate_limited(&e) => {
+            let fb = fallback_repos(q);
+            if !fb.is_empty() {
+                return Ok(fb);
+            }
+            return Err(e);
+        }
+        Err(e) => return Err(e),
+    };
+    let items = v.get("items").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+    let mut out = Vec::new();
+    for it in items {
+        let raw: RawRepo = match serde_json::from_value(it) {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+        out.push(Repo {
+            full_name: raw.full_name,
+            name: raw.name,
+            description: raw.description.unwrap_or_default().replace('\n', " "),
+            html_url: raw.html_url,
+            stars: raw.stargazers_count,
+            language: raw.language.unwrap_or_default(),
+            topics: raw.topics,
+            pushed_at: raw.pushed_at,
+        });
+    }
+    if out.is_empty() {
+        return Err("没有搜到仓库，换个关键词或切换标签试试".into());
+    }
+    Ok(out)
+}
+
+fn parse_release(v: &serde_json::Value) -> Release {
+    let tag = v.get("tag_name").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let published_at = v.get("published_at").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let html_url = v.get("html_url").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let body = v.get("body").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let mut assets = Vec::new();
+    for a in v.get("assets").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
+        let name = a.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let url = a.get("browser_download_url").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let size = a.get("size").and_then(|x| x.as_u64()).unwrap_or(0);
+        if !name.is_empty() && !url.is_empty() {
+            assets.push(Asset { name, url, size });
+        }
+    }
+    Release { tag, name, published_at, html_url, body, assets }
+}
+
+fn pct_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+/// 不走 API 的兜底：抓取 github.com 的 Release 页面与 expanded_assets 片段解析资产列表
+pub fn latest_release_html(agent: &ureq::Agent, full_name: &str) -> Result<Release, String> {
+    let browser = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(10))
+        .timeout_read(Duration::from_secs(20))
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36")
+        .build();
+    let url = format!("https://github.com/{}/releases/latest", full_name);
+    let resp = match browser.get(&url).call() {
+        Ok(r) => r,
+        Err(ureq::Error::Status(404, _)) => return Err("该仓库还没有发布任何 Release".into()),
+        Err(e) => return Err(format!("读取 GitHub Release 页面失败: {}", e)),
+    };
+    let final_url = resp.get_url().to_string();
+    let page = resp.into_string().unwrap_or_default();
+    let mut tag = final_url
+        .split("/releases/tag/")
+        .nth(1)
+        .map(|s| s.split('?').next().unwrap_or(s).to_string())
+        .unwrap_or_default();
+    if tag.is_empty() {
+        if let Ok(re) = regex::Regex::new(r#"/releases/tag/([^"?#]+)"#) {
+            if let Some(c) = re.captures(&page) {
+                tag = c.get(1).map(|m| m.as_str().to_string()).unwrap_or_default();
+            }
+        }
+    }
+    if tag.is_empty() {
+        return Err("未能从页面解析出 Release 版本号（仓库可能没有正式 Release）".into());
+    }
+    let mut asset_paths: Vec<String> = Vec::new();
+    let re_rel = regex::Regex::new(r#"/[^"\s]+/releases/download/[^"\s<>]+"#).unwrap();
+    let collect = |html: &str, out: &mut Vec<String>| {
+        for m in re_rel.find_iter(html) {
+            let p = m.as_str().trim_end_matches(|c| c == '"' || c == '\'').to_string();
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
+    };
+    if let Ok(exp) = browser
+        .get(&format!("https://github.com/{}/releases/expanded_assets/{}", full_name, tag))
+        .call()
+    {
+        if let Ok(h) = exp.into_string() {
+            collect(&h, &mut asset_paths);
+        }
+    }
+    if asset_paths.is_empty() {
+        collect(&page, &mut asset_paths);
+    }
+    let mut assets = Vec::new();
+    for p in asset_paths {
+        let name = p.rsplit('/').next().map(pct_decode).unwrap_or_default();
+        if name.is_empty() || name == "latest" {
+            continue;
+        }
+        assets.push(Asset {
+            name,
+            url: format!("https://github.com{}", p.split('?').next().unwrap_or(&p)),
+            size: 0,
+        });
+    }
+    let rel = Release {
+        tag: tag.clone(),
+        name: tag.clone(),
+        published_at: String::new(),
+        html_url: format!("https://github.com/{}/releases/tag/{}", full_name, tag),
+        body: String::new(),
+        assets,
+    };
+    if rel.assets.is_empty() {
+        return Err("该 Release 里没有可下载附件".into());
+    }
+    Ok(rel)
+}
+
+/// 最新 Release；/releases/latest 404 时回退到 /releases?per_page=1；API 限流时抓取网页版
+pub fn latest_release(agent: &ureq::Agent, full_name: &str, token: &str) -> Result<Release, String> {
+    let url = format!("{}/repos/{}/releases/latest", API, full_name);
+    match call_json(with_auth(agent.get(&url), token)) {
+        Ok(v) => {
+            let rel = parse_release(&v);
+            if rel.tag.is_empty() && rel.assets.is_empty() {
+                return Err("该仓库的最新 Release 为空".into());
+            }
+            Ok(rel)
+        }
+        Err(e) if e.contains("找不到") => {
+            let url2 = format!("{}/repos/{}/releases?per_page=1", API, full_name);
+            let arr = call_json(with_auth(agent.get(&url2), token))?;
+            match arr.as_array().and_then(|a| a.first()) {
+                Some(v) => Ok(parse_release(v)),
+                None => Err("该仓库还没有发布任何 Release".into()),
+            }
+        }
+        Err(e) if is_rate_limited(&e) => match latest_release_html(agent, full_name) {
+            Ok(rel) => Ok(rel),
+            Err(h) => Err(format!("{}；网页版兜底也失败：{}", e, h)),
+        },
+        Err(e) => Err(e),
+    }
+}
+
+/// 从 Release 资产里挑最合适的 Windows 安装包（.msi > .exe > .zip），返回下标
+pub fn pick_asset(assets: &[Asset]) -> Option<usize> {
+    let mut best: Option<(i32, usize)> = None;
+    for (i, a) in assets.iter().enumerate() {
+        let n = a.name.to_lowercase();
+        if n.ends_with(".sha256")
+            || n.ends_with(".sha512")
+            || n.ends_with(".sig")
+            || n.ends_with(".asc")
+            || n.ends_with(".txt")
+            || n.ends_with(".blockmap")
+            || n.ends_with(".yml")
+            || n.ends_with(".yaml")
+            || n.ends_with(".json")
+            || n.ends_with(".md5")
+        {
+            continue;
+        }
+        let bad = [
+            "arm64", "aarch64", "armv7", "armhf", "linux", "darwin", "macos", "mac-", "osx", "apk", "aab", "deb", "rpm",
+            "appimage", "freebsd", "android", "ios", "bsd", "source", "sourcecode",
+        ];
+        if bad.iter().any(|b| n.contains(b)) {
+            continue;
+        }
+        let mut score = 0i32;
+        if n.ends_with(".msi") {
+            score += 7;
+        } else if n.ends_with(".exe") {
+            score += 6;
+        } else if n.ends_with(".zip") {
+            score += 2;
+        } else if n.ends_with(".7z") {
+            score += 1;
+        } else {
+            continue;
+        }
+        if n.contains("win") {
+            score += 5;
+        }
+        if n.contains("x64") || n.contains("x86_64") || n.contains("amd64") {
+            score += 4;
+        }
+        if n.contains("setup") || n.contains("install") {
+            score += 2;
+        }
+        if n.contains("portable") {
+            score += 1;
+        }
+        if n.contains("x86") && !n.contains("x86_64") {
+            score -= 1;
+        }
+        if n.contains("symbols") || n.contains("debug") || n.contains("cli") {
+            score -= 5;
+        }
+        match best {
+            Some((bs, _)) if bs >= score => {}
+            _ => best = Some((score, i)),
+        }
+    }
+    best.map(|b| b.1)
+}
+
+pub fn fmt_stars(n: u64) -> String {
+    if n >= 10000 {
+        format!("{:.1}w", n as f64 / 10000.0)
+    } else if n >= 1000 {
+        format!("{:.1}k", n as f64 / 1000.0)
+    } else {
+        n.to_string()
+    }
+}

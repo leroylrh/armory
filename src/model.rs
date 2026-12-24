@@ -119,6 +119,9 @@ pub struct Settings {
     pub auto_discover: bool,
     /// Gitee 私人令牌（可选）：私有仓库读取 Release / 提高 API 限额；只保存在本机 settings.json
     pub gitee_token: String,
+    /// GitHub 令牌（可选）：内嵌 Komi Store 访问 GitHub API 时提高限额；只保存在本机 settings.json
+    #[serde(default)]
+    pub github_token: String,
     #[serde(skip)]
     pub dirty: bool,
 }
@@ -134,6 +137,7 @@ impl Default for Settings {
             mirrors: DEFAULT_MIRRORS.iter().map(|s| s.to_string()).collect(),
             auto_discover: true,
             gitee_token: String::new(),
+            github_token: String::new(),
             dirty: false,
         }
     }

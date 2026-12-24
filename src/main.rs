@@ -2,12 +2,14 @@
 
 mod download;
 mod jobs;
+mod komi;
 mod model;
 mod selfupdate;
 mod state;
 mod theme;
 mod ui;
 mod util;
+mod yunx;
 
 use eframe::egui;
 use std::io::Write;
@@ -227,6 +229,100 @@ fn run_selftest(args: &[String]) {
             r.html_url
         )),
         Err(e) => log(format!("selfupdate check FAILED: {}", e)),
+    }
+
+    // 6.5) 内嵌 Komi Store / YunX
+    {
+        let samples = [
+            "https://pan.quark.cn/s/abc123def456 提取码：AbCd",
+            "链接: https://pan.baidu.com/s/1xyz?pwd=1234 提取码: 1234",
+            "https://www.icloud.com/shortcuts/xx https://lanzou.com/abc",
+            "https://github.com/localsend/localsend/releases/download/v1.16.0/LocalSend-1.16.0-windows-x86-64.exe",
+            "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+            "https://www.bilibili.com/video/BV1xx411c7mD",
+            "https://example.com/files/tool.zip",
+        ];
+        for s in &samples {
+            let p = yunx::detect(s);
+            log(format!(
+                "yunx detect: platform={:?} url={} pass={} pwd_id={}",
+                p.platform,
+                p.url.chars().take(64).collect::<String>(),
+                if p.passcode.is_empty() { "-" } else { p.passcode.as_str() },
+                p.pwd_id
+            ));
+        }
+        let assets = [
+            ("app-x64.msi", 10u64),
+            ("app-arm64.exe", 10),
+            ("app-linux-x64.tar.gz", 10),
+            ("app-setup.exe", 10),
+            ("app.exe.sha256", 10),
+            ("source.zip", 10),
+            ("app-osx.zip", 10),
+        ];
+        let fake: Vec<komi::Asset> = assets
+            .iter()
+            .map(|(n, sz)| komi::Asset { name: n.to_string(), url: String::new(), size: *sz })
+            .collect();
+        log(format!("komi pick_asset: {:?}", komi::pick_asset(&fake).map(|i| fake[i].name.clone())));
+        let ag = komi::agent();
+        let t4 = std::time::Instant::now();
+        match komi::search(&ag, "topic:windows stars:>300 archived:false", "", "stars") {
+            Ok(repos) => {
+                log(format!("komi search: {:.2}s count={}", t4.elapsed().as_secs_f32(), repos.len()));
+                for r in repos.iter().take(6) {
+                    log(format!("  komi repo: {} ★{} lang={} | {}", r.full_name, r.stars, r.language, r.description.chars().take(40).collect::<String>()));
+                }
+                for r in repos.iter().take(6) {
+                    match komi::latest_release(&ag, &r.full_name, "") {
+                        Ok(rel) => {
+                            let idx = komi::pick_asset(&rel.assets);
+                            log(format!(
+                                "  komi release: {} tag={} assets={} picked={}",
+                                r.full_name,
+                                rel.display_ver(),
+                                rel.assets.len(),
+                                idx.map(|i| rel.assets[i].name.clone()).unwrap_or_else(|| "-".into())
+                            ));
+                            if let Some(i) = idx {
+                                let a = &rel.assets[i];
+                                match download::probe_size(&ag, &a.url) {
+                                    Ok(ri) => {
+                                        log(format!("    probe asset: {} size={} range={}", a.name, util::fmt_bytes(ri.total), ri.ranges));
+                                        if with_dl {
+                                            let dest = std::env::temp_dir().join("softwarehub_selftest_resume.bin");
+                                            let _ = std::fs::remove_file(&dest);
+                                            let _ = std::fs::remove_file(format!("{}.shxmeta", dest.display()));
+                                            let prog = download::DlProgress::new();
+                                            let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                                            let t5 = std::time::Instant::now();
+                                            match yunx::download_resume(&ag, &[a.url.clone()], &dest, 8, &prog, &cancel) {
+                                                Ok(_) => {
+                                                    let sz = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+                                                    log(format!(
+                                                        "    yunx resume download: OK size={} in {:.2}s avg={} meta_left={}",
+                                                        sz,
+                                                        t5.elapsed().as_secs_f32(),
+                                                        util::fmt_speed(sz as f64 / t5.elapsed().as_secs_f64().max(0.001)),
+                                                        std::path::Path::new(&format!("{}.shxmeta", dest.display())).exists()
+                                                    ));
+                                                    let _ = std::fs::remove_file(&dest);
+                                                }
+                                                Err(e) => log(format!("    yunx resume download FAILED: {}", e)),
+                                            }
+                                        }
+                                    }
+                                    Err(e) => log(format!("    probe asset FAILED: {}", e)),
+                                }
+                            }
+                        }
+                        Err(e) => log(format!("  komi release: {} FAILED {}", r.full_name, e)),
+                    }
+                }
+            }
+            Err(e) => log(format!("komi search FAILED: {}", e)),
+        }
     }
 
     log(format!("selftest done {}", util::now_full()));

@@ -235,12 +235,12 @@ pub fn file_name_of(url: &str) -> String {
     filename_from_url(url)
 }
 
-struct RangeInfo {
-    total: u64,
-    ranges: bool,
+pub struct RangeInfo {
+    pub total: u64,
+    pub ranges: bool,
 }
 
-fn probe_size(agent: &ureq::Agent, url: &str) -> Result<RangeInfo, String> {
+pub fn probe_size(agent: &ureq::Agent, url: &str) -> Result<RangeInfo, String> {
     match agent.get(url).set("Range", "bytes=0-0").call() {
         Ok(resp) => {
             let status = resp.status();
@@ -268,7 +268,7 @@ fn probe_size(agent: &ureq::Agent, url: &str) -> Result<RangeInfo, String> {
     }
 }
 
-fn write_all_at(file: &File, mut buf: &[u8], mut offset: u64) -> std::io::Result<()> {
+pub fn write_all_at(file: &File, mut buf: &[u8], mut offset: u64) -> std::io::Result<()> {
     while !buf.is_empty() {
         let n = file.seek_write(buf, offset)?;
         if n == 0 {
@@ -280,7 +280,7 @@ fn write_all_at(file: &File, mut buf: &[u8], mut offset: u64) -> std::io::Result
     Ok(())
 }
 
-fn ensure_parent(dest: &Path) -> Result<(), String> {
+pub fn ensure_parent(dest: &Path) -> Result<(), String> {
     if let Some(p) = dest.parent() {
         fs::create_dir_all(p).map_err(|e| format!("创建目录失败: {}", e))?;
     }

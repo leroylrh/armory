@@ -47,8 +47,10 @@ pub enum Payload {
         threads: usize,
     },
     OpenUrl { url: String },
-    /// 任意直链的多线程下载（Gitee Release 资产等）：下载完成后若是安装包则自动启动
-    UrlDownload { url: String, name: String, threads: usize },
+    /// 任意直链的多线程下载（Gitee Release 资产 / Komi Store GitHub 资产等）：下载完成后若是安装包则自动启动
+    UrlDownload { url: String, name: String, threads: usize, mirrors: Vec<String>, auto_mirror: bool },
+    /// 内嵌 YunX 下载：多线程分片 + 断点续传保存到 Downloads\SoftwareHub\YunX
+    YunxDownload { name: String, url: String, threads: usize, mirrors: Vec<String>, auto_mirror: bool },
 }
 
 pub struct Job {
@@ -245,7 +247,12 @@ impl Jobs {
                     Err("无法打开链接".into())
                 }
             }
-            Some(Payload::UrlDownload { url, name, threads }) => run_url_download(job, &url, &name, threads),
+            Some(Payload::UrlDownload { url, name, threads, mirrors, auto_mirror }) => {
+                run_url_download(job, &url, &name, threads, &mirrors, auto_mirror)
+            }
+            Some(Payload::YunxDownload { name, url, threads, mirrors, auto_mirror }) => {
+                run_yunx_download(job, &name, &url, threads, &mirrors, auto_mirror)
+            }
             None => Err("任务内容为空".into()),
         };
         let was_cancelled = job.cancel.load(Ordering::Relaxed);
@@ -447,8 +454,15 @@ fn run_gh_download(
     }
 }
 
-/// 直链多线程下载（Gitee Release 资产 / 自更新安装包）：预检是否为网页（私有仓库登录页）→ 分块下载 → 启动安装
-fn run_url_download(job: &Arc<Job>, url: &str, name: &str, threads: usize) -> Result<String, String> {
+/// 直链多线程下载（Gitee Release 资产 / Komi Store GitHub 资产）：预检是否为网页 → 镜像加速 → 分块下载 → 启动安装
+fn run_url_download(
+    job: &Arc<Job>,
+    url: &str,
+    name: &str,
+    threads: usize,
+    mirrors: &[String],
+    auto_mirror: bool,
+) -> Result<String, String> {
     let agent = download::new_agent();
     if let Some(p) = &job.progress {
         p.set_msg("正在连接下载源…");
@@ -476,8 +490,21 @@ fn run_url_download(job: &Arc<Job>, url: &str, name: &str, threads: usize) -> Re
     let dir = crate::util::downloads_dir().join("SoftwareHub");
     let dest = dir.join(&fname);
     job.log(format!("保存到: {}", dest.display()));
+    let cands = download::candidates_for(url, mirrors);
+    let ordered = if auto_mirror && cands.len() > 1 {
+        if let Some(p) = &job.progress {
+            p.set_msg("正在并发测速候选通道…");
+        }
+        job.log(format!("共 {} 个候选通道，正在并发测速…", cands.len()));
+        let o = download::order_candidates(&agent, cands);
+        job.log(format!("测速结果（按速度排序）:\n  {}", o.join("\n  ")));
+        o
+    } else {
+        cands
+    };
+    job.log(format!("候选通道 {} 个: {}", ordered.len(), ordered.join(", ")));
     let prog = job.progress.clone().unwrap_or_else(DlProgress::new);
-    download::download_multithread(&agent, &[url.to_string()], &dest, threads.max(1), &prog, &job.cancel)?;
+    download::download_multithread(&agent, &ordered, &dest, threads.max(1), &prog, &job.cancel)?;
     let el = prog.start.elapsed().as_secs_f64().max(0.001);
     let size = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
     job.log(format!("下载完成: {} · 用时 {:.1}s · 平均 {}", fmt_bytes(size), el, fmt_speed(size as f64 / el)));
@@ -492,4 +519,62 @@ fn run_url_download(job: &Arc<Job>, url: &str, name: &str, threads: usize) -> Re
         let _ = open::that(&dir);
         Ok(format!("下载完成并已打开所在文件夹: {}", dest.display()))
     }
+}
+
+/// 内嵌 YunX 下载：分片并发 + 断点续传（保存到 Downloads\SoftwareHub\YunX）
+fn run_yunx_download(
+    job: &Arc<Job>,
+    name: &str,
+    url: &str,
+    threads: usize,
+    mirrors: &[String],
+    auto_mirror: bool,
+) -> Result<String, String> {
+    let agent = download::new_agent();
+    if let Some(p) = &job.progress {
+        p.set_msg("正在连接下载源…");
+    }
+    job.log(format!("下载地址: {}", url));
+    match agent.get(url).set("Range", "bytes=0-0").call() {
+        Ok(resp) => {
+            let ct = resp.header("content-type").unwrap_or("").to_lowercase();
+            if ct.contains("text/html") {
+                return Err("下载源返回了网页而不是文件（可能是分享页 / 需要登录）".into());
+            }
+        }
+        Err(ureq::Error::Status(404, _)) => return Err("下载地址返回 404".into()),
+        Err(ureq::Error::Status(code, _)) => return Err(format!("下载源返回 HTTP {}", code)),
+        Err(e) => job.log(format!("预检失败（继续尝试下载）: {}", e)),
+    }
+    let fname = if name.trim().is_empty() {
+        download::file_name_of(url)
+    } else {
+        name.trim().to_string()
+    };
+    let dir = crate::yunx::yunx_dir();
+    let dest = dir.join(&fname);
+    job.log(format!("保存到: {}", dest.display()));
+    let cands = download::candidates_for(url, mirrors);
+    let ordered = if auto_mirror && cands.len() > 1 {
+        if let Some(p) = &job.progress {
+            p.set_msg("正在并发测速候选通道…");
+        }
+        let o = download::order_candidates(&agent, cands);
+        job.log(format!("测速排序后的通道: {}", o.join(" | ")));
+        o
+    } else {
+        cands
+    };
+    let prog = job.progress.clone().unwrap_or_else(DlProgress::new);
+    crate::yunx::download_resume(&agent, &ordered, &dest, threads.max(1), &prog, &job.cancel)?;
+    let el = prog.start.elapsed().as_secs_f64().max(0.001);
+    let size = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+    job.log(format!(
+        "下载完成: {} · 用时 {:.1}s · 平均 {}（支持断点续传）",
+        fmt_bytes(size),
+        el,
+        fmt_speed(size as f64 / el)
+    ));
+    let _ = open::that(&dir);
+    Ok(format!("下载完成: {}（{}）", fname, dest.display()))
 }
