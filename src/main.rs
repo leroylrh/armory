@@ -266,6 +266,12 @@ fn run_selftest(args: &[String]) {
             .map(|(n, sz)| komi::Asset { name: n.to_string(), url: String::new(), size: *sz })
             .collect();
         log(format!("komi pick_asset: {:?}", komi::pick_asset(&fake).map(|i| fake[i].name.clone())));
+        let tr_agent = komi::agent();
+        match komi::translate(&tr_agent, "A modern GUI client based on Tauri, designed to run on Windows and macOS") {
+            Ok(t) => log(format!("komi translate: OK {}", t)),
+            Err(e) => log(format!("komi translate FAILED: {}", e)),
+        }
+        log(format!("yunx login: cookie_len_at_load={} (只在填写并保存后有值)", yunx::cookie().len()));
         let ag = komi::agent();
         let t4 = std::time::Instant::now();
         match komi::search(&ag, "topic:windows stars:>300 archived:false", "", "stars") {

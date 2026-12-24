@@ -132,3 +132,12 @@ src/util.rs      时间/字节格式化、路径归一化等小工具
 
 截图：`shots/ui-komi-light.png`、`shots/ui-komi-dark.png`、`shots/ui-yunx-light.png`、`shots/ui-yunx-dark.png`。
 自检：`software-hub.exe --selftest out.txt --with-download` 会额外输出 `yunx detect`（7 类样例）、`komi pick_asset`、`komi search`、各仓库 `komi release` / 资产探测，以及一次真实的 YunX 断点续传下载校验。
+
+## v1.5.0 新增
+
+- **Komi Store 卡片升级为统一 2×2 按钮**：`安装最新版`（下载后自动启动安装并记录）/ `下载`（只保存到下载目录，不运行）/ `详情`（Release 说明 + 全部资产列表，逐项选择安装或下载）/ `翻译`（MyMemory 免费接口把英文简介译为中文，译文缓存在 `komi.json`，可切回原文；详情弹窗内同步显示译文与原文）
+- **Komi Store 详情弹窗**：显示仓库简介、stars、语言、topics、最近更新日期、最新 Release 版本/发布时间/更新说明/全部附件与大小，自动标星推荐 Windows 安装包，支持任意资产单独「下载」或「安装」
+- **YunX 云盘登录**：新增「登录云盘」弹窗，目前支持夸克（粘贴浏览器 Cookie，保存到 `%APPDATA%\SoftwareHub\pan_login.json`，保存后可点「保存并校验」调用夸克账号接口验证）；登录夸克后分享解析与取直链的请求都会带上 Cookie；未登录时列表页提示可「去登录」；其他网盘/磁力仍为识别+打开原链接
+- 侧栏左下角仅保留「设置」入口；设置内「项目与更新」新增 GitHub 令牌（可选）
+
+截图：`shots/ui-komi-light.png`、`shots/ui-komi-detail-light.png`、`shots/ui-yunx-login-light.png`、`shots/ui-komi-dark.png`、`shots/ui-komi-detail-dark.png`。

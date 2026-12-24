@@ -47,8 +47,16 @@ pub enum Payload {
         threads: usize,
     },
     OpenUrl { url: String },
-    /// 任意直链的多线程下载（Gitee Release 资产 / Komi Store GitHub 资产等）：下载完成后若是安装包则自动启动
-    UrlDownload { url: String, name: String, threads: usize, mirrors: Vec<String>, auto_mirror: bool },
+    /// 任意直链的多线程下载（Gitee Release 资产 / Komi Store GitHub 资产等）：
+    /// `download_only=false` 时下载完成后若是安装包则自动启动；true 时只保存并打开所在文件夹
+    UrlDownload {
+        url: String,
+        name: String,
+        threads: usize,
+        mirrors: Vec<String>,
+        auto_mirror: bool,
+        download_only: bool,
+    },
     /// 内嵌 YunX 下载：多线程分片 + 断点续传保存到 Downloads\SoftwareHub\YunX
     YunxDownload { name: String, url: String, threads: usize, mirrors: Vec<String>, auto_mirror: bool },
 }
@@ -247,8 +255,8 @@ impl Jobs {
                     Err("无法打开链接".into())
                 }
             }
-            Some(Payload::UrlDownload { url, name, threads, mirrors, auto_mirror }) => {
-                run_url_download(job, &url, &name, threads, &mirrors, auto_mirror)
+            Some(Payload::UrlDownload { url, name, threads, mirrors, auto_mirror, download_only }) => {
+                run_url_download(job, &url, &name, threads, &mirrors, auto_mirror, download_only)
             }
             Some(Payload::YunxDownload { name, url, threads, mirrors, auto_mirror }) => {
                 run_yunx_download(job, &name, &url, threads, &mirrors, auto_mirror)
@@ -462,6 +470,7 @@ fn run_url_download(
     threads: usize,
     mirrors: &[String],
     auto_mirror: bool,
+    download_only: bool,
 ) -> Result<String, String> {
     let agent = download::new_agent();
     if let Some(p) = &job.progress {
@@ -508,6 +517,11 @@ fn run_url_download(
     let el = prog.start.elapsed().as_secs_f64().max(0.001);
     let size = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
     job.log(format!("下载完成: {} · 用时 {:.1}s · 平均 {}", fmt_bytes(size), el, fmt_speed(size as f64 / el)));
+    if download_only {
+        job.log("仅下载模式：已保存文件，不自动运行安装程序");
+        let _ = open::that(&dir);
+        return Ok(format!("下载完成: {}（{}）", fname, dest.display()));
+    }
     let lower = fname.to_lowercase();
     if lower.ends_with(".exe") || lower.ends_with(".msi") {
         job.log("启动安装程序（如弹出 UAC 请确认）…");

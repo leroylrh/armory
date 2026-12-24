@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 pub const ICON_RGBA: &[u8] = include_bytes!("../assets/icon_256.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.4.1";
+pub const VERSION: &str = "1.5.0";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
@@ -119,6 +119,22 @@ enum KomiFeed {
     Done(Result<Vec<komi::Repo>, String>),
 }
 
+/// 内嵌 Komi Store：卡片点击动作
+#[derive(Default)]
+struct KomiAct {
+    install: bool,
+    download: bool,
+    detail: bool,
+    translate: bool,
+}
+
+/// 内嵌 Komi Store：详情弹窗里 Release 的加载状态
+#[derive(Clone)]
+enum KomiDetailState {
+    Loading,
+    Done(Result<komi::Release, String>),
+}
+
 /// Komi Store 后台线程回传消息
 enum KomiRes {
     Feed {
@@ -128,6 +144,10 @@ enum KomiRes {
     Release {
         full_name: String,
         res: Result<(komi::Release, Option<usize>), String>,
+    },
+    Detail {
+        full_name: String,
+        res: Result<komi::Release, String>,
     },
 }
 
@@ -195,8 +215,14 @@ pub struct App {
     komi_feed: KomiFeed,
     komi_res_tx: Sender<KomiRes>,
     komi_res_rx: Receiver<KomiRes>,
-    komi_busy: HashSet<String>,
+    /// full_name -> download_only（点击安装/下载后等待 Release 解析返回）
+    komi_busy: std::collections::HashMap<String, bool>,
     komi_pending: Vec<(u64, komi::InstalledItem)>,
+    komi_detail: Option<(komi::Repo, KomiDetailState)>,
+    komi_tr_rx: Option<Receiver<(String, Result<String, String>)>>,
+    komi_tr_busy: HashSet<String>,
+    /// 已翻译但用户切回「原文」显示的仓库
+    komi_orig: HashSet<String>,
 
     // ---- 内嵌 YunX 下载 ----
     yunx_input: String,
@@ -207,6 +233,12 @@ pub struct App {
     yunx_filename: String,
     yunx_resolving: Option<String>,
     yunx_last_url: String,
+    // 云盘登录（夸克 Cookie）
+    pan_login: yunx::PanLogin,
+    pan_login_open: bool,
+    pan_cookie_edit: String,
+    pan_verify_rx: Option<Receiver<Result<String, String>>>,
+    pan_verify_busy: bool,
 
     ui_ctx: egui::Context,
 }
@@ -426,8 +458,12 @@ impl App {
             komi_feed: KomiFeed::Idle,
             komi_res_tx,
             komi_res_rx,
-            komi_busy: HashSet::new(),
+            komi_busy: std::collections::HashMap::new(),
             komi_pending: Vec::new(),
+            komi_detail: None,
+            komi_tr_rx: None,
+            komi_tr_busy: HashSet::new(),
+            komi_orig: HashSet::new(),
             yunx_input: String::new(),
             yunx_state: YunxUi::Idle,
             yunx_ctx: None,
@@ -436,6 +472,11 @@ impl App {
             yunx_filename: String::new(),
             yunx_resolving: None,
             yunx_last_url: String::new(),
+            pan_login: yunx::load_login(),
+            pan_login_open: false,
+            pan_cookie_edit: String::new(),
+            pan_verify_rx: None,
+            pan_verify_busy: false,
             ui_ctx: cc.egui_ctx.clone(),
         };
         app.rebuild_entries();
@@ -448,6 +489,20 @@ impl App {
                 "--view-env" => app.view = View::Env,
                 "--view-komi" => app.view = View::Komi,
                 "--view-yunx" => app.view = View::Yunx,
+                "--demo-komi-detail" => {
+                    app.view = View::Komi;
+                    let repo = komi::fallback_repos("")
+                        .into_iter()
+                        .find(|r| r.full_name == "microsoft/PowerToys")
+                        .unwrap_or_else(|| komi::fallback_repos("")[0].clone());
+                    let ctx2 = cc.egui_ctx.clone();
+                    app.komi_open_detail(&ctx2, repo.clone());
+                    app.komi_translate(&ctx2, &repo.full_name, &repo.description);
+                }
+                "--open-pan-login" => {
+                    app.view = View::Yunx;
+                    app.pan_login_open = true;
+                }
                 "--open-settings" => {
                     app.settings_open = true;
                     app.settings_backup = app.settings.clone();
@@ -682,6 +737,7 @@ impl App {
                 threads: self.settings.threads,
                 mirrors: self.settings.active_mirrors(),
                 auto_mirror: self.settings.auto_mirror,
+                download_only: false,
             },
             Some(prog),
         );
@@ -718,12 +774,12 @@ impl App {
         });
     }
 
-    /// 解析仓库最新 Release 并选 Windows 安装包，随后提交多线程下载任务
-    fn komi_install(&mut self, ctx: &egui::Context, full_name: &str, display_name: &str) {
-        if self.komi_busy.contains(full_name) {
+    /// 解析仓库最新 Release 并选 Windows 安装包；`download_only=true` 时只下载保存不启动安装
+    fn komi_install(&mut self, ctx: &egui::Context, full_name: &str, display_name: &str, download_only: bool) {
+        if self.komi_busy.contains_key(full_name) {
             return;
         }
-        self.komi_busy.insert(full_name.to_string());
+        self.komi_busy.insert(full_name.to_string(), download_only);
         let tx = self.komi_res_tx.clone();
         let token = self.settings.github_token.clone();
         let full = full_name.to_string();
@@ -735,48 +791,25 @@ impl App {
                 (rel, idx)
             });
             let _ = tx.send(KomiRes::Release { full_name: full, res });
-            let _ = display_name;
             ui.request_repaint();
         });
-        self.toast(format!("正在解析 {} 的 Release 资产…", display_name), ToastKind::Info);
+        self.toast(
+            format!(
+                "正在解析 {} 的 Release 资产（{}）…",
+                display_name,
+                if download_only { "仅下载" } else { "下载并安装" }
+            ),
+            ToastKind::Info,
+        );
     }
 
     fn komi_apply_release(&mut self, full_name: String, res: Result<(komi::Release, Option<usize>), String>) {
-        self.komi_busy.remove(&full_name);
+        let download_only = self.komi_busy.remove(&full_name).unwrap_or(false);
         match res {
             Ok((rel, Some(idx))) => {
                 let asset = rel.assets[idx].clone();
                 let name = full_name.rsplit('/').next().unwrap_or(&full_name).to_string();
-                let dest = util::downloads_dir().join("SoftwareHub").join(&asset.name);
-                let mirrors = self.settings.active_mirrors();
-                let threads = self.settings.threads;
-                let prog = DlProgress::new();
-                let job = self.jobs.submit(
-                    format!("安装 {} {}", name, rel.tag),
-                    format!("Komi Store · {} · {} 线程 · {} 个镜像", asset.name, threads, mirrors.len()),
-                    Payload::UrlDownload {
-                        url: asset.url.clone(),
-                        name: asset.name.clone(),
-                        threads,
-                        mirrors,
-                        auto_mirror: self.settings.auto_mirror,
-                    },
-                    Some(prog),
-                );
-                self.komi_pending.push((
-                    job.id,
-                    komi::InstalledItem {
-                        full_name: full_name.clone(),
-                        name: name.clone(),
-                        version: rel.display_ver(),
-                        asset: asset.name.clone(),
-                        path: dest.display().to_string(),
-                        time: util::now_full(),
-                    },
-                ));
-                self.jobs_open = true;
-                let size_txt = if asset.size > 0 { format!("，{}", util::fmt_bytes(asset.size)) } else { String::new() };
-                self.toast(format!("已开始下载 {}{}", asset.name, size_txt), ToastKind::Ok);
+                self.komi_submit_asset(&full_name, &name, &rel.display_ver(), &asset, download_only);
             }
             Ok((rel, None)) => {
                 self.toast(
@@ -786,6 +819,109 @@ impl App {
             }
             Err(e) => self.toast(format!("解析 {} 失败：{}", full_name, e), ToastKind::Err),
         }
+    }
+
+    /// 提交一个 Komi 资产下载任务：`download_only=false` 完成后自动启动安装并记录到「已安装」
+    fn komi_submit_asset(
+        &mut self,
+        full_name: &str,
+        display_name: &str,
+        version: &str,
+        asset: &komi::Asset,
+        download_only: bool,
+    ) {
+        let dest = util::downloads_dir().join("SoftwareHub").join(&asset.name);
+        let mirrors = self.settings.active_mirrors();
+        let threads = self.settings.threads;
+        let prog = DlProgress::new();
+        let title = if download_only {
+            format!("下载 {} {}", display_name, asset.name)
+        } else {
+            format!("安装 {} {}", display_name, version)
+        };
+        let sub = format!(
+            "Komi Store · {} · {} 线程 · {} 个镜像{}",
+            asset.name,
+            threads,
+            mirrors.len(),
+            if download_only { " · 仅下载" } else { "" }
+        );
+        let job = self.jobs.submit(
+            title,
+            sub,
+            Payload::UrlDownload {
+                url: asset.url.clone(),
+                name: asset.name.clone(),
+                threads,
+                mirrors,
+                auto_mirror: self.settings.auto_mirror,
+                download_only,
+            },
+            Some(prog),
+        );
+        if !download_only {
+            self.komi_pending.push((
+                job.id,
+                komi::InstalledItem {
+                    full_name: full_name.to_string(),
+                    name: display_name.to_string(),
+                    version: version.to_string(),
+                    asset: asset.name.clone(),
+                    path: dest.display().to_string(),
+                    time: util::now_full(),
+                },
+            ));
+        }
+        self.jobs_open = true;
+        let size_txt = if asset.size > 0 { format!("，{}", util::fmt_bytes(asset.size)) } else { String::new() };
+        if download_only {
+            self.toast(format!("已开始下载 {}{}（仅保存到下载目录）", asset.name, size_txt), ToastKind::Ok);
+        } else {
+            self.toast(format!("已开始下载并安装 {}{}", asset.name, size_txt), ToastKind::Ok);
+        }
+    }
+
+    /// 打开 Komi Store 详情弹窗并后台加载最新 Release（资产列表 / 更新说明）
+    fn komi_open_detail(&mut self, ctx: &egui::Context, repo: komi::Repo) {
+        self.komi_detail = Some((repo.clone(), KomiDetailState::Loading));
+        let tx = self.komi_res_tx.clone();
+        let token = self.settings.github_token.clone();
+        let full = repo.full_name.clone();
+        let ui = ctx.clone();
+        std::thread::spawn(move || {
+            let ag = komi::agent();
+            let res = komi::latest_release(&ag, &full, &token);
+            let _ = tx.send(KomiRes::Detail { full_name: full, res });
+            ui.request_repaint();
+        });
+    }
+
+    /// 翻译仓库简介为中文并写入 komi.json 缓存
+    fn komi_translate(&mut self, ctx: &egui::Context, full_name: &str, text: &str) {
+        if text.trim().is_empty() {
+            self.toast("该仓库没有可翻译的简介", ToastKind::Warn);
+            return;
+        }
+        if self.komi_file.translations.contains_key(full_name) || self.komi_tr_busy.contains(full_name) {
+            return;
+        }
+        if text.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)) {
+            self.komi_file.translations.insert(full_name.to_string(), text.to_string());
+            komi::save(&self.komi_file);
+            return;
+        }
+        self.komi_tr_busy.insert(full_name.to_string());
+        let (tx, rx) = channel();
+        self.komi_tr_rx = Some(rx);
+        let full = full_name.to_string();
+        let body = text.to_string();
+        let ui = ctx.clone();
+        std::thread::spawn(move || {
+            let ag = komi::agent();
+            let res = komi::translate(&ag, &body);
+            let _ = tx.send((full, res));
+            ui.request_repaint();
+        });
     }
 
     // ------------------------------------------------------------------ YunX（内嵌）
@@ -1624,7 +1760,9 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                     let cols = (((avail + gap) / (330.0 + gap)).floor() as usize).clamp(1, 4);
                     let cell_w = ((avail - gap * (cols - 1) as f32) / cols as f32).floor();
                     let mut clicked_install: Option<(String, String)> = None;
-                    let mut clicked_open: Option<String> = None;
+                    let mut clicked_download: Option<(String, String)> = None;
+                    let mut clicked_detail: Option<komi::Repo> = None;
+                    let mut clicked_translate: Option<(String, String)> = None;
                     for row in repos.chunks(cols) {
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = gap;
@@ -1635,40 +1773,72 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                                     .iter()
                                     .find(|x| x.full_name.eq_ignore_ascii_case(&r.full_name))
                                     .map(|x| x.version.clone());
-                                let busy = self.komi_busy.contains(&r.full_name);
-                                let mut do_install = false;
-                                let mut do_open = false;
+                                let busy = self.komi_busy.contains_key(&r.full_name);
+                                let tr_busy = self.komi_tr_busy.contains(&r.full_name);
+                                let has_translation = self.komi_file.translations.contains_key(&r.full_name);
+                                let translated = if self.komi_orig.contains(&r.full_name) {
+                                    None
+                                } else {
+                                    self.komi_file.translations.get(&r.full_name).cloned()
+                                };
+                                let mut act = KomiAct::default();
                                 ui.allocate_ui_with_layout(
                                     Vec2::new(cell_w, 0.0),
                                     Layout::top_down(Align::Min),
                                     |ui| {
                                         ui.set_width(cell_w);
                                         ui.set_max_width(cell_w);
-                                        let (a, b) =
-                                            komi_card(ui, &pal, cell_w, r, installed_ver.as_deref(), busy);
-                                        do_install = a;
-                                        do_open = b;
+                                        act = komi_card(
+                                            ui,
+                                            &pal,
+                                            cell_w,
+                                            r,
+                                            installed_ver.as_deref(),
+                                            busy,
+                                            translated.as_deref(),
+                                            tr_busy,
+                                        );
                                     },
                                 );
-                                if do_install {
+                                if act.install {
                                     clicked_install = Some((r.full_name.clone(), r.name.clone()));
                                 }
-                                if do_open {
-                                    clicked_open = Some(r.html_url.clone());
+                                if act.download {
+                                    clicked_download = Some((r.full_name.clone(), r.name.clone()));
+                                }
+                                if act.detail {
+                                    clicked_detail = Some(r.clone());
+                                }
+                                if act.translate {
+                                    if has_translation {
+                                        if self.komi_orig.contains(&r.full_name) {
+                                            self.komi_orig.remove(&r.full_name);
+                                        } else {
+                                            self.komi_orig.insert(r.full_name.clone());
+                                        }
+                                    } else {
+                                        clicked_translate = Some((r.full_name.clone(), r.description.clone()));
+                                    }
                                 }
                             }
                         });
                         ui.add_space(gap - 4.0);
                     }
                     if let Some((full, name)) = clicked_install {
-                        self.komi_install(ctx, &full, &name);
+                        self.komi_install(ctx, &full, &name, false);
                     }
-                    if let Some(u) = clicked_open {
-                        util::open_url(&u);
+                    if let Some((full, name)) = clicked_download {
+                        self.komi_install(ctx, &full, &name, true);
+                    }
+                    if let Some(repo) = clicked_detail {
+                        self.komi_open_detail(ctx, repo);
+                    }
+                    if let Some((full, desc)) = clicked_translate {
+                        self.komi_translate(ctx, &full, &desc);
                     }
                     ui.add_space(2.0);
                     ui.label(reg(
-                        "提示：来源为 GitHub 公开仓库；「安装最新版」会自动挑选 Windows 的 .msi / .exe / .zip，并用多线程 + 镜像加速下载后启动安装。若卡片显示「内置推荐」，说明 GitHub 匿名 API 已限流，已自动回退到内置推荐列表（填 GitHub 令牌可恢复实时搜索）。",
+                        "提示：来源为 GitHub 公开仓库；「安装最新版」自动挑选 Windows 安装包并多线程加速下载后启动安装；「下载」只保存不运行；「详情」查看 Release 说明与全部资产；「翻译」把英文简介译为中文（MyMemory 免费接口，译文缓存在本机）。若卡片显示「内置推荐」，说明 GitHub 匿名 API 已限流，已自动回退到内置推荐列表（填 GitHub 令牌可恢复实时搜索）。",
                         11.5,
                         pal.muted,
                     ));
@@ -1747,7 +1917,7 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
             util::open_url(&u);
         }
         if let Some((full, name)) = upd {
-            self.komi_install(ctx, &full, &name);
+            self.komi_install(ctx, &full, &name, false);
         }
     }
 
@@ -1784,6 +1954,19 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                         pill(ui, "夸克分享", pal.ok_bg, pal.ok);
                         pill(ui, "GitHub", pal.ok_bg, pal.ok);
                         pill(ui, "直链", pal.ok_bg, pal.ok);
+                        let logged = yunx::is_logged_in();
+                        if button_w(
+                            ui,
+                            &pal,
+                            if logged { "云盘已登录" } else { "登录云盘" },
+                            if logged { Btn::Ghost } else { Btn::Soft },
+                            96.0,
+                        )
+                        .clicked()
+                        {
+                            self.pan_login_open = true;
+                            self.pan_cookie_edit = self.pan_login.quark_cookie.clone();
+                        }
                     });
                 });
             });
@@ -1847,6 +2030,29 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                                 ui.label(reg(format!("共 {} 项", files.len()), 12.0, pal.muted));
                             });
                         });
+                        if !yunx::is_logged_in() {
+                            egui::Frame::new()
+                                .fill(pal.sky_bg)
+                                .corner_radius(CornerRadius::same(10))
+                                .inner_margin(Margin::same(8))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        pill(ui, "未登录", pal.sky_bg, pal.sky);
+                                        ui.label(reg(
+                                            "夸克匿名解析通常只能列出文件；登录夸克云盘（填入 Cookie）后可直接解析下载直链。",
+                                            11.5,
+                                            pal.text2,
+                                        ));
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if button_w(ui, &pal, "去登录", Btn::Soft, 72.0).clicked() {
+                                                self.pan_login_open = true;
+                                                self.pan_cookie_edit = self.pan_login.quark_cookie.clone();
+                                            }
+                                        });
+                                    });
+                                });
+                        }
                         if !error.is_empty() {
                             egui::Frame::new()
                                 .fill(pal.danger_bg)
@@ -1889,7 +2095,7 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
             }
             ui.add_space(4.0);
             ui.label(reg(
-                "说明：夸克分享走匿名接口，可列出文件；若夸克拒绝下发直链（需要登录 Cookie），请点「打开分享页 ↗」在网页端下载。其他网盘（百度 / 115 / 123 / 139 / 迅雷 / 蓝奏云 / 光鸭）与磁力链接暂未内嵌解析，会提示打开原链接。",
+                "说明：云盘登录目前支持夸克（在「登录云盘」里粘贴浏览器 Cookie，只保存在本机 pan_login.json）；登录后夸克分享可直接解析下载直链，未登录时匿名接口通常只能列出文件，可点「打开分享页 ↗」在网页端下载。其他网盘（百度 / 115 / 123 / 139 / 迅雷 / 蓝奏云 / 光鸭）与磁力链接暂未内嵌解析，会提示打开原链接；直链与 GitHub 链接始终可用分片并发 + 断点续传。",
                 11.5,
                 pal.muted,
             ));
@@ -2987,6 +3193,299 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
         }
     }
 
+// ------------------------------------------------------------------ Komi Store 详情
+    fn komi_detail_modal(&mut self, ctx: &egui::Context) {
+        let pal = self.pal.clone();
+        let Some((repo, state)) = self.komi_detail.clone() else {
+            return;
+        };
+        let mut close = false;
+        let mut open_gh = false;
+        let mut do_translate = false;
+        let mut do_install: Option<(String, String, String, komi::Asset)> = None;
+        let mut do_download: Option<(String, String, komi::Asset)> = None;
+        let translated = self.komi_file.translations.get(&repo.full_name).cloned();
+        let tr_busy = self.komi_tr_busy.contains(&repo.full_name);
+        egui::Modal::new(egui::Id::new("komi_detail_modal")).show(ctx, |ui| {
+            ui.set_width(720.0);
+            ui.horizontal(|ui| {
+                let (c0, c1) = pal.chip[2];
+                cat_chip(ui, &cat_char(&repo.name), c0, c1, 40.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.horizontal(|ui| {
+                        ui.label(bold(repo.name.clone(), 18.0, pal.text));
+                        if repo.stars > 0 {
+                            pill(ui, &format!("★ {}", komi::fmt_stars(repo.stars)), pal.warn_bg, pal.warn);
+                        }
+                        if !repo.language.is_empty() {
+                            let (bg, fg) = pal.chip[1];
+                            pill(ui, &repo.language, bg, fg);
+                        }
+                    });
+                    ui.label(mono(repo.full_name.clone(), 11.5, pal.muted));
+                });
+            });
+            ui.add_space(6.0);
+            let shown_desc = if let Some(t) = &translated { t.clone() } else { repo.description.clone() };
+            egui::Frame::new()
+                .fill(pal.panel_hover)
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    if shown_desc.trim().is_empty() {
+                        ui.label(reg("（该仓库没有填写简介）", 12.0, pal.muted));
+                    } else {
+                        ui.add(egui::Label::new(reg(shown_desc.clone(), 12.5, pal.text2)).wrap());
+                    }
+                    if translated.is_some() {
+                        ui.add_space(2.0);
+                        ui.add(egui::Label::new(reg(format!("原文：{}", repo.description), 11.0, pal.muted)).wrap());
+                    }
+                });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if !repo.topics.is_empty() {
+                    for (i, t) in repo.topics.iter().take(5).enumerate() {
+                        let (bg, fg) = pal.chip[(i + 3) % 8];
+                        pill(ui, &format!("#{}", shorten(t, 16)), bg, fg);
+                    }
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if button(ui, &pal, "关闭", Btn::Ghost).clicked() {
+                        close = true;
+                    }
+                    if button(ui, &pal, "GitHub ↗", Btn::Soft).clicked() {
+                        open_gh = true;
+                    }
+                    let tl = if tr_busy {
+                        "翻译中…"
+                    } else if translated.is_some() {
+                        "重新翻译"
+                    } else {
+                        "翻译简介"
+                    };
+                    if button(ui, &pal, tl, Btn::Ghost).clicked() && !tr_busy {
+                        do_translate = true;
+                    }
+                    if !repo.pushed_at.is_empty() {
+                        ui.label(reg(
+                            format!("更新于 {}", repo.pushed_at.chars().take(10).collect::<String>()),
+                            11.0,
+                            pal.muted,
+                        ));
+                    }
+                });
+            });
+            ui.add_space(8.0);
+            ui.label(bold("最新 Release", 13.5, pal.text));
+            ui.add_space(4.0);
+            match &state {
+                KomiDetailState::Loading => {
+                    ui.horizontal(|ui| {
+                        pill(ui, "加载中", pal.sky_bg, pal.sky);
+                        ui.label(reg("正在获取最新 Release 与资产列表…", 12.0, pal.muted));
+                    });
+                }
+                KomiDetailState::Done(Err(e)) => {
+                    egui::Frame::new()
+                        .fill(pal.warn_bg)
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.add(egui::Label::new(reg(format!("读取 Release 失败：{}", e), 12.0, pal.warn)).wrap());
+                        });
+                }
+                KomiDetailState::Done(Ok(rel)) => {
+                    ui.horizontal(|ui| {
+                        pill(ui, &format!("v{}", rel.display_ver().trim_start_matches('v')), pal.accent_bg, pal.accent);
+                        if !rel.published_at.is_empty() {
+                            ui.label(reg(
+                                format!("发布于 {}", rel.published_at.chars().take(10).collect::<String>()),
+                                11.5,
+                                pal.muted,
+                            ));
+                        }
+                        ui.label(reg(format!("{} 个资产", rel.assets.len()), 11.5, pal.muted));
+                        if !rel.html_url.is_empty() && button(ui, &pal, "Release 页面 ↗", Btn::Ghost).clicked() {
+                            util::open_url(&rel.html_url);
+                        }
+                    });
+                    if !rel.body.trim().is_empty() {
+                        egui::Frame::new()
+                            .fill(pal.panel_hover)
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::same(10))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ScrollArea::vertical().max_height(110.0).id_salt("komi_rel_body").show(ui, |ui| {
+                                    ui.add(egui::Label::new(reg(shorten(rel.body.trim(), 900), 12.0, pal.text2)).wrap());
+                                });
+                            });
+                    }
+                    ui.add_space(4.0);
+                    let pick = komi::pick_asset(&rel.assets);
+                    let assets = rel.assets.clone();
+                    let busy = self.komi_busy.contains_key(&repo.full_name);
+                    ScrollArea::vertical().max_height(230.0).id_salt("komi_rel_assets").show(ui, |ui| {
+                        for (i, a) in assets.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                let mut l = shorten(&a.name, 44);
+                                if pick == Some(i) {
+                                    l = format!("★ {}", l);
+                                }
+                                ui.add(
+                                    egui::Label::new(mono(
+                                        l,
+                                        12.0,
+                                        if pick == Some(i) { pal.accent } else { pal.text },
+                                    ))
+                                    .truncate(),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if button_w(ui, &pal, "下载", Btn::Soft, 64.0).clicked() && !busy {
+                                        do_download = Some((repo.name.clone(), rel.display_ver(), a.clone()));
+                                    }
+                                    if button_w(ui, &pal, "安装", Btn::Primary, 64.0).clicked() && !busy {
+                                        do_install =
+                                            Some((repo.full_name.clone(), repo.name.clone(), rel.display_ver(), a.clone()));
+                                    }
+                                    if a.size > 0 {
+                                        ui.label(reg(util::fmt_bytes(a.size), 11.0, pal.muted));
+                                    }
+                                });
+                            });
+                            ui.separator();
+                        }
+                    });
+                    ui.label(reg(
+                        "★ 为自动推荐给 Windows 的安装包（.msi > .exe > .zip）；「下载」只保存到下载目录，「安装」完成后自动启动安装器并记录到已安装。",
+                        11.0,
+                        pal.muted,
+                    ));
+                }
+            }
+        });
+        if open_gh {
+            util::open_url(&repo.html_url);
+        }
+        if do_translate {
+            self.komi_translate(ctx, &repo.full_name, &repo.description);
+        }
+        if let Some((full, name, ver, asset)) = do_install {
+            self.komi_submit_asset(&full, &name, &ver, &asset, false);
+        }
+        if let Some((name, ver, asset)) = do_download {
+            self.komi_submit_asset(&repo.full_name, &name, &ver, &asset, true);
+        }
+        if close {
+            self.komi_detail = None;
+        }
+    }
+
+    // ------------------------------------------------------------------ 云盘登录（夸克 Cookie）
+    fn pan_login_modal(&mut self, ctx: &egui::Context) {
+        if !self.pan_login_open {
+            return;
+        }
+        let pal = self.pal.clone();
+        let mut close = false;
+        let mut save = false;
+        let mut clear = false;
+        let mut open_web = false;
+        let logged = yunx::is_logged_in();
+        let busy = self.pan_verify_busy;
+        egui::Modal::new(egui::Id::new("pan_login_modal")).show(ctx, |ui| {
+            ui.set_width(620.0);
+            ui.horizontal(|ui| {
+                ui.label(bold("登录云盘", 18.0, pal.text));
+                pill(
+                    ui,
+                    if logged { "夸克：已登录" } else { "夸克：未登录" },
+                    if logged { pal.ok_bg } else { pal.panel_hover },
+                    if logged { pal.ok } else { pal.muted },
+                );
+            });
+            ui.label(reg(
+                "目前支持夸克网盘。登录后可在「YunX 下载」里解析夸克分享的下载直链；Cookie 仅保存在本机 %APPDATA%\\SoftwareHub\\pan_login.json。",
+                12.0,
+                pal.muted,
+            ));
+            ui.add_space(6.0);
+            egui::Frame::new()
+                .fill(pal.panel_hover)
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(bold("如何获取 Cookie", 12.5, pal.text));
+                    ui.label(reg(
+                        "1. 点下方「打开夸克网盘 ↗」，用手机 App 扫码登录 pan.quark.cn\n2. 按 F12 打开开发者工具 → Network（网络）→ 刷新页面 → 点任意 drive-pc.quark.cn 请求\n3. 在 Request Headers 里复制 Cookie 这一整行的值，粘贴到下面",
+                        11.5,
+                        pal.text2,
+                    ));
+                });
+            ui.add_space(6.0);
+            ui.add(
+                egui::TextEdit::multiline(&mut self.pan_cookie_edit)
+                    .desired_rows(4)
+                    .hint_text("粘贴夸克 Cookie（包含 __pus=…; __puus=… 等）")
+                    .desired_width(f32::INFINITY),
+            );
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if button(ui, &pal, if busy { "校验中…" } else { "保存并校验" }, Btn::Primary).clicked() && !busy {
+                    save = true;
+                }
+                if button(ui, &pal, "清除登录", Btn::Ghost).clicked() {
+                    clear = true;
+                }
+                if button(ui, &pal, "打开夸克网盘 ↗", Btn::Soft).clicked() {
+                    open_web = true;
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if button(ui, &pal, "关闭", Btn::Ghost).clicked() {
+                        close = true;
+                    }
+                });
+            });
+        });
+        if open_web {
+            util::open_url("https://pan.quark.cn/");
+        }
+        if clear {
+            self.pan_login = yunx::PanLogin::default();
+            yunx::save_login(&self.pan_login);
+            self.pan_cookie_edit.clear();
+            self.toast("已清除云盘登录信息", ToastKind::Info);
+        }
+        if save {
+            let ck = self.pan_cookie_edit.trim().to_string();
+            if ck.is_empty() {
+                self.toast("请先粘贴 Cookie", ToastKind::Warn);
+            } else {
+                self.pan_login = yunx::PanLogin { quark_cookie: ck };
+                yunx::save_login(&self.pan_login);
+                self.pan_verify_busy = true;
+                let (tx, rx) = channel();
+                self.pan_verify_rx = Some(rx);
+                let ui = ctx.clone();
+                std::thread::spawn(move || {
+                    let ag = yunx::browser_agent();
+                    let res = yunx::verify_quark_login(&ag);
+                    let _ = tx.send(res);
+                    ui.request_repaint();
+                });
+                self.toast("已保存夸克 Cookie，正在校验…", ToastKind::Info);
+            }
+        }
+        if close {
+            self.pan_login_open = false;
+        }
+    }
+
     // ------------------------------------------------------------------ 提示条
     fn toasts_ui(&mut self, ctx: &egui::Context) {
         if self.toasts.is_empty() {
@@ -3321,7 +3820,7 @@ fn card_button(ui: &mut Ui, pal: &Palette, label: &str, kind: Btn, w: f32) -> eg
     ui.add_sized([w, CARD_BTN_H], b)
 }
 
-/// Komi Store 卡片：统一尺寸，返回 (点击安装, 点击打开 GitHub)
+/// Komi Store 卡片：统一尺寸（信息区 112 + 2×2 等宽按钮），返回点击动作
 fn komi_card(
     ui: &mut Ui,
     pal: &Palette,
@@ -3329,9 +3828,11 @@ fn komi_card(
     r: &komi::Repo,
     installed: Option<&str>,
     busy: bool,
-) -> (bool, bool) {
-    let mut do_install = false;
-    let mut do_open = false;
+    translated: Option<&str>,
+    tr_busy: bool,
+) -> KomiAct {
+    let mut act = KomiAct::default();
+    let has_tr = tr_busy || translated.is_some();
     egui::Frame::new()
         .fill(pal.panel)
         .stroke(Stroke::new(1.0, pal.border))
@@ -3370,12 +3871,17 @@ fn komi_card(
                 });
                 let desc = if r.description.is_empty() {
                     "（没有描述）".to_string()
+                } else if let Some(t) = translated {
+                    shorten(t, 58)
                 } else {
                     shorten(&r.description, 58)
                 };
                 ui.add(egui::Label::new(reg(desc, 11.5, pal.text2)).wrap());
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
+                    if translated.is_some() {
+                        pill(ui, "中文", pal.accent_bg, pal.accent);
+                    }
                     if !r.language.is_empty() {
                         let (bg, fg) = pal.chip[1];
                         pill(ui, &r.language, bg, fg);
@@ -3390,27 +3896,48 @@ fn komi_card(
                 });
             });
             let col_w = ((inner_w - CARD_BTN_GAP) / 2.0).floor();
+            let install_label = if busy {
+                "解析资产…"
+            } else if installed.is_some() {
+                "更新 / 重装"
+            } else {
+                "安装最新版"
+            };
+            ui.add_space(CARD_BTN_GAP);
             ui.horizontal(|ui| {
                 ui.set_width(inner_w);
                 ui.set_max_width(inner_w);
                 ui.spacing_mut().item_spacing.x = CARD_BTN_GAP;
                 ui.spacing_mut().button_padding = Vec2::new(4.0, 4.0);
-                let label = if busy {
-                    "解析资产…"
-                } else if installed.is_some() {
-                    "更新 / 重装"
-                } else {
-                    "安装最新版"
-                };
-                if card_button(ui, pal, label, Btn::Primary, col_w).clicked() && !busy {
-                    do_install = true;
+                if card_button(ui, pal, install_label, Btn::Primary, col_w).clicked() && !busy {
+                    act.install = true;
                 }
-                if card_button(ui, pal, "GitHub ↗", Btn::Ghost, col_w).clicked() {
-                    do_open = true;
+                if card_button(ui, pal, "下载", Btn::Soft, col_w).clicked() && !busy {
+                    act.download = true;
+                }
+            });
+            ui.add_space(CARD_BTN_GAP);
+            let tr_label = if tr_busy {
+                "翻译中…"
+            } else if has_tr {
+                if translated.is_some() { "原文" } else { "译文" }
+            } else {
+                "翻译"
+            };
+            ui.horizontal(|ui| {
+                ui.set_width(inner_w);
+                ui.set_max_width(inner_w);
+                ui.spacing_mut().item_spacing.x = CARD_BTN_GAP;
+                ui.spacing_mut().button_padding = Vec2::new(4.0, 4.0);
+                if card_button(ui, pal, "详情", Btn::Ghost, col_w).clicked() {
+                    act.detail = true;
+                }
+                if card_button(ui, pal, tr_label, Btn::Ghost, col_w).clicked() && !tr_busy {
+                    act.translate = true;
                 }
             });
         });
-    (do_install, do_open)
+    act
 }
 
 fn nav_item(ui: &mut Ui, pal: &Palette, selected: bool, label: &str, trailing: &str, dot: Color32, _small: bool) -> bool {
@@ -3570,6 +4097,37 @@ impl eframe::App for App {
                     }
                 }
                 KomiRes::Release { full_name, res } => self.komi_apply_release(full_name, res),
+                KomiRes::Detail { full_name, res } => {
+                    if let Some((repo, _)) = &self.komi_detail {
+                        if repo.full_name.eq_ignore_ascii_case(&full_name) {
+                            self.komi_detail = Some((repo.clone(), KomiDetailState::Done(res)));
+                        }
+                    }
+                }
+            }
+        }
+        // 简介翻译结果
+        let tr_res = self.komi_tr_rx.as_ref().and_then(|rx| rx.try_recv().ok());
+        if let Some((full_name, res)) = tr_res {
+            self.komi_tr_rx = None;
+            self.komi_tr_busy.remove(&full_name);
+            match res {
+                Ok(text) => {
+                    self.komi_file.translations.insert(full_name.clone(), text);
+                    self.komi_orig.remove(&full_name);
+                    komi::save(&self.komi_file);
+                }
+                Err(e) => self.toast(format!("翻译失败：{}", e), ToastKind::Err),
+            }
+        }
+        // 云盘 Cookie 校验结果
+        let pv = self.pan_verify_rx.as_ref().and_then(|rx| rx.try_recv().ok());
+        if let Some(res) = pv {
+            self.pan_verify_rx = None;
+            self.pan_verify_busy = false;
+            match res {
+                Ok(nick) => self.toast(format!("云盘登录校验通过：{}", nick), ToastKind::Ok),
+                Err(e) => self.toast(format!("云盘 Cookie 校验未通过：{}", e), ToastKind::Err),
             }
         }
         let q_res = self.yunx_rx.as_ref().and_then(|rx| rx.try_recv().ok());
@@ -3649,6 +4207,8 @@ impl eframe::App for App {
         if self.update_open {
             self.update_modal(ctx);
         }
+        self.komi_detail_modal(ctx);
+        self.pan_login_modal(ctx);
         self.toasts_ui(ctx);
 
         let busy = self.scanning
@@ -3657,8 +4217,11 @@ impl eframe::App for App {
             || matches!(self.update_state, UpdateState::Checking)
             || matches!(self.komi_feed, KomiFeed::Loading)
             || !self.komi_busy.is_empty()
+            || !self.komi_tr_busy.is_empty()
+            || matches!(self.komi_detail, Some((_, KomiDetailState::Loading)))
             || matches!(self.yunx_state, YunxUi::Parsing(_))
-            || self.yunx_resolving.is_some();
+            || self.yunx_resolving.is_some()
+            || self.pan_verify_busy;
         ctx.request_repaint_after(Duration::from_millis(if busy { 200 } else { 500 }));
     }
 }

@@ -161,6 +161,94 @@ pub struct QuarkCtx {
     pub stoken: String,
 }
 
+// ----------------------------------------------------------------------------
+// 云盘登录（Cookie 方式，目前用于夸克：登录后可解析下载直链）
+// ----------------------------------------------------------------------------
+static PAN_COOKIE: std::sync::OnceLock<Mutex<String>> = std::sync::OnceLock::new();
+
+fn cookie_cell() -> &'static Mutex<String> {
+    PAN_COOKIE.get_or_init(|| Mutex::new(String::new()))
+}
+
+/// 设置当前夸克 Cookie（内存态，供 API 请求附带）
+pub fn set_cookie(c: &str) {
+    let cleaned = c.replace(['\r', '\n'], " ").trim().to_string();
+    if let Ok(mut g) = cookie_cell().lock() {
+        *g = cleaned;
+    }
+}
+
+pub fn cookie() -> String {
+    cookie_cell().lock().map(|g| g.clone()).unwrap_or_default()
+}
+
+pub fn is_logged_in() -> bool {
+    !cookie().is_empty()
+}
+
+/// 云盘登录信息（只保存在本机 `%APPDATA%\SoftwareHub\pan_login.json`）
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PanLogin {
+    pub quark_cookie: String,
+}
+
+fn pan_login_path() -> PathBuf {
+    crate::util::appdata_dir().join("pan_login.json")
+}
+
+pub fn load_login() -> PanLogin {
+    let l: PanLogin = fs::read_to_string(pan_login_path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    set_cookie(&l.quark_cookie);
+    l
+}
+
+pub fn save_login(l: &PanLogin) {
+    let cleaned = l.quark_cookie.replace(['\r', '\n'], " ").trim().to_string();
+    let mut saved = l.clone();
+    saved.quark_cookie = cleaned;
+    set_cookie(&saved.quark_cookie);
+    if let Ok(s) = serde_json::to_string_pretty(&saved) {
+        let _ = fs::write(pan_login_path(), s);
+    }
+}
+
+/// 校验 Cookie 是否可用：调用夸克账号信息接口，成功返回昵称/手机号掩码
+pub fn verify_quark_login(agent: &ureq::Agent) -> Result<String, String> {
+    let ck = cookie();
+    if ck.is_empty() {
+        return Err("还没有填写夸克 Cookie".into());
+    }
+    let url = "https://pan.quark.cn/account/info?fr=pc&platform=pc";
+    let resp = agent
+        .get(url)
+        .set("Accept", "application/json, text/plain, */*")
+        .set("Referer", "https://pan.quark.cn/")
+        .set("Cookie", &ck)
+        .call()
+        .map_err(|e| format!("请求夸克账号信息失败: {}", e))?;
+    let body = resp.into_string().map_err(|e| format!("读取响应失败: {}", e))?;
+    let v: serde_json::Value = serde_json::from_str(&body).map_err(|e| format!("解析账号信息失败: {}", e))?;
+    let ok = v.get("status").and_then(|x| x.as_i64()).map(|s| s == 200).unwrap_or(false) || v.get("success").is_some();
+    if !ok {
+        return Err(format!(
+            "夸克未认可该 Cookie（{}）",
+            v.get("message").and_then(|x| x.as_str()).unwrap_or("可能已过期，请重新复制")
+        ));
+    }
+    let d = v.get("data").cloned().unwrap_or(serde_json::Value::Null);
+    let nick = d
+        .get("nickname")
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.is_empty())
+        .or_else(|| d.get("mobile").and_then(|x| x.as_str()))
+        .unwrap_or("已登录");
+    Ok(nick.to_string())
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct PanFile {
     pub fid: String,
@@ -207,21 +295,28 @@ fn quark_msg(v: &serde_json::Value) -> String {
 
 fn quark_req(agent: &ureq::Agent, method: &str, path_query: &str, body: Option<&serde_json::Value>) -> Result<serde_json::Value, String> {
     let url = format!("{}{}", QUARK_API, path_query);
+    let ck = cookie();
     let req = if method == "POST" {
-        let r = agent
+        let mut r = agent
             .post(&url)
             .set("Content-Type", "application/json;charset=UTF-8")
             .set("Accept", "application/json, text/plain, */*")
             .set("Referer", "https://pan.quark.cn/")
             .set("Origin", "https://pan.quark.cn");
+        if !ck.is_empty() {
+            r = r.set("Cookie", &ck);
+        }
         let payload = body.map(|b| b.to_string()).unwrap_or_else(|| "{}".to_string());
         r.send_string(&payload)
     } else {
-        agent
+        let mut r = agent
             .get(&url)
             .set("Accept", "application/json, text/plain, */*")
-            .set("Referer", "https://pan.quark.cn/")
-            .call()
+            .set("Referer", "https://pan.quark.cn/");
+        if !ck.is_empty() {
+            r = r.set("Cookie", &ck);
+        }
+        r.call()
     };
     match req {
         Ok(resp) => {

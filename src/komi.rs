@@ -67,6 +67,46 @@ pub struct InstalledItem {
 #[serde(default)]
 pub struct KomiFile {
     pub installed: Vec<InstalledItem>,
+    /// 简介中文翻译缓存：full_name -> 译文
+    pub translations: std::collections::HashMap<String, String>,
+}
+
+/// 调用 MyMemory 免费翻译接口把英文简介译成简体中文（已含中文则直接返回）
+pub fn translate(agent: &ureq::Agent, text: &str) -> Result<String, String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Err("没有可翻译的简介".into());
+    }
+    if t.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)) {
+        return Ok(t.to_string());
+    }
+    let clipped: String = t.chars().take(480).collect();
+    let url = format!(
+        "https://api.mymemory.translated.net/get?q={}&langpair=en|zh-CN",
+        urlenc(&clipped)
+    );
+    let resp = match agent.get(&url).call() {
+        Ok(r) => r,
+        Err(e) => return Err(format!("翻译服务连接失败: {}", e)),
+    };
+    let body = resp.into_string().map_err(|e| format!("读取翻译结果失败: {}", e))?;
+    let v: serde_json::Value = serde_json::from_str(&body).map_err(|e| format!("翻译结果解析失败: {}", e))?;
+    let status = v.get("responseStatus").and_then(|x| x.as_i64()).unwrap_or(0);
+    let out = v
+        .get("responseData")
+        .and_then(|d| d.get("translatedText"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if status != 200 && status != 0 {
+        let detail = v.get("responseDetails").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        return Err(format!("翻译服务返回 {}：{}", status, detail));
+    }
+    if out.is_empty() || out.to_uppercase().contains("MYMEMORY WARNING") {
+        return Err("翻译服务额度已用尽或返回为空，请稍后再试".into());
+    }
+    Ok(out)
 }
 
 pub fn load() -> KomiFile {
