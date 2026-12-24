@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 pub const ICON_RGBA: &[u8] = include_bytes!("../assets/icon_256.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.4.0";
+pub const VERSION: &str = "1.4.1";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
@@ -1046,49 +1046,20 @@ impl App {
                     new_cat = Some(Some(id));
                 }
 
-                // 底部：主题切换 + 设置
+                // 底部：仅保留设置入口（主题切换、下载与加速、项目仓库/检查新版都在设置弹窗内）
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                     ui.add_space(2.0);
-                    if button(ui, &pal, "设置与加速", Btn::Ghost).clicked() {
+                    let newer = self.update_state.newer().map(|i| i.version.clone());
+                    let (label, kind) = match &newer {
+                        Some(v) => (format!("设置 · 发现新版 v{}", v), Btn::Soft),
+                        None => ("设置".to_string(), Btn::Ghost),
+                    };
+                    let w = ui.available_width();
+                    if button_w(ui, &pal, &label, kind, w).clicked() {
                         self.settings_backup = self.settings.clone();
                         self.settings_open = true;
                     }
-                    ui.add_space(4.0);
-                    // 项目仓库 / 从 Gitee Release 检查新版
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        let w = (ui.available_width() - 4.0) / 2.0;
-                        let (up_label, up_kind) = match &self.update_state {
-                            UpdateState::Checking => ("检查中…".to_string(), Btn::Soft),
-                            _ if self.update_state.newer().is_some() => {
-                                (format!("新版 v{}", self.update_state.newer().map(|i| i.version.clone()).unwrap_or_default()), Btn::Warn)
-                            }
-                            _ => ("检查新版".to_string(), Btn::Ghost),
-                        };
-                        if button_w(ui, &pal, &up_label, up_kind, w).clicked() {
-                            if self.update_state.newer().is_some() {
-                                self.update_open = true;
-                            } else {
-                                self.start_update_check(ctx);
-                            }
-                        }
-                        if button_w(ui, &pal, "项目仓库 ↗", Btn::Ghost, w).clicked() {
-                            util::open_url(selfupdate::REPO_URL);
-                        }
-                    });
                     ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        let w = (ui.available_width() - 8.0) / 3.0;
-                        for (mode, label) in [("light", "浅色"), ("dark", "深色"), ("system", "跟随系统")] {
-                            if seg_button(ui, &pal, label, &self.settings.theme == mode, w) && self.settings.theme != mode {
-                                self.settings.theme = mode.to_string();
-                                self.save_settings();
-                                self.refresh_theme(ctx);
-                            }
-                        }
-                    });
-                    ui.label(reg("外观", 11.0, pal.muted));
                 });
 
                 if let Some(v) = new_view {
