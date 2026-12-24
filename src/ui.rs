@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 pub const ICON_RGBA: &[u8] = include_bytes!("../assets/icon_256.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.7.2";
+pub const VERSION: &str = "1.8.0";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
@@ -244,8 +244,10 @@ pub struct App {
     yunx_resolving: Option<String>,
     yunx_last_url: String,
     // 云盘登录（夸克 Cookie）
+    yunx_tab: usize,
     pan_login: yunx::PanLogin,
-    pan_login_open: bool,
+    /// 账号页当前正在编辑的平台 key（quark / uc / baidu / …）
+    pan_edit_platform: String,
     pan_cookie_edit: String,
     pan_verify_rx: Option<Receiver<Result<String, String>>>,
     pan_verify_busy: bool,
@@ -501,8 +503,9 @@ impl App {
             yunx_filename: String::new(),
             yunx_resolving: None,
             yunx_last_url: String::new(),
+            yunx_tab: 0,
             pan_login: yunx::load_login(),
-            pan_login_open: false,
+            pan_edit_platform: "quark".into(),
             pan_cookie_edit: String::new(),
             pan_verify_rx: None,
             pan_verify_busy: false,
@@ -530,7 +533,9 @@ impl App {
                 }
                 "--open-pan-login" => {
                     app.view = View::Yunx;
-                    app.pan_login_open = true;
+                    app.yunx_tab = 1;
+                    app.pan_edit_platform = "quark".into();
+                    app.pan_cookie_edit = app.pan_login.get("quark");
                 }
                 "--open-settings" => {
                     app.settings_open = true;
@@ -2004,6 +2009,26 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
     // ------------------------------------------------------------------ YunX（内嵌）
     fn yunx_view(&mut self, ctx: &egui::Context, ui: &mut Ui, pal: &Palette) {
         let pal = pal.clone();
+        // 两个页签：解析 / 账号
+        let plats = yunx::account_platforms();
+        let logged_n = self.pan_login.logged_count(&plats);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if seg_button(ui, &pal, "解析下载", self.yunx_tab == 0, 100.0) {
+                self.yunx_tab = 0;
+            }
+            let acc_label = if logged_n > 0 { format!("账号 ({})", logged_n) } else { "账号".to_string() };
+            if seg_button(ui, &pal, &acc_label, self.yunx_tab == 1, 100.0) {
+                self.yunx_tab = 1;
+            }
+        });
+        ui.add_space(6.0);
+        if self.yunx_tab == 1 {
+            ScrollArea::vertical().auto_shrink([false; 2]).id_salt("yunx_acc_scroll").show(ui, |ui| {
+                self.yunx_accounts_view(ctx, ui, &pal, &plats);
+            });
+            return;
+        }
         ScrollArea::vertical().auto_shrink([false; 2]).id_salt("yunx_scroll").show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             section_title(
@@ -2038,14 +2063,13 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                         if button_w(
                             ui,
                             &pal,
-                            if logged { "云盘已登录" } else { "登录云盘" },
+                            if logged { "云盘账号" } else { "登录云盘" },
                             if logged { Btn::Ghost } else { Btn::Soft },
                             96.0,
                         )
                         .clicked()
                         {
-                            self.pan_login_open = true;
-                            self.pan_cookie_edit = self.pan_login.quark_cookie.clone();
+                            self.yunx_tab = 1;
                         }
                     });
                 });
@@ -2126,8 +2150,7 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                                         ));
                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                             if button_w(ui, &pal, "去登录", Btn::Soft, 72.0).clicked() {
-                                                self.pan_login_open = true;
-                                                self.pan_cookie_edit = self.pan_login.quark_cookie.clone();
+                                                self.yunx_tab = 1;
                                             }
                                         });
                                     });
@@ -2175,7 +2198,7 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
             }
             ui.add_space(4.0);
             ui.label(reg(
-                "说明：云盘登录目前支持夸克（在「登录云盘」里粘贴浏览器 Cookie，只保存在本机 pan_login.json）；登录后夸克分享可直接解析下载直链，未登录时匿名接口通常只能列出文件，可点「打开分享页 ↗」在网页端下载。其他网盘（百度 / 115 / 123 / 139 / 迅雷 / 蓝奏云 / 光鸭）与磁力链接暂未内嵌解析，会提示打开原链接；直链与 GitHub 链接始终可用分片并发 + 断点续传。",
+                "说明：顶部切换「账号」页签可管理多平台云盘账号（夸克 / UC / 百度 / 123 / 115 / 迅雷 / 移动云盘 / 蓝奏云 / 光鸭，Cookie 只保存在本机 pan_login.json）；目前夸克已接入登录校验与直链解析，登录后夸克分享可直接解析下载直链，未登录时匿名接口通常只能列出文件，可点「打开分享页 ↗」在网页端下载；其余网盘 Cookie 先保存备用，解析暂未内嵌，会提示打开原链接；磁力链接需 BT 工具；直链与 GitHub 链接始终可用分片并发 + 断点续传。",
                 11.5,
                 pal.muted,
             ));
@@ -3647,106 +3670,186 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
         }
     }
 
-    // ------------------------------------------------------------------ 云盘登录（夸克 Cookie）
-    fn pan_login_modal(&mut self, ctx: &egui::Context) {
-        if !self.pan_login_open {
-            return;
-        }
-        let pal = self.pal.clone();
-        let mut close = false;
-        let mut save = false;
-        let mut clear = false;
-        let mut open_web = false;
-        let logged = yunx::is_logged_in();
-        let busy = self.pan_verify_busy;
-        egui::Modal::new(egui::Id::new("pan_login_modal")).show(ctx, |ui| {
-            ui.set_width(620.0);
-            ui.horizontal(|ui| {
-                ui.label(bold("登录云盘", 18.0, pal.text));
-                pill(
-                    ui,
-                    if logged { "夸克：已登录" } else { "夸克：未登录" },
-                    if logged { pal.ok_bg } else { pal.panel_hover },
-                    if logged { pal.ok } else { pal.muted },
-                );
-            });
+// ------------------------------------------------------------------ YunX 账号页签（多平台）
+    fn yunx_accounts_view(&mut self, ctx: &egui::Context, ui: &mut Ui, pal: &Palette, plats: &[yunx::AccountPlatform]) {
+        section_title(
+            ui,
+            pal,
+            "云盘账号",
+            "支持多平台账号（Cookie 方式，保存到本机 %APPDATA%\\SoftwareHub\\pan_login.json）；解析时会自动附带对应平台 Cookie",
+        );
+        ui.horizontal(|ui| {
+            pill(
+                ui,
+                &format!("已登录 {}/{}", self.pan_login.logged_count(plats), plats.len()),
+                pal.accent_bg,
+                pal.accent,
+            );
             ui.label(reg(
-                "目前支持夸克网盘。登录后可在「YunX 下载」里解析夸克分享的下载直链；Cookie 仅保存在本机 %APPDATA%\\SoftwareHub\\pan_login.json。",
-                12.0,
+                "目前夸克已接入校验与直链解析；其余平台先保存 Cookie 备用，解析暂未内嵌。",
+                11.5,
                 pal.muted,
             ));
-            ui.add_space(6.0);
+        });
+        ui.add_space(4.0);
+        let mut toggle: Option<String> = None;
+        let mut open_web: Option<&'static str> = None;
+        let mut clear_p: Option<String> = None;
+        let mut save_p: Option<(String, bool, String)> = None;
+        let mut cancel = false;
+        for p in plats {
+            let logged = self.pan_login.logged_in(p.key);
+            let editing = self.pan_edit_platform == p.key;
             egui::Frame::new()
-                .fill(pal.panel_hover)
-                .corner_radius(CornerRadius::same(10))
-                .inner_margin(Margin::same(10))
+                .fill(pal.panel)
+                .stroke(Stroke::new(
+                    if editing { 1.5 } else { 1.0 },
+                    if editing { pal.accent } else { pal.border },
+                ))
+                .corner_radius(CornerRadius::same(14))
+                .inner_margin(Margin::same(12))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(bold("如何获取 Cookie", 12.5, pal.text));
-                    ui.label(reg(
-                        "1. 点下方「打开夸克网盘 ↗」，用手机 App 扫码登录 pan.quark.cn\n2. 按 F12 打开开发者工具 → Network（网络）→ 刷新页面 → 点任意 drive-pc.quark.cn 请求\n3. 在 Request Headers 里复制 Cookie 这一整行的值，粘贴到下面",
-                        11.5,
-                        pal.text2,
-                    ));
-                });
-            ui.add_space(6.0);
-            ui.add(
-                egui::TextEdit::multiline(&mut self.pan_cookie_edit)
-                    .desired_rows(4)
-                    .hint_text("粘贴夸克 Cookie（包含 __pus=…; __puus=… 等）")
-                    .desired_width(f32::INFINITY),
-            );
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if button(ui, &pal, if busy { "校验中…" } else { "保存并校验" }, Btn::Primary).clicked() && !busy {
-                    save = true;
-                }
-                if button(ui, &pal, "清除登录", Btn::Ghost).clicked() {
-                    clear = true;
-                }
-                if button(ui, &pal, "打开夸克网盘 ↗", Btn::Soft).clicked() {
-                    open_web = true;
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if button(ui, &pal, "关闭", Btn::Ghost).clicked() {
-                        close = true;
+                    ui.horizontal(|ui| {
+                        let (c0, c1) = pal.chip[2];
+                        cat_chip(ui, &cat_char(p.label), c0, c1, 32.0);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.horizontal(|ui| {
+                                ui.label(bold(p.label, 14.0, pal.text));
+                                if logged {
+                                    pill(ui, "已登录", pal.ok_bg, pal.ok);
+                                } else {
+                                    pill(ui, "未登录", pal.panel_hover, pal.muted);
+                                }
+                                if p.embed {
+                                    pill(ui, "已接入解析", pal.accent_bg, pal.accent);
+                                } else {
+                                    pill(ui, "仅保存 Cookie", pal.panel_hover, pal.muted);
+                                }
+                            });
+                            ui.label(reg(
+                                if p.embed {
+                                    "登录后可解析该网盘分享的下载直链，支持在线校验 Cookie 是否有效"
+                                } else {
+                                    "该平台暂未内嵌解析，Cookie 先保存备用；请求该平台时会自动附带"
+                                },
+                                11.5,
+                                pal.muted,
+                            ));
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let btn = if editing {
+                                "收起"
+                            } else if logged {
+                                "修改"
+                            } else {
+                                "设置 Cookie"
+                            };
+                            let kind = if editing || logged { Btn::Ghost } else { Btn::Soft };
+                            if button_w(ui, pal, btn, kind, 96.0).clicked() {
+                                toggle = Some(p.key.to_string());
+                            }
+                            if button_w(ui, pal, "打开网页 ↗", Btn::Ghost, 92.0).clicked() {
+                                open_web = Some(p.web);
+                            }
+                            if logged && button_w(ui, pal, "清除", Btn::Ghost, 60.0).clicked() {
+                                clear_p = Some(p.key.to_string());
+                            }
+                        });
+                    });
+                    if editing {
+                        ui.add_space(8.0);
+                        egui::Frame::new()
+                            .fill(pal.panel_hover)
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::same(10))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(bold("如何获取 Cookie", 12.5, pal.text));
+                                ui.add(egui::Label::new(reg(p.hint, 11.5, pal.text2)).wrap());
+                            });
+                        ui.add_space(6.0);
+                        ui.add(
+                            egui::TextEdit::multiline(&mut self.pan_cookie_edit)
+                                .desired_rows(3)
+                                .hint_text(format!("粘贴{} Cookie…", p.label))
+                                .desired_width(f32::INFINITY),
+                        );
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            let busy = p.embed && self.pan_verify_busy;
+                            let save_label = if busy {
+                                "校验中…"
+                            } else if p.embed {
+                                "保存并校验"
+                            } else {
+                                "保存 Cookie"
+                            };
+                            if button(ui, pal, save_label, Btn::Primary).clicked() && !busy {
+                                save_p = Some((p.key.to_string(), p.embed, p.label.to_string()));
+                            }
+                            if button(ui, pal, "取消", Btn::Ghost).clicked() {
+                                cancel = true;
+                            }
+                        });
                     }
                 });
-            });
-        });
-        if open_web {
-            util::open_url("https://pan.quark.cn/");
+            ui.add_space(6.0);
         }
-        if clear {
-            self.pan_login = yunx::PanLogin::default();
+        if let Some(k) = toggle {
+            if self.pan_edit_platform == k {
+                self.pan_edit_platform.clear();
+            } else {
+                self.pan_edit_platform = k.clone();
+                self.pan_cookie_edit = self.pan_login.get(&k);
+            }
+        }
+        if let Some(w) = open_web {
+            util::open_url(w);
+        }
+        if cancel {
+            self.pan_edit_platform.clear();
+        }
+        if let Some(k) = clear_p {
+            let label = plats.iter().find(|p| p.key == k).map(|p| p.label).unwrap_or("");
+            self.pan_login.clear(&k);
             yunx::save_login(&self.pan_login);
-            self.pan_cookie_edit.clear();
-            self.toast("已清除云盘登录信息", ToastKind::Info);
+            if self.pan_edit_platform == k {
+                self.pan_cookie_edit.clear();
+            }
+            self.toast(format!("已清除 {} 登录信息", label), ToastKind::Info);
         }
-        if save {
+        if let Some((k, embed, label)) = save_p {
             let ck = self.pan_cookie_edit.trim().to_string();
             if ck.is_empty() {
                 self.toast("请先粘贴 Cookie", ToastKind::Warn);
             } else {
-                self.pan_login = yunx::PanLogin { quark_cookie: ck };
+                self.pan_login.set(&k, &ck);
                 yunx::save_login(&self.pan_login);
-                self.pan_verify_busy = true;
-                let (tx, rx) = channel();
-                self.pan_verify_rx = Some(rx);
-                let ui = ctx.clone();
-                std::thread::spawn(move || {
-                    let ag = yunx::browser_agent();
-                    let res = yunx::verify_quark_login(&ag);
-                    let _ = tx.send(res);
-                    ui.request_repaint();
-                });
-                self.toast("已保存夸克 Cookie，正在校验…", ToastKind::Info);
+                if embed {
+                    self.pan_verify_busy = true;
+                    let (tx, rx) = channel();
+                    self.pan_verify_rx = Some(rx);
+                    let ui_c = ctx.clone();
+                    std::thread::spawn(move || {
+                        let ag = yunx::browser_agent();
+                        let res = yunx::verify_quark_login(&ag);
+                        let _ = tx.send(res);
+                        ui_c.request_repaint();
+                    });
+                    self.toast(format!("已保存 {} Cookie，正在校验…", label), ToastKind::Info);
+                } else {
+                    self.toast(
+                        format!("已保存 {} Cookie（该平台暂不支持在线校验，解析时会附带发送）", label),
+                        ToastKind::Ok,
+                    );
+                }
             }
         }
-        if close {
-            self.pan_login_open = false;
-        }
     }
+
+    // ------------------------------------------------------------------ 提示条
 
     // ------------------------------------------------------------------ 提示条
     fn toasts_ui(&mut self, ctx: &egui::Context) {
@@ -4529,7 +4632,6 @@ impl eframe::App for App {
         if self.update_open {
             self.update_modal(ctx);
         }
-        self.pan_login_modal(ctx);
         self.toasts_ui(ctx);
 
         let busy = self.scanning

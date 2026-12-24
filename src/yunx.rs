@@ -162,35 +162,164 @@ pub struct QuarkCtx {
 }
 
 // ----------------------------------------------------------------------------
-// 云盘登录（Cookie 方式，目前用于夸克：登录后可解析下载直链）
+// 云盘账号（多平台，Cookie 方式；目前夸克已接入校验与直链解析，其余先保存 Cookie）
 // ----------------------------------------------------------------------------
-static PAN_COOKIE: std::sync::OnceLock<Mutex<String>> = std::sync::OnceLock::new();
+/// 账号页列出的云盘平台：key / 显示名 / 网页入口 / 是否已接入解析 / 获取 Cookie 提示
+pub struct AccountPlatform {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub web: &'static str,
+    pub embed: bool,
+    pub hint: &'static str,
+}
 
-fn cookie_cell() -> &'static Mutex<String> {
-    PAN_COOKIE.get_or_init(|| Mutex::new(String::new()))
+pub fn account_platforms() -> Vec<AccountPlatform> {
+    vec![
+        AccountPlatform {
+            key: "quark",
+            label: "夸克网盘",
+            web: "https://pan.quark.cn/",
+            embed: true,
+            hint: "F12 → Network → 刷新页面 → 点任意 drive-pc.quark.cn 请求 → 复制 Request Headers 里 Cookie 整行",
+        },
+        AccountPlatform {
+            key: "uc",
+            label: "UC 网盘",
+            web: "https://drive.uc.cn/",
+            embed: false,
+            hint: "F12 → Network → 刷新页面 → 点任意 drive.uc.cn 请求 → 复制 Request Headers 里 Cookie 整行",
+        },
+        AccountPlatform {
+            key: "baidu",
+            label: "百度网盘",
+            web: "https://pan.baidu.com/",
+            embed: false,
+            hint: "F12 → Network → 刷新页面 → 点任意 pan.baidu.com 请求 → 复制 Cookie 整行（含 BDUSS）",
+        },
+        AccountPlatform {
+            key: "123",
+            label: "123 云盘",
+            web: "https://www.123pan.com/",
+            embed: false,
+            hint: "F12 → Network → 刷新页面 → 点任意 123pan.com 请求 → 复制 Cookie 整行",
+        },
+        AccountPlatform {
+            key: "115",
+            label: "115 网盘",
+            web: "https://115.com/",
+            embed: false,
+            hint: "F12 → Network → 刷新页面 → 点任意 115.com 请求 → 复制 Cookie 整行",
+        },
+        AccountPlatform {
+            key: "xunlei",
+            label: "迅雷云盘",
+            web: "https://pan.xunlei.com/",
+            embed: false,
+            hint: "F12 → Network → 刷新页面 → 点任意 pan.xunlei.com 请求 → 复制 Cookie 整行",
+        },
+        AccountPlatform {
+            key: "139",
+            label: "移动云盘",
+            web: "https://yun.139.com/",
+            embed: false,
+            hint: "F12 → Network → 刷新页面 → 点任意 yun.139.com 请求 → 复制 Cookie 整行",
+        },
+        AccountPlatform {
+            key: "lanzou",
+            label: "蓝奏云",
+            web: "https://www.lanzou.com/",
+            embed: false,
+            hint: "F12 → Network → 刷新页面 → 点任意 lanzou 请求 → 复制 Cookie 整行",
+        },
+        AccountPlatform {
+            key: "guangya",
+            label: "光鸭云盘",
+            web: "https://www.guangyapan.com/",
+            embed: false,
+            hint: "F12 → Network → 刷新页面 → 点任意光鸭请求 → 复制 Cookie 整行",
+        },
+    ]
+}
+
+static PAN_COOKIES: std::sync::OnceLock<Mutex<std::collections::HashMap<String, String>>> = std::sync::OnceLock::new();
+
+fn cookies_cell() -> &'static Mutex<std::collections::HashMap<String, String>> {
+    PAN_COOKIES.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+/// 读取某平台已保存的 Cookie（内存态，供 API 请求附带）
+pub fn pan_cookie(key: &str) -> String {
+    cookies_cell()
+        .lock()
+        .ok()
+        .and_then(|g| g.get(key).cloned())
+        .unwrap_or_default()
+}
+
+pub fn set_pan_cookie(key: &str, c: &str) {
+    let cleaned = c.replace(['\r', '\n'], " ").trim().to_string();
+    if let Ok(mut g) = cookies_cell().lock() {
+        if cleaned.is_empty() {
+            g.remove(key);
+        } else {
+            g.insert(key.to_string(), cleaned);
+        }
+    }
 }
 
 /// 设置当前夸克 Cookie（内存态，供 API 请求附带）
 pub fn set_cookie(c: &str) {
-    let cleaned = c.replace(['\r', '\n'], " ").trim().to_string();
-    if let Ok(mut g) = cookie_cell().lock() {
-        *g = cleaned;
-    }
+    set_pan_cookie("quark", c);
 }
 
 pub fn cookie() -> String {
-    cookie_cell().lock().map(|g| g.clone()).unwrap_or_default()
+    pan_cookie("quark")
 }
 
 pub fn is_logged_in() -> bool {
     !cookie().is_empty()
 }
 
-/// 云盘登录信息（只保存在本机 `%APPDATA%\SoftwareHub\pan_login.json`）
+/// 云盘登录信息（多平台 Cookie，只保存在本机 `%APPDATA%\SoftwareHub\pan_login.json`）
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PanLogin {
+    /// 兼容旧版单平台字段（夸克）
     pub quark_cookie: String,
+    /// 平台 key -> Cookie（key 见 `account_platforms()`）
+    pub cookies: std::collections::HashMap<String, String>,
+}
+
+impl PanLogin {
+    pub fn get(&self, key: &str) -> String {
+        if key == "quark" && !self.quark_cookie.trim().is_empty() {
+            return self.quark_cookie.clone();
+        }
+        self.cookies.get(key).cloned().unwrap_or_default()
+    }
+    pub fn set(&mut self, key: &str, val: &str) {
+        let cleaned = val.replace(['\r', '\n'], " ").trim().to_string();
+        if key == "quark" {
+            self.quark_cookie = cleaned.clone();
+        }
+        if cleaned.is_empty() {
+            self.cookies.remove(key);
+        } else {
+            self.cookies.insert(key.to_string(), cleaned);
+        }
+    }
+    pub fn clear(&mut self, key: &str) {
+        if key == "quark" {
+            self.quark_cookie.clear();
+        }
+        self.cookies.remove(key);
+    }
+    pub fn logged_in(&self, key: &str) -> bool {
+        !self.get(key).trim().is_empty()
+    }
+    pub fn logged_count(&self, plats: &[AccountPlatform]) -> usize {
+        plats.iter().filter(|p| self.logged_in(p.key)).count()
+    }
 }
 
 fn pan_login_path() -> PathBuf {
@@ -198,25 +327,45 @@ fn pan_login_path() -> PathBuf {
 }
 
 pub fn load_login() -> PanLogin {
-    let l: PanLogin = fs::read_to_string(pan_login_path())
+    let mut l: PanLogin = fs::read_to_string(pan_login_path())
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
-    set_cookie(&l.quark_cookie);
+    // 旧版只有 quark_cookie：同步进 cookies
+    if !l.quark_cookie.trim().is_empty() && !l.cookies.contains_key("quark") {
+        l.cookies.insert("quark".into(), l.quark_cookie.trim().to_string());
+    }
+    if let Ok(mut g) = cookies_cell().lock() {
+        g.clear();
+        for (k, v) in &l.cookies {
+            let c = v.replace(['\r', '\n'], " ").trim().to_string();
+            if !c.is_empty() {
+                g.insert(k.clone(), c);
+            }
+        }
+    }
     l
 }
 
 pub fn save_login(l: &PanLogin) {
-    let cleaned = l.quark_cookie.replace(['\r', '\n'], " ").trim().to_string();
     let mut saved = l.clone();
-    saved.quark_cookie = cleaned;
-    set_cookie(&saved.quark_cookie);
+    saved.quark_cookie = saved.get("quark");
+    saved.set("quark", &saved.quark_cookie.clone());
+    if let Ok(mut g) = cookies_cell().lock() {
+        g.clear();
+        for (k, v) in &saved.cookies {
+            let c = v.replace(['\r', '\n'], " ").trim().to_string();
+            if !c.is_empty() {
+                g.insert(k.clone(), c);
+            }
+        }
+    }
     if let Ok(s) = serde_json::to_string_pretty(&saved) {
         let _ = fs::write(pan_login_path(), s);
     }
 }
 
-/// 校验 Cookie 是否可用：调用夸克账号信息接口，成功返回昵称/手机号掩码
+/// 校验夸克 Cookie 是否可用：调用夸克账号信息接口，成功返回昵称/手机号掩码
 pub fn verify_quark_login(agent: &ureq::Agent) -> Result<String, String> {
     let ck = cookie();
     if ck.is_empty() {
