@@ -2523,6 +2523,735 @@ pub fn share_save(ctx: &ShareCtx, entries: &[Entry], to_dir: &str) -> Result<(),
     }
 }
 
+
+// ----------------------------------------------------------------------------
+// 账号信息（昵称 / 登录账号 / 空间容量 / 有效性）与账号密码登录
+// ----------------------------------------------------------------------------
+
+/// 单个云盘账号的校验 / 资料 / 容量信息（对应 YunX 账号卡片的昵称与空间进度条）
+#[derive(Clone, Debug, Default)]
+pub struct AccountInfo {
+    /// Some(true) = 凭证有效，Some(false) = 凭证已失效，None = 无法判定（网络错误等）
+    pub valid: Option<bool>,
+    /// 平台昵称
+    pub nickname: String,
+    /// 登录账号（手机号 / 邮箱 / 用户名，界面层脱敏）
+    pub account: String,
+    /// 已用 / 总容量（字节）；None = 该平台无配额接口或获取失败
+    pub used: Option<u64>,
+    pub total: Option<u64>,
+    /// 失败原因（给用户看的简短说明）
+    pub err: String,
+}
+
+/// 发送请求并原样返回状态码 / 响应文本 / 全部 Set-Cookie / Location（不把 4xx/5xx 当网络错误，供登录流程用）
+fn http_any(
+    agent: &ureq::Agent,
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: Option<&str>,
+) -> Result<(u16, String, Vec<String>, String), String> {
+    let mut req = match method {
+        "POST" => agent.post(url),
+        "PATCH" => agent.patch(url),
+        _ => agent.get(url),
+    };
+    for (k, v) in headers {
+        if !k.is_empty() && !v.is_empty() {
+            req = req.set(k, v);
+        }
+    }
+    let resp = match body {
+        Some(b) => req.send_string(b),
+        None => req.call(),
+    };
+    let r = match resp {
+        Ok(r) => r,
+        Err(ureq::Error::Status(_, r)) => r,
+        Err(e) => return Err(format!("网络错误：{}", e)),
+    };
+    let status = r.status();
+    let cookies: Vec<String> = r.all("set-cookie").iter().map(|s| s.to_string()).collect();
+    let loc = r.header("location").unwrap_or("").to_string();
+    let txt = r.into_string().unwrap_or_default();
+    Ok((status, txt, cookies, loc))
+}
+
+fn url_host(url: &str) -> String {
+    url.split("://").nth(1).unwrap_or("").split('/').next().unwrap_or("").to_string()
+}
+
+/// 极简 Cookie 罐：按域名保存 name=value（登录跳转链路用）
+#[derive(Default)]
+struct CookieJar {
+    map: std::collections::HashMap<String, Vec<(String, String)>>,
+}
+
+impl CookieJar {
+    fn store(&mut self, host: &str, set_cookies: &[String]) {
+        for sc in set_cookies {
+            let first = sc.split(';').next().unwrap_or("").trim();
+            if let Some((n, v)) = first.split_once('=') {
+                let n = n.trim();
+                let v = v.trim();
+                if n.is_empty() {
+                    continue;
+                }
+                let list = self.map.entry(host.to_string()).or_default();
+                if let Some(slot) = list.iter_mut().find(|(k, _)| k == n) {
+                    slot.1 = v.to_string();
+                } else {
+                    list.push((n.to_string(), v.to_string()));
+                }
+            }
+        }
+    }
+    fn set(&mut self, host: &str, name: &str, value: &str) {
+        let list = self.map.entry(host.to_string()).or_default();
+        if let Some(slot) = list.iter_mut().find(|(k, _)| k == name) {
+            slot.1 = value.to_string();
+        } else {
+            list.push((name.to_string(), value.to_string()));
+        }
+    }
+    fn header(&self, host: &str) -> String {
+        self.map
+            .get(host)
+            .map(|l| l.iter().map(|(k, v)| format!("{}={}", k, v)).collect::<Vec<_>>().join("; "))
+            .unwrap_or_default()
+    }
+}
+
+fn qk_account_info(agent: &ureq::Agent, p: Platform, cookie: &str) -> AccountInfo {
+    let q = qk(p);
+    let mut info = AccountInfo::default();
+    let info_url = if p == Platform::Uc {
+        "https://drive.uc.cn/account/info"
+    } else {
+        "https://pan.quark.cn/account/info?fr=pc&platform=pc"
+    };
+    let h = vec![
+        hdr("Cookie", cookie),
+        hdr("User-Agent", q.ua),
+        hdr("Accept", "application/json, text/plain, */*"),
+        hdr("Referer", &format!("{}/", q.origin)),
+        hdr("Origin", q.origin),
+    ];
+    match http_json(agent, "GET", info_url, &h, None) {
+        Ok((v, _)) => {
+            let ok = v.get("success").and_then(|x| x.as_bool()).unwrap_or(false)
+                || v.get("status").and_then(|x| x.as_i64()).map(|s| s == 200).unwrap_or(false);
+            let d = v.get("data").cloned().unwrap_or(Value::Null);
+            if ok {
+                info.valid = Some(true);
+                info.nickname = val_str(&d, &["nickname", "nick_name"]);
+                info.account = val_str(&d, &["mobile", "phone"]);
+            } else {
+                info.valid = Some(false);
+                let m = val_str(&v, &["message", "msg"]);
+                info.err = if m.is_empty() { "登录态已失效，请重新登录".into() } else { m };
+            }
+        }
+        Err(e) => info.err = e,
+    }
+    let qurl = format!("{}/1/clouddrive/member?{}&fetch_subscribe=true&_ch=home", q.api, q.prfr);
+    let qh = vec![
+        hdr("Cookie", cookie),
+        hdr("User-Agent", q.ua),
+        hdr("Accept", "application/json, text/plain, */*"),
+        hdr("Referer", &format!("{}/", q.origin)),
+        hdr("Origin", q.origin),
+    ];
+    if let Ok((v, _)) = http_json(agent, "GET", &qurl, &qh, None) {
+        let d = v.get("data").cloned().unwrap_or(Value::Null);
+        let total = val_u64(&d, &["total_capacity"]);
+        let used = val_u64(&d, &["use_capacity"]);
+        if total > 0 {
+            info.total = Some(total);
+            info.used = Some(used);
+        }
+    }
+    info
+}
+
+fn p123_account_info(agent: &ureq::Agent, cred: &str) -> AccountInfo {
+    let mut info = AccountInfo::default();
+    let token = p123_token(cred);
+    if token.is_empty() {
+        info.valid = Some(false);
+        info.err = "没有 123 云盘凭证".into();
+        return info;
+    }
+    let url = format!("{}/b/api/user/info", P123_API);
+    match p123_req(agent, "GET", &url, "/b/api/user/info", &token, "web", "3", None) {
+        Ok(v) => {
+            let code = v.get("code").and_then(|x| x.as_i64()).unwrap_or(-1);
+            if code == 0 || code == 200 {
+                let d = v.get("data").cloned().unwrap_or(Value::Null);
+                info.valid = Some(true);
+                info.nickname = val_str(&d, &["Nickname", "nickname"]);
+                info.account = val_str(&d, &["Phone", "phone", "Passport", "passport", "Email", "email"]);
+                let total = val_u64(&d, &["SpacePermanent"]) + val_u64(&d, &["SpaceTemp"]);
+                let used = val_u64(&d, &["SpaceUsed"]);
+                if total > 0 {
+                    info.total = Some(total);
+                    info.used = Some(used);
+                }
+            } else {
+                info.valid = Some(false);
+                let m = val_str(&v, &["message", "msg"]);
+                info.err = if m.is_empty() { format!("123 云盘登录态已失效（code={}）", code) } else { m };
+            }
+        }
+        Err(e) => info.err = e,
+    }
+    info
+}
+
+fn baidu_account_info(agent: &ureq::Agent, cookie: &str) -> AccountInfo {
+    let mut info = AccountInfo::default();
+    let url = format!(
+        "https://pan.baidu.com/api/gettemplatevariable?clienttype=0&app_id={}&web=1&fields=%5B%22username%22%5D",
+        BAIDU_APPID
+    );
+    let h = vec![
+        hdr("Cookie", cookie),
+        hdr("User-Agent", UA_WIN),
+        hdr("Referer", "https://pan.baidu.com/"),
+        hdr("Accept", "*/*"),
+    ];
+    match http_json(agent, "GET", &url, &h, None) {
+        Ok((v, _)) => {
+            let errno = v.get("errno").and_then(|x| x.as_i64()).unwrap_or(-1);
+            let name = val_str(v.get("result").unwrap_or(&Value::Null), &["username"]);
+            if errno == 0 && !name.is_empty() {
+                info.valid = Some(true);
+                info.nickname = name;
+            } else {
+                info.valid = Some(false);
+                info.err = if errno == -6 { "百度网盘登录态已失效，请重新登录".into() } else { format!("百度网盘账号信息获取失败（errno={}）", errno) };
+            }
+        }
+        Err(e) => info.err = e,
+    }
+    let qurl = format!(
+        "https://pan.baidu.com/api/quota?clienttype=0&app_id={}&web=1&channel=chunlei&version={}",
+        BAIDU_APPID,
+        now_ms()
+    );
+    let qh = vec![
+        hdr("Cookie", cookie),
+        hdr("User-Agent", UA_WIN),
+        hdr("X-Requested-With", "XMLHttpRequest"),
+        hdr("Referer", "https://pan.baidu.com/disk/main"),
+    ];
+    if let Ok((v, _)) = http_json(agent, "GET", &qurl, &qh, None) {
+        if v.get("errno").and_then(|x| x.as_i64()).unwrap_or(-1) == 0 {
+            let total = val_u64(&v, &["total"]);
+            let used = val_u64(&v, &["used"]);
+            if total > 0 {
+                info.total = Some(total);
+                info.used = Some(used);
+            }
+        }
+    }
+    info
+}
+
+fn p115_account_info(agent: &ureq::Agent, cookie: &str) -> AccountInfo {
+    let mut info = AccountInfo::default();
+    let url = format!("{}/user/info?ct=json", P115_API);
+    let h = p115_headers(cookie, "https://115.com/", UA_WIN);
+    match http_json(agent, "GET", &url, &h, None) {
+        Ok((v, _)) => {
+            if p115_ok(&v) {
+                info.valid = Some(true);
+                let d = v.get("data").cloned().unwrap_or(Value::Null);
+                if let Some(s) = d.as_str() {
+                    info.nickname = s.to_string();
+                } else {
+                    info.nickname = val_str(&d, &["user_name", "username", "nickname"]);
+                }
+                let acct = val_str(&d, &["phone", "mobile", "email"]);
+                if !acct.is_empty() {
+                    info.account = acct;
+                }
+            } else {
+                info.valid = Some(false);
+                let m = val_str(&v, &["message", "error"]);
+                info.err = if m.is_empty() { "115 网盘登录态已失效，请重新登录".into() } else { m };
+            }
+        }
+        Err(e) => info.err = e,
+    }
+    let qurl = format!("{}/files/index_info?count_space_nums=1", P115_API);
+    if let Ok((v, _)) = http_json(agent, "GET", &qurl, &h, None) {
+        let space = v.get("data").and_then(|d| d.get("space_info")).cloned().unwrap_or(Value::Null);
+        let total = space.get("all_total").map(|x| val_u64(x, &["size"])).unwrap_or(0);
+        let used = space.get("all_use").map(|x| val_u64(x, &["size"])).unwrap_or(0);
+        if total > 0 {
+            info.total = Some(total);
+            info.used = Some(used);
+        }
+    }
+    info
+}
+
+/// 139 authorization 里解出登录账号：Basic base64("pc:<account>:<token>")
+fn c139_account_of(auth: &str) -> String {
+    let b64 = auth.trim().strip_prefix("Basic").unwrap_or(auth.trim()).trim();
+    if let Some(raw) = b64_decode(b64) {
+        let s = String::from_utf8_lossy(&raw).to_string();
+        if let Some(a) = s.split(':').nth(1) {
+            if !a.trim().is_empty() {
+                return a.trim().to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+fn c139_account_info(agent: &ureq::Agent, cookie: &str) -> AccountInfo {
+    let mut info = AccountInfo::default();
+    let auth = c139_auth(cookie);
+    if auth.is_empty() {
+        info.valid = Some(false);
+        info.err = "移动云盘登录态缺少 authorization，请重新登录".into();
+        return info;
+    }
+    let account = c139_account_of(&auth);
+    if account.is_empty() {
+        info.err = "无法从登录态解析移动云盘账号".into();
+        return info;
+    }
+    info.account = account.clone();
+    let body = json!({
+        "userDomainId": "",
+        "commonAccountInfo": {"account": account, "accountType": 1}
+    })
+    .to_string();
+    let ts = local_time_str();
+    let rand: String = {
+        let pool = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        let seed = now_ms();
+        (0..16).map(|i| pool[((seed >> (i % 16)) as usize + i * 7) % pool.len()] as char).collect()
+    };
+    let sign = c139_sign(&body, &ts, &rand);
+    let mut h = vec![
+        hdr("Authorization", &auth),
+        hdr("Cookie", cookie),
+        hdr("mcloud-sign", &format!("{},{},{}", ts, rand, sign)),
+    ];
+    if let Some(sk) = cookie
+        .split(';')
+        .map(|s| s.trim())
+        .find(|s| s.starts_with("skey="))
+        .and_then(|s| s.strip_prefix("skey="))
+    {
+        if !sk.is_empty() {
+            h.push(hdr("mcloud-skey", sk));
+        }
+    }
+    h.extend([
+        hdr("x-yun-channel-source", "10000034"),
+        hdr("x-yun-app-channel", "10000034"),
+        hdr("x-huawei-channelSrc", "10000034"),
+        hdr("mcloud-version", "7.17.9"),
+        hdr("mcloud-client", "10701"),
+        hdr("mcloud-channel", "1000101"),
+        hdr("mcloud-route", "001"),
+        hdr("x-yun-module-type", "100"),
+        hdr("x-yun-api-version", "v1"),
+        hdr("x-yun-svc-type", "1"),
+        hdr("x-SvcType", "1"),
+        hdr("caller", "web"),
+        hdr("x-inner-ntwk", "2"),
+        hdr("CMS-DEVICE", "default"),
+        hdr("x-m4c-src", "10002"),
+        hdr("x-m4c-caller", "PC"),
+        hdr("X-Deviceinfo", "||9|7.17.9|chrome|116.0.0.0|2cdaf7ada9e353c70eba99092e177991||windows 10||zh-CN|||"),
+        hdr("x-yun-client-info", "||9|7.17.9|chrome|116.0.0.0|2cdaf7ada9e353c70eba99092e177991||windows 10||zh-CN|||dW5kZWZpbmVk||"),
+        hdr("INNER-HCY-ROUTER-HTTPS", "1"),
+        hdr("Sec-Fetch-Site", "same-site"),
+        hdr("Sec-Fetch-Mode", "cors"),
+        hdr("Sec-Fetch-Dest", "empty"),
+        hdr("X-Requested-With", "mark.via"),
+        hdr("Content-Type", "application/json;charset=UTF-8"),
+        hdr("User-Agent", UA_WIN),
+        hdr("Origin", "https://yun.139.com"),
+        hdr("Referer", "https://yun.139.com/"),
+        hdr("Accept", "application/json, text/plain, */*"),
+    ]);
+    match http_json(agent, "POST", "https://user-njs.yun.139.com/user/disk/quota/detail", &h, Some(&body)) {
+        Ok((v, _)) => {
+            let ok = v.get("success").and_then(|x| x.as_bool()).unwrap_or(true);
+            let code = val_str(&v, &["code"]);
+            if ok && (code == "0000" || code == "0" || code.is_empty()) {
+                info.valid = Some(true);
+                let d = v.get("data").cloned().unwrap_or(Value::Null);
+                let mb = 1024u64 * 1024u64;
+                let total = val_u64(&d, &["diskSize"]) * mb;
+                let free = val_u64(&d, &["freeDiskSize"]);
+                let used = d
+                    .get("quotaList")
+                    .and_then(|x| x.get(0))
+                    .map(|q| val_u64(q, &["usedSize"]) * mb)
+                    .unwrap_or_else(|| total.saturating_sub(free * mb));
+                if total > 0 {
+                    info.total = Some(total);
+                    info.used = Some(used);
+                }
+            } else {
+                info.valid = Some(false);
+                let m = val_str(&v, &["message"]);
+                info.err = if m.is_empty() { "移动云盘登录态已失效，请重新登录".into() } else { m };
+            }
+        }
+        Err(e) => info.err = e,
+    }
+    info
+}
+
+fn xl_account_info(agent: &ureq::Agent, cred: &str) -> AccountInfo {
+    let mut info = AccountInfo::default();
+    let mut c = XlCred::default();
+    if let Ok(v) = serde_json::from_str::<Value>(cred) {
+        c.access = val_str(&v, &["access_token", "accessToken", "token"]);
+        c.device = val_str(&v, &["device_id", "deviceId", "deviceid"]);
+        c.uid = val_str(&v, &["user_id", "userId", "sub", "uid"]);
+    }
+    if c.access.is_empty() {
+        c.access = cred.trim().to_string();
+    }
+    if c.device.is_empty() {
+        c.device = "78a70629a2b17d0b4302317ffa94807a".into();
+    }
+    if c.access.is_empty() {
+        info.valid = Some(false);
+        info.err = "没有迅雷凭据".into();
+        return info;
+    }
+    if c.uid.is_empty() {
+        if let Some(payload) = c.access.split('.').nth(1) {
+            if let Some(bytes) = b64_decode(payload) {
+                if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
+                    c.uid = val_str(&v, &["sub", "user_id", "uid"]);
+                }
+            }
+        }
+    }
+    let captcha = xl_init_captcha(agent, &c, "GET:/drive/v1/about").unwrap_or_default();
+    let mut h = vec![
+        hdr("User-Agent", UA_WIN),
+        hdr("X-Device-Id", &c.device),
+        hdr("X-Client-Version", "8.31.0.9726"),
+        hdr("Origin", "https://pan.xunlei.com"),
+        hdr("Referer", "https://pan.xunlei.com/"),
+        hdr("Authorization", &format!("Bearer {}", c.access)),
+    ];
+    if !captcha.is_empty() {
+        h.push(hdr("X-Captcha-Token", &captcha));
+    }
+    match http_json(agent, "GET", "https://api-pan.xunlei.com/drive/v1/about", &h, None) {
+        Ok((v, _)) => {
+            let err = val_str(&v, &["error"]);
+            let ok = err.is_empty()
+                && v.get("error_description").is_none()
+                && (v.get("data").is_some() || v.get("quota").is_some() || v.get("kind").and_then(|x| x.as_str()) == Some("drive#about"));
+            if ok {
+                info.valid = Some(true);
+                let d = if v.get("quota").is_some() {
+                    v.clone()
+                } else {
+                    v.get("data").cloned().unwrap_or(Value::Null)
+                };
+                let q = d.get("quota").cloned().unwrap_or(d);
+                let total = val_u64(&q, &["limit"]);
+                let used = val_u64(&q, &["usage"]);
+                if total > 0 {
+                    info.total = Some(total);
+                    info.used = Some(used);
+                }
+            } else {
+                info.valid = Some(false);
+                let m = val_str(&v, &["error_description", "message", "error"]);
+                info.err = if m.is_empty() { "迅雷登录态已失效，请重新登录".into() } else { m };
+            }
+        }
+        Err(e) => info.err = e,
+    }
+    info
+}
+
+fn lz_account_info(agent: &ureq::Agent, cred: &str) -> AccountInfo {
+    let mut info = AccountInfo::default();
+    match lz_params(agent, cred) {
+        Ok(_) => info.valid = Some(true),
+        Err(e) => {
+            if e.contains("登录态无效") {
+                info.valid = Some(false);
+            }
+            info.err = e;
+        }
+    }
+    info
+}
+
+/// 校验某平台凭证是否有效，并拉取昵称 / 登录账号 / 空间容量（可能耗时，调用方放后台线程）
+pub fn account_info(p: Platform, cred: &str) -> AccountInfo {
+    if cred.trim().is_empty() {
+        return AccountInfo {
+            valid: Some(false),
+            err: "凭证为空".into(),
+            ..Default::default()
+        };
+    }
+    let agent = yunx::browser_agent();
+    match p {
+        Platform::Quark | Platform::Uc => qk_account_info(&agent, p, cred),
+        Platform::Pan123 => p123_account_info(&agent, cred),
+        Platform::Baidu => baidu_account_info(&agent, cred),
+        Platform::Pan115 => p115_account_info(&agent, cred),
+        Platform::Pan139 => c139_account_info(&agent, cred),
+        Platform::Xunlei => xl_account_info(&agent, cred),
+        Platform::Lanzou => lz_account_info(&agent, cred),
+        _ => AccountInfo { valid: None, err: "该平台暂不支持在线校验".into(), ..Default::default() },
+    }
+}
+
+/// 该平台是否支持「账号密码登录」
+pub fn supports_password_login(p: Platform) -> bool {
+    matches!(p, Platform::Pan123 | Platform::Lanzou)
+}
+
+/// 账号密码登录，成功返回可直接保存的凭证（123: authorToken；蓝奏云: Cookie 整行）
+pub fn login_password(p: Platform, account: &str, password: &str) -> Result<String, String> {
+    match p {
+        Platform::Pan123 => p123_password_login(account, password),
+        Platform::Lanzou => lz_password_login(account, password),
+        _ => Err(format!("{} 暂不支持账号密码登录，请点「网页登录」", p.label())),
+    }
+}
+
+/// 123 云盘设备标识（`loginuuid` 头，32 位十六进制；持久化，跨启动不变）
+fn p123_device_uuid() -> String {
+    let path = crate::util::appdata_dir().join("pan123_device.txt");
+    if let Ok(s) = std::fs::read_to_string(&path) {
+        let t = s.trim().to_string();
+        if t.len() == 32 && t.chars().all(|c| c.is_ascii_hexdigit()) {
+            return t.to_lowercase();
+        }
+    }
+    let seed = format!("{}-{}-{}", now_secs(), now_ms(), std::process::id());
+    let a = md5_hex(&format!("{}-a", seed));
+    let b = md5_hex(&format!("{}-b", seed));
+    let u = format!("{}{}", &a[..16], &b[..16]);
+    let _ = std::fs::write(&path, &u);
+    u
+}
+
+fn p123_password_login(account: &str, password: &str) -> Result<String, String> {
+    let passport = account.trim();
+    if passport.is_empty() || password.is_empty() {
+        return Err("请输入 123 云盘账号和密码".into());
+    }
+    if passport.len() > 254 || password.len() > 256 {
+        return Err("账号或密码过长".into());
+    }
+    let ag = ureq::AgentBuilder::new().timeout(Duration::from_secs(20)).build();
+    let uuid = p123_device_uuid();
+    let body = json!({"passport": passport, "password": password, "remember": false}).to_string();
+    let h = vec![
+        hdr("platform", "web"),
+        hdr("app-version", "132"),
+        hdr("loginuuid", &uuid),
+        hdr("Origin", "https://user.123pan.cn"),
+        hdr("Referer", "https://user.123pan.cn/"),
+        hdr("User-Agent", UA_WIN),
+        hdr("Accept", "application/json, text/plain, */*"),
+        hdr("Content-Type", "application/json;charset=UTF-8"),
+    ];
+    let (st, txt, _, _) = http_any(&ag, "POST", "https://user.123pan.cn/api/user/sign_in", &h, Some(&body))?;
+    let v: Value = serde_json::from_str(&txt).unwrap_or(Value::Null);
+    let code = v.get("code").and_then(|x| x.as_i64()).unwrap_or(-1);
+    let token = val_str(v.get("data").unwrap_or(&Value::Null), &["token"]);
+    if st == 200 && code == 200 && !token.is_empty() && token.len() <= 16384 && !token.contains(['\r', '\n', '\0']) {
+        return Ok(token);
+    }
+    // 不直接回显服务端原文（可能把账号甚至密码回显出来），只做分类提示
+    let m = val_str(&v, &["message", "msg"]).to_lowercase();
+    let has = |keys: &[&str]| keys.iter().any(|k| m.contains(k));
+    let msg = if st == 429 || code == 429 || has(&["频繁", "频率", "次数", "稍后"]) {
+        "123 登录请求过于频繁，请稍后重试"
+    } else if has(&["验证码", "滑块", "安全验证", "验证失败", "captcha", "verify"]) {
+        "123 要求额外安全验证，请改用网页登录完成验证"
+    } else if st >= 500 {
+        "123 登录服务暂时不可用，请稍后重试"
+    } else if has(&["冻结", "封禁", "封停", "注销", "禁用"]) {
+        "123 账号暂时不可登录，请先在官方客户端检查账号状态"
+    } else {
+        "123 登录失败，请检查账号和密码后重试"
+    };
+    Err(msg.to_string())
+}
+
+/// 蓝奏云人机校验 Cookie `acw_sc__v2` 计算：arg1 按固定位置重排后与固定掩码逐字节异或
+fn lz_acw_sc_v2(arg1: &str) -> String {
+    const POS: [usize; 40] = [
+        15, 35, 29, 24, 33, 16, 1, 38, 10, 9, 19, 31, 40, 27, 22, 23, 25, 13, 6, 11, 39, 18, 20, 8, 14, 21, 32, 26, 2, 30,
+        7, 4, 17, 5, 3, 28, 34, 37, 12, 36,
+    ];
+    const MASK: &str = "3000176000856006061501533003690027800375";
+    let bytes = arg1.as_bytes();
+    if bytes.len() != 40 {
+        return String::new();
+    }
+    let mut u = vec![b'0'; 40];
+    for (x, &b) in bytes.iter().enumerate() {
+        for (z, &p) in POS.iter().enumerate() {
+            if p == x + 1 {
+                u[z] = b;
+            }
+        }
+    }
+    let s = String::from_utf8_lossy(&u).to_string();
+    let mut out = String::new();
+    let mut i = 0;
+    while i + 2 <= s.len() && i + 2 <= MASK.len() {
+        let a = u8::from_str_radix(&s[i..i + 2], 16).unwrap_or(0);
+        let b = u8::from_str_radix(&MASK[i..i + 2], 16).unwrap_or(0);
+        out.push_str(&format!("{:02x}", a ^ b));
+        i += 2;
+    }
+    out
+}
+
+fn lz_password_login(account: &str, password: &str) -> Result<String, String> {
+    let name = account.trim();
+    if name.is_empty() || password.is_empty() {
+        return Err("请输入蓝奏云账号和密码".into());
+    }
+    let ag = ureq::AgentBuilder::new().timeout(Duration::from_secs(20)).redirects(0).build();
+    let mut jar = CookieJar::default();
+    let acc_host = "accounts.woozooo.com";
+    let acc_url = "https://accounts.woozooo.com/accounts.php";
+    let form = lz_form(&[
+        ("task", "uselogin"),
+        ("username", name),
+        ("password", password),
+        ("ref", "pc.woozooo.com"),
+    ]);
+    let arg_re = regex::Regex::new(r#"arg1\s*=\s*'([0-9A-Fa-f]{40})'"#).unwrap();
+    let mut body = String::new();
+    for attempt in 0..5 {
+        let h = vec![
+            hdr("Cookie", &jar.header(acc_host)),
+            hdr("User-Agent", LZ_WEB_UA),
+            hdr("Origin", "https://accounts.woozooo.com"),
+            hdr("Referer", "https://accounts.woozooo.com/accounts.php?action=login&ref=pc.woozooo.com"),
+            hdr("X-Requested-With", "XMLHttpRequest"),
+            hdr("Accept", "application/json, text/javascript, */*; q=0.01"),
+            hdr("Content-Type", "application/x-www-form-urlencoded"),
+        ];
+        let (st, txt, sets, _loc) = http_any(&ag, "POST", acc_url, &h, Some(&form))?;
+        jar.store(acc_host, &sets);
+        body = txt;
+        if body.contains("arg1=") && !body.contains("\"zt\"") {
+            if let Some(c) = arg_re.captures(&body) {
+                let plain = lz_acw_sc_v2(&c[1]);
+                if !plain.is_empty() {
+                    jar.set(acc_host, "acw_sc__v2", &plain);
+                    if attempt < 4 {
+                        continue;
+                    }
+                }
+            }
+        }
+        let _ = st;
+        break;
+    }
+    let json: Value = serde_json::from_str(&body).map_err(|_| "蓝奏云登录失败，请稍后重试".to_string())?;
+    if val_str(&json, &["zt"]) != "1" {
+        let m = val_str(&json, &["msgs"]);
+        return Err(if m.is_empty() {
+            "蓝奏云登录失败，请检查账号密码".into()
+        } else {
+            format!("蓝奏云登录失败：{}", m.chars().take(60).collect::<String>())
+        });
+    }
+    // 成功响应里的 msgs 是中转鉴权 URL：带着 Cookie 跟随跳转，沿途收集下发的新 Cookie
+    let msgs = val_str(&json, &["msgs"]);
+    if msgs.starts_with("http") {
+        let mut cur = msgs;
+        for _ in 0..6 {
+            let host = url_host(&cur);
+            let h = vec![
+                hdr("Cookie", &jar.header(&host)),
+                hdr("User-Agent", LZ_WEB_UA),
+                hdr("Referer", "https://accounts.woozooo.com/"),
+            ];
+            let (_, _, sets, loc) = http_any(&ag, "GET", &cur, &h, None)?;
+            jar.store(&host, &sets);
+            if loc.is_empty() {
+                break;
+            }
+            if loc.starts_with("http") {
+                cur = loc;
+            } else if let Some(rest) = loc.strip_prefix("//") {
+                cur = format!("https://{}", rest);
+            } else {
+                cur = format!("https://{}{}", host, if loc.starts_with('/') { loc } else { format!("/{}", loc) });
+            }
+        }
+    }
+    // 再访问一次文件页：取到/固定 PHPSESSID（vei 与该会话绑定，后续 doupload 需同一会话）
+    let pc_host = "pc.woozooo.com";
+    let h = vec![
+        hdr("Cookie", &jar.header(pc_host)),
+        hdr("User-Agent", LZ_WEB_UA),
+        hdr("Referer", "https://pc.woozooo.com/mydisk.php"),
+    ];
+    if let Ok((_, _, sets, _)) = http_any(&ag, "GET", "https://pc.woozooo.com/mydisk.php?item=files&action=index", &h, None) {
+        jar.store(pc_host, &sets);
+    }
+    let cookie = jar.header(pc_host);
+    if !cookie.contains("ylogin") || !cookie.contains("phpdisk_info") {
+        return Err("蓝奏云登录未获取到有效凭据，请重试".into());
+    }
+    Ok(cookie)
+}
+
+/// 账号脱敏展示：手机号 138****1234、邮箱 a***@x.com，其余保留首尾字符
+pub fn mask_account(s: &str) -> String {
+    let t = s.trim();
+    if t.is_empty() {
+        return String::new();
+    }
+    let chars: Vec<char> = t.chars().collect();
+    if t.contains('@') {
+        let mut it = t.splitn(2, '@');
+        let name = it.next().unwrap_or("");
+        let domain = it.next().unwrap_or("");
+        let first: String = name.chars().take(1).collect();
+        if first.is_empty() {
+            return format!("***@{}", domain);
+        }
+        return format!("{}***@{}", first, domain);
+    }
+    if chars.len() == 11 && chars.iter().all(|c| c.is_ascii_digit()) {
+        let head: String = chars[..3].iter().collect();
+        let tail: String = chars[7..].iter().collect();
+        return format!("{}****{}", head, tail);
+    }
+    if chars.len() <= 2 {
+        return format!("{}*", chars.first().map(|c| c.to_string()).unwrap_or_default());
+    }
+    let head: String = chars[..1].iter().collect();
+    let tail: String = chars[chars.len() - 1..].iter().collect();
+    format!("{}***{}", head, tail)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2545,4 +3274,27 @@ mod tests {
         let (y, m, d, h, mi, _) = civil(0);
         assert_eq!((y, m, d, h, mi), (1970, 1, 1, 0, 0));
     }
+
+    #[test]
+    fn mask_account_works() {
+        assert_eq!(mask_account("13800001234"), "138****1234");
+        assert_eq!(mask_account("alice@example.com"), "a***@example.com");
+        assert_eq!(mask_account("张小明"), "张***明");
+        assert_eq!(mask_account(""), "");
+    }
+
+    #[test]
+    fn lanzou_acw_sc_v2_vector() {
+        assert_eq!(lz_acw_sc_v2("0123456789ABCDEF0123456789ABCDEF01234567"), "d2c7186598ab1a508a4f6064e4fa746323ab17c6");
+        assert_eq!(lz_acw_sc_v2("short"), "");
+    }
+
+    #[test]
+    fn supports_password_login_platforms() {
+        assert!(supports_password_login(Platform::Pan123));
+        assert!(supports_password_login(Platform::Lanzou));
+        assert!(!supports_password_login(Platform::Quark));
+        assert!(!supports_password_login(Platform::Xunlei));
+    }
+
 }

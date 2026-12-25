@@ -423,8 +423,26 @@ pub struct App {
     /// 账号页当前正在编辑的平台 key（quark / uc / baidu / …）
     pan_edit_platform: String,
     pan_cookie_edit: String,
-    pan_verify_rx: Option<Receiver<Result<String, String>>>,
-    pan_verify_busy: bool,
+    /// 本次登录是否作为「添加账号」写入新行（false = 覆盖主账号那一行）
+    pan_add_new: bool,
+    /// 账号资料 / 容量缓存：账号行 id -> 校验结果
+    pan_infos: std::collections::HashMap<String, drive::AccountInfo>,
+    pan_info_rx: Option<Receiver<Vec<(String, String, drive::AccountInfo)>>>,
+    pan_info_busy: bool,
+    pan_info_loaded: bool,
+    /// 账号详情弹窗（平台 key；空 = 未打开）
+    pan_modal: String,
+    pan_modal_expand: bool,
+    /// 弹窗内正在改备注的账号行 (id, 输入)
+    pan_rename: Option<(String, String)>,
+    /// 弹窗内等待二次确认退出的账号行 id
+    pan_kick_confirm: String,
+    /// 账号密码登录弹窗（平台 key；空 = 未打开）与表单
+    pan_pwd_key: String,
+    pan_pwd_user: String,
+    pan_pwd_pass: String,
+    pan_pwd_busy: bool,
+    pan_pwd_rx: Option<Receiver<Result<String, String>>>,
     /// 正在进行的云盘「网页登录」窗口（内嵌 WebView2 自动获取 Cookie）
     pan_web: Option<weblogin::WebLoginSession>,
 
@@ -808,8 +826,20 @@ impl App {
             pan_login: yunx::load_login(),
             pan_edit_platform: String::new(),
             pan_cookie_edit: String::new(),
-            pan_verify_rx: None,
-            pan_verify_busy: false,
+            pan_add_new: false,
+            pan_infos: std::collections::HashMap::new(),
+            pan_info_rx: None,
+            pan_info_busy: false,
+            pan_info_loaded: false,
+            pan_modal: String::new(),
+            pan_modal_expand: false,
+            pan_rename: None,
+            pan_kick_confirm: String::new(),
+            pan_pwd_key: String::new(),
+            pan_pwd_user: String::new(),
+            pan_pwd_pass: String::new(),
+            pan_pwd_busy: false,
+            pan_pwd_rx: None,
             pan_web: None,
             drive_rx: None,
             drive_gen: 0,
@@ -943,6 +973,65 @@ impl App {
                 "--pan-accounts" => {
                     app.view = View::Yunx;
                     app.yunx_tab = 1;
+                }
+                "--demo-pan-accounts" | "--demo-pan-modal" | "--demo-pan-login" => {
+                    // 仅用于截图验证账号页 / 账号详情弹窗 / 账密登录弹窗：内存示例账号，不写入磁盘
+                    app.view = View::Yunx;
+                    app.yunx_tab = 1;
+                    app.pan_login = demo_pan_login();
+                    let g = 1024u64 * 1024 * 1024;
+                    app.pan_infos.insert(
+                        "quark".into(),
+                        drive::AccountInfo {
+                            valid: Some(true),
+                            nickname: "罗荣辉".into(),
+                            account: "13800001234".into(),
+                            used: Some(812 * g),
+                            total: Some(6 * 1024 * g),
+                            err: String::new(),
+                        },
+                    );
+                    let q2 = app.pan_login.accounts_of("quark").get(1).map(|a| a.id.clone()).unwrap_or_default();
+                    app.pan_infos.insert(
+                        q2,
+                        drive::AccountInfo {
+                            valid: Some(true),
+                            nickname: "小号".into(),
+                            account: "13900005678".into(),
+                            used: Some(3 * g),
+                            total: Some(6 * 1024 * g),
+                            err: String::new(),
+                        },
+                    );
+                    app.pan_infos.insert(
+                        "123".into(),
+                        drive::AccountInfo {
+                            valid: Some(true),
+                            nickname: "阿罗".into(),
+                            account: "13800005678".into(),
+                            used: Some(120 * g),
+                            total: Some(2 * 1024 * g),
+                            err: String::new(),
+                        },
+                    );
+                    app.pan_infos.insert(
+                        "baidu".into(),
+                        drive::AccountInfo {
+                            valid: Some(true),
+                            nickname: "百度用户".into(),
+                            account: "13800009999".into(),
+                            used: None,
+                            total: None,
+                            err: String::new(),
+                        },
+                    );
+                    app.pan_info_loaded = true;
+                    if a == "--demo-pan-modal" {
+                        app.pan_modal = "quark".into();
+                    } else if a == "--demo-pan-login" {
+                        app.pan_pwd_key = "123".into();
+                        app.pan_pwd_user = "13800005678".into();
+                    }
                 }
                 "--demo-web-login" => {
                     // 截图/冒烟测试用：直接打开夸克网页登录窗口
@@ -6381,6 +6470,11 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry, btn_rows: usize) {
     }
 
     fn yunx_accounts_view(&mut self, ctx: &egui::Context, ui: &mut Ui, pal: &Palette, plats: &[yunx::AccountPlatform]) {
+        // 首次进入账号页时异步校验各平台主账号：昵称 / 登录账号 / 空间容量 / 是否失效
+        if !self.pan_info_loaded && !self.pan_info_busy {
+            self.pan_info_loaded = true;
+            self.start_pan_refresh(ctx, None);
+        }
         section_title(ui, pal, "云盘账号");
         ui.horizontal(|ui| {
             pill(
@@ -6389,19 +6483,33 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry, btn_rows: usize) {
                 pal.accent_bg,
                 pal.accent,
             );
+            if self.pan_info_busy {
+                pill(ui, "正在刷新账号信息…", pal.sky_bg, pal.sky);
+            }
             ui.label(reg(
-                "推荐「网页登录」：弹出内置浏览器完成登录后自动获取并保存登录态，无需手动找 Cookie",
+                "每个平台可登录多个账号；主账号用于列目录 / 转存 / 下载 / 解析",
                 11.5,
                 pal.muted,
             ));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if button_w(ui, pal, "刷新", Btn::Ghost, 56.0)
+                    .on_hover_text("重新校验登录态并刷新昵称 / 空间容量")
+                    .clicked()
+                    && !self.pan_info_busy
+                {
+                    self.pan_infos.clear();
+                    self.start_pan_refresh(ctx, None);
+                }
+            });
         });
         ui.add_space(4.0);
         let mut toggle: Option<String> = None;
         let mut open_web: Option<&'static str> = None;
-        let mut clear_p: Option<String> = None;
-        let mut save_p: Option<(String, bool, String)> = None;
+        let mut save_p: Option<(String, String)> = None;
         let mut web_start: Option<String> = None;
         let mut drive_open: Option<String> = None;
+        let mut modal_open: Option<String> = None;
+        let mut login_open: Option<String> = None;
         let mut web_cancel = false;
         let mut cancel = false;
         let active_key = self.pan_web.as_ref().map(|s| s.key.to_string());
@@ -6410,27 +6518,41 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry, btn_rows: usize) {
             let editing = self.pan_edit_platform == p.key;
             let web_supported = weblogin::spec_for(p.key).is_some();
             let can_drive = drive::platform_of_key(p.key).map(drive::is_drive_platform).unwrap_or(false);
+            let pwd_supported = drive::platform_of_key(p.key).map(drive::supports_password_login).unwrap_or(false);
             let web_active = active_key.as_deref() == Some(p.key);
             let other_web_active = active_key.is_some() && !web_active;
+            let accounts = self.pan_login.accounts_of(p.key);
+            let primary = accounts.first().cloned();
+            let info = primary.as_ref().and_then(|a| self.pan_infos.get(&a.id).cloned());
+            let invalid = info.as_ref().and_then(|i| i.valid) == Some(false);
             egui::Frame::new()
                 .fill(pal.panel)
                 .stroke(Stroke::new(
                     if editing || web_active { 1.5 } else { 1.0 },
-                    if editing || web_active { pal.accent } else { pal.border },
+                    if editing || web_active {
+                        pal.accent
+                    } else if invalid {
+                        pal.warn
+                    } else {
+                        pal.border
+                    },
                 ))
                 .corner_radius(CornerRadius::same(8))
                 .inner_margin(Margin::same(12))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        let (c0, c1) = pal.chip[2];
-                        cat_chip(ui, &cat_char(p.label), c0, c1, 32.0);
+                        let (c0, c1) = if logged { (pal.accent, pal.accent_text) } else { pal.chip[2] };
+                        cat_chip(ui, &cat_char(p.label), c0, c1, 34.0);
                         ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.spacing_mut().item_spacing.y = 3.0;
                             ui.horizontal(|ui| {
                                 ui.label(bold(p.label, 14.0, pal.text));
                                 if logged {
                                     pill(ui, "已登录", pal.ok_bg, pal.ok);
+                                    if accounts.len() > 1 {
+                                        pill(ui, &format!("{} 个账号", accounts.len()), pal.accent_bg, pal.accent);
+                                    }
                                 } else {
                                     pill(ui, "未登录", pal.panel_hover, pal.muted);
                                 }
@@ -6438,17 +6560,87 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry, btn_rows: usize) {
                                     pill(ui, "解析 + 网盘", pal.accent_bg, pal.accent);
                                 } else if can_drive {
                                     pill(ui, "网盘浏览", pal.accent_bg, pal.accent);
-                                } else {
+                                } else if web_supported {
                                     pill(ui, "仅保存 Cookie", pal.panel_hover, pal.muted);
                                 }
                             });
-                            let desc = match (web_supported, p.embed) {
-                                (true, true) => "点「网页登录」自动获取登录态；登录后可点「进入网盘」浏览、下载、编辑文件，也可解析分享",
-                                (true, false) => "点「网页登录」自动获取登录态；登录后可点「进入网盘」浏览、下载、编辑文件",
-                                (false, true) => "登录后可解析该网盘分享的下载直链，支持在线校验 Cookie 是否有效",
-                                (false, false) => "该平台暂不支持网页登录：Cookie 先保存备用；请求该平台时会自动附带",
-                            };
-                            ui.label(reg(desc, 11.5, pal.muted));
+                            if logged {
+                                if let Some(a) = &primary {
+                                    // 显示名：备注 > 昵称 > 脱敏后的登录账号
+                                    let name = {
+                                        let n = a.display_name();
+                                        if n.is_empty() {
+                                            "已登录账号".to_string()
+                                        } else if a.remark.trim().is_empty() && a.nickname.trim().is_empty() {
+                                            drive::mask_account(&n)
+                                        } else {
+                                            n
+                                        }
+                                    };
+                                    let acct_txt = {
+                                        let acc = info
+                                            .as_ref()
+                                            .map(|i| i.account.clone())
+                                            .filter(|s| !s.is_empty())
+                                            .unwrap_or_else(|| a.account.clone());
+                                        if acc.trim().is_empty() {
+                                            String::new()
+                                        } else {
+                                            format!(" · {}", drive::mask_account(&acc))
+                                        }
+                                    };
+                                    ui.horizontal(|ui| {
+                                        ui.label(bold(name, 13.0, pal.text));
+                                        if !acct_txt.is_empty() {
+                                            ui.label(reg(acct_txt, 11.5, pal.muted));
+                                        }
+                                        if invalid {
+                                            pill(ui, "登录态失效", pal.warn_bg, pal.warn);
+                                        }
+                                    });
+                                    // 空间容量条（有配额数据时展示：已用 / 总量 + 进度条）
+                                    if let Some(inf) = &info {
+                                        if let (Some(used), Some(total)) = (inf.used, inf.total) {
+                                            if total > 0 {
+                                                let frac = (used as f64 / total as f64).clamp(0.0, 1.0) as f32;
+                                                ui.horizontal(|ui| {
+                                                    progress_bar(ui, pal, frac, 190.0);
+                                                    ui.label(reg(
+                                                        format!(
+                                                            "已用 {} / {}（{:.0}%）",
+                                                            util::fmt_bytes(used),
+                                                            util::fmt_bytes(total),
+                                                            frac * 100.0
+                                                        ),
+                                                        11.0,
+                                                        pal.muted,
+                                                    ));
+                                                });
+                                            }
+                                        }
+                                    }
+                                    if invalid {
+                                        let e = info.as_ref().map(|i| i.err.clone()).unwrap_or_default();
+                                        if !e.is_empty() {
+                                            ui.label(reg(format!("{}（点「更多」重新登录或退出）", e), 11.0, pal.warn));
+                                        }
+                                    }
+                                }
+                            } else {
+                                let desc = if pwd_supported && web_supported {
+                                    "点「去登录」：支持账号密码登录（自动换取登录凭据），也可网页登录 / 手动粘贴 Cookie"
+                                } else if web_supported {
+                                    "点「去登录」弹出内置浏览器，登录后自动获取登录态；登录后可进入网盘浏览、下载、编辑文件"
+                                } else if p.embed {
+                                    "该平台暂不支持网页登录：可手动粘贴 Cookie 后解析分享直链"
+                                } else {
+                                    "该平台暂不支持网页登录：Cookie 先保存备用；请求该平台时会自动附带"
+                                };
+                                ui.label(reg(desc, 11.5, pal.muted));
+                                if editing && self.pan_add_new {
+                                    pill(ui, "将保存为「添加账号」的新账号（不影响主账号）", pal.accent_bg, pal.accent);
+                                }
+                            }
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if web_active {
@@ -6456,42 +6648,32 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry, btn_rows: usize) {
                                     web_cancel = true;
                                 }
                                 pill(ui, "等待网页登录…", pal.accent_bg, pal.accent);
-                            } else {
-                                if logged && can_drive {
+                            } else if logged {
+                                if button_w(ui, pal, "更多", Btn::Ghost, 60.0)
+                                    .on_hover_text("账号详情：登录信息、多账号、退出登录")
+                                    .clicked()
+                                {
+                                    modal_open = Some(p.key.to_string());
+                                }
+                                if can_drive {
                                     if button_w(ui, pal, "进入网盘", Btn::Primary, 92.0).clicked() {
                                         drive_open = Some(p.key.to_string());
                                     }
+                                } else if button_w(ui, pal, "账号信息", Btn::Soft, 92.0).clicked() {
+                                    modal_open = Some(p.key.to_string());
                                 }
-                                if web_supported {
-                                    let (lbl, kind) = if logged {
-                                        ("重新登录", Btn::Ghost)
-                                    } else {
-                                        ("网页登录", Btn::Primary)
-                                    };
-                                    if button_w(ui, pal, lbl, kind, 96.0).clicked() {
+                            } else {
+                                if web_supported || pwd_supported {
+                                    if button_w(ui, pal, "去登录", Btn::Primary, 88.0).clicked() {
                                         web_start = Some(if other_web_active { "__busy__".into() } else { p.key.to_string() });
                                     }
-                                    let mlbl = if editing {
-                                        "收起"
-                                    } else if logged {
-                                        "修改 Cookie"
-                                    } else {
-                                        "手动 Cookie"
-                                    };
-                                    if button_w(ui, pal, mlbl, Btn::Ghost, 100.0).clicked() {
-                                        toggle = Some(p.key.to_string());
-                                    }
-                                } else {
-                                    let kind = if logged { Btn::Ghost } else { Btn::Soft };
-                                    if button_w(ui, pal, "手动 Cookie", kind, 100.0).clicked() {
-                                        toggle = Some(p.key.to_string());
-                                    }
+                                }
+                                let mlbl = if editing { "收起" } else { "手动 Cookie" };
+                                if web_supported && button_w(ui, pal, mlbl, Btn::Ghost, 96.0).clicked() {
+                                    toggle = Some(p.key.to_string());
                                 }
                                 if button_w(ui, pal, "打开网页 ↗", Btn::Ghost, 92.0).clicked() {
                                     open_web = Some(p.web);
-                                }
-                                if logged && button_w(ui, pal, "清除", Btn::Ghost, 60.0).clicked() {
-                                    clear_p = Some(p.key.to_string());
                                 }
                             }
                         });
@@ -6522,7 +6704,11 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry, btn_rows: usize) {
                             .inner_margin(Margin::same(10))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                ui.label(bold("如何获取 Cookie（手动兜底）", 12.5, pal.text));
+                                ui.label(bold(
+                                    if self.pan_add_new { "如何获取 Cookie（手动兜底，保存为新账号）" } else { "如何获取 Cookie（手动兜底）" },
+                                    12.5,
+                                    pal.text,
+                                ));
                                 ui.add(egui::Label::new(reg(p.hint, 11.5, pal.text2)).wrap());
                             });
                         ui.add_space(6.0);
@@ -6534,16 +6720,9 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry, btn_rows: usize) {
                         );
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
-                            let busy = p.embed && self.pan_verify_busy;
-                            let save_label = if busy {
-                                "校验中…"
-                            } else if p.embed {
-                                "保存并校验"
-                            } else {
-                                "保存 Cookie"
-                            };
-                            if button(ui, pal, save_label, Btn::Primary).clicked() && !busy {
-                                save_p = Some((p.key.to_string(), p.embed, p.label.to_string()));
+                            let save_label = if p.embed || can_drive { "保存并校验" } else { "保存 Cookie" };
+                            if button(ui, pal, save_label, Btn::Primary).clicked() {
+                                save_p = Some((p.key.to_string(), p.label.to_string()));
                             }
                             if button(ui, pal, "取消", Btn::Ghost).clicked() {
                                 cancel = true;
@@ -6558,16 +6737,24 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry, btn_rows: usize) {
                 if drive::is_logged(pl) {
                     self.yunx_drive_open(ctx, pl);
                 } else {
-                    self.toast(format!("{} 还没有登录，请先点「网页登录」", pl.label()), ToastKind::Warn);
+                    self.toast(format!("{} 还没有登录，请先点「去登录」", pl.label()), ToastKind::Warn);
                 }
             }
+        }
+        if let Some(k) = modal_open {
+            self.pan_modal = k;
+            self.pan_modal_expand = false;
+            self.pan_rename = None;
+            self.pan_kick_confirm.clear();
         }
         if let Some(k) = toggle {
             if self.pan_edit_platform == k {
                 self.pan_edit_platform.clear();
+                self.pan_add_new = false;
             } else {
                 self.pan_edit_platform = k.clone();
                 self.pan_cookie_edit = self.pan_login.get(&k);
+                self.pan_add_new = false;
             }
         }
         if let Some(w) = open_web {
@@ -6575,13 +6762,13 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry, btn_rows: usize) {
         }
         if cancel {
             self.pan_edit_platform.clear();
+            self.pan_add_new = false;
         }
         if let Some(k) = web_start {
             if k == "__busy__" {
                 self.toast("当前已有登录窗口，请先完成或取消", ToastKind::Warn);
-            } else if let Some(spec) = weblogin::spec_for(&k) {
-                self.pan_web = Some(weblogin::start(ctx, spec));
-                self.toast(format!("已打开 {} 登录窗口，请在弹窗中完成登录", spec.label), ToastKind::Info);
+            } else {
+                self.pan_begin_login(ctx, &k, false);
             }
         }
         if web_cancel {
@@ -6589,48 +6776,643 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry, btn_rows: usize) {
                 s.cancel.store(true, Ordering::Relaxed);
             }
         }
-        if let Some(k) = clear_p {
-            let label = plats.iter().find(|p| p.key == k).map(|p| p.label).unwrap_or("");
-            self.pan_login.clear(&k);
-            yunx::save_login(&self.pan_login);
-            weblogin::clear_profile(&k);
-            if self.pan_edit_platform == k {
-                self.pan_cookie_edit.clear();
-            }
-            self.toast(format!("已清除 {} 登录信息", label), ToastKind::Info);
-        }
-        if let Some((k, embed, label)) = save_p {
+        if let Some((k, label)) = save_p {
             let ck = self.pan_cookie_edit.trim().to_string();
             if ck.is_empty() {
                 self.toast("请先粘贴 Cookie", ToastKind::Warn);
             } else {
-                self.pan_login.set(&k, &ck);
+                let add_new = self.pan_add_new;
+                self.pan_add_new = false;
+                let id = self.pan_login.add_account(&k, &ck, add_new, "cookie", "");
                 yunx::save_login(&self.pan_login);
-                if embed {
-                    self.start_pan_verify_quark(ctx, &label);
+                self.pan_edit_platform.clear();
+                self.pan_cookie_edit.clear();
+                let can_check = drive::platform_of_key(&k).map(drive::is_drive_platform).unwrap_or(false);
+                if can_check {
+                    self.start_pan_refresh(ctx, Some((k.clone(), id)));
+                    self.toast(format!("已保存 {} Cookie，正在校验并获取账号信息…", label), ToastKind::Info);
                 } else {
-                    self.toast(
-                        format!("已保存 {} Cookie（该平台暂不支持在线校验，解析时会附带发送）", label),
-                        ToastKind::Ok,
-                    );
+                    self.toast(format!("已保存 {} Cookie（该平台暂不支持在线校验）", label), ToastKind::Ok);
                 }
             }
         }
     }
 
-    /// 保存夸克 Cookie 后异步调用账号接口校验（显示昵称/手机号掩码）
-    fn start_pan_verify_quark(&mut self, ctx: &egui::Context, label: &str) {
-        self.pan_verify_busy = true;
+    /// 开始一次云盘登录：支持账密的平台弹账密登录框（内含网页登录 / 手动 Cookie 入口），其余走网页登录或手动 Cookie
+    fn pan_begin_login(&mut self, ctx: &egui::Context, key: &str, new_account: bool) {
+        self.pan_add_new = new_account;
+        let pwd_supported = drive::platform_of_key(key).map(drive::supports_password_login).unwrap_or(false);
+        if pwd_supported {
+            self.pan_pwd_key = key.to_string();
+            self.pan_pwd_user.clear();
+            self.pan_pwd_pass.clear();
+        } else if let Some(spec) = weblogin::spec_for(key) {
+            if self.pan_web.is_some() {
+                self.toast("当前已有登录窗口，请先完成或取消", ToastKind::Warn);
+                return;
+            }
+            self.pan_web = Some(weblogin::start(ctx, spec));
+            self.toast(format!("已打开 {} 登录窗口，请在弹窗中完成登录", spec.label), ToastKind::Info);
+        } else {
+            self.pan_edit_platform = key.to_string();
+            self.pan_cookie_edit = if new_account { String::new() } else { self.pan_login.get(key) };
+        }
+    }
+
+    /// 异步校验云盘账号：拉取昵称 / 登录账号 / 空间容量并回填（only=None 刷新全部平台主账号）
+    fn start_pan_refresh(&mut self, ctx: &egui::Context, only: Option<(String, String)>) {
+        let mut targets: Vec<(String, String, yunx::Platform, String)> = Vec::new();
+        if let Some((key, id)) = only {
+            if let Some(pl) = drive::platform_of_key(&key) {
+                if drive::is_drive_platform(pl) {
+                    if let Some(a) = self.pan_login.accounts_of(&key).into_iter().find(|a| a.id == id) {
+                        if !a.cookie.trim().is_empty() {
+                            targets.push((key, id, pl, a.cookie.clone()));
+                        }
+                    }
+                }
+            }
+        } else {
+            for p in yunx::account_platforms() {
+                if let Some(pl) = drive::platform_of_key(p.key) {
+                    if !drive::is_drive_platform(pl) {
+                        continue;
+                    }
+                    if let Some(a) = self.pan_login.accounts_of(p.key).into_iter().next() {
+                        if !a.cookie.trim().is_empty() {
+                            targets.push((p.key.to_string(), a.id.clone(), pl, a.cookie.clone()));
+                        }
+                    }
+                }
+            }
+        }
+        if targets.is_empty() {
+            return;
+        }
         let (tx, rx) = channel();
-        self.pan_verify_rx = Some(rx);
+        self.pan_info_rx = Some(rx);
+        self.pan_info_busy = true;
         let ui_c = ctx.clone();
         std::thread::spawn(move || {
-            let ag = yunx::browser_agent();
-            let res = yunx::verify_quark_login(&ag);
-            let _ = tx.send(res);
+            let mut out = Vec::new();
+            for (key, id, pl, cred) in targets {
+                let info = drive::account_info(pl, &cred);
+                out.push((key, id, info));
+            }
+            let _ = tx.send(out);
             ui_c.request_repaint();
         });
-        self.toast(format!("已保存 {} Cookie，正在校验…", label), ToastKind::Info);
+    }
+
+    /// 账号详情弹窗（对应 YunX 账号页的账号弹窗）：登录信息、凭证预览复制、多账号管理
+    fn pan_account_modal_ui(&mut self, ctx: &egui::Context) {
+        if self.pan_modal.is_empty() {
+            return;
+        }
+        let key = self.pan_modal.clone();
+        let pal = self.pal.clone();
+        let Some(p) = yunx::account_platforms().into_iter().find(|p| p.key == key) else {
+            self.pan_modal.clear();
+            return;
+        };
+        if !self.pan_login.logged_in(&key) {
+            self.pan_modal.clear();
+            return;
+        }
+        let accounts = self.pan_login.accounts_of(&key);
+        let primary_id = self.pan_login.primary_id(&key);
+        let primary = accounts.first().cloned().unwrap_or_default();
+        let info = self.pan_infos.get(&primary.id).cloned();
+        let can_drive = drive::platform_of_key(&key).map(drive::is_drive_platform).unwrap_or(false);
+        let web_supported = weblogin::spec_for(&key).is_some();
+        let pwd_supported = drive::platform_of_key(&key).map(drive::supports_password_login).unwrap_or(false);
+
+        let mut close = false;
+        let mut open_drive = false;
+        let mut action: Option<(String, bool)> = None;
+        let mut copied = false;
+        let mut toggle_expand = false;
+        let mut rename_start: Option<(String, String)> = None;
+        let mut rename_cancel = false;
+        let mut rename_save: Option<String> = None;
+        let mut set_primary: Option<String> = None;
+        let mut kick_ask: Option<String> = None;
+        let mut kick_cancel = false;
+        let mut kick_do: Option<String> = None;
+        let expand = self.pan_modal_expand;
+        let mframe = egui::Frame::new()
+            .fill(pal.panel)
+            .stroke(Stroke::new(1.0, pal.border))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::same(18));
+        let _ = egui::Modal::new(egui::Id::new("pan_account_modal")).frame(mframe).show(ctx, |ui| {
+            ui.set_width(480.0);
+            // ---------- 标题栏：头像 + 显示名 + 平台 · 已登录 ----------
+            ui.horizontal(|ui| {
+                cat_chip(ui, &cat_char(&p.label), pal.accent, pal.accent_text, 42.0);
+                ui.add_space(4.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    let name = {
+                        let n = primary.display_name();
+                        if n.is_empty() {
+                            "已登录账号".to_string()
+                        } else if primary.remark.trim().is_empty() && primary.nickname.trim().is_empty() {
+                            drive::mask_account(&n)
+                        } else {
+                            n
+                        }
+                    };
+                    ui.label(bold(name, 17.0, pal.text));
+                    ui.horizontal(|ui| {
+                        ui.label(reg(format!("{} · 已登录", p.label), 12.0, pal.ok));
+                        if info.as_ref().and_then(|i| i.valid) == Some(false) {
+                            pill(ui, "登录态失效", pal.warn_bg, pal.warn);
+                        }
+                    });
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let b = egui::Button::new(bold("×", 18.0, pal.muted))
+                        .fill(Color32::TRANSPARENT)
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(6))
+                        .min_size(Vec2::splat(30.0));
+                    if ui.add(b).on_hover_text("关闭").clicked() {
+                        close = true;
+                    }
+                });
+            });
+            ui.add_space(10.0);
+
+            // ---------- 登录信息卡片 ----------
+            egui::Frame::new()
+                .fill(pal.panel_hover)
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::same(12))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    let acct = info
+                        .as_ref()
+                        .map(|i| i.account.clone())
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| primary.account.clone());
+                    let acct_txt = if acct.trim().is_empty() {
+                        "—".to_string()
+                    } else {
+                        drive::mask_account(&acct)
+                    };
+                    info_row(ui, &pal, "登录账号", &acct_txt);
+                    info_row(ui, &pal, "登录时间", &fmt_pan_time(primary.login_at));
+                    info_row(ui, &pal, "登录方式", primary.via_label());
+                    if let Some(inf) = &info {
+                        if let (Some(used), Some(total)) = (inf.used, inf.total) {
+                            if total > 0 {
+                                let frac = (used as f64 / total as f64).clamp(0.0, 1.0) as f32;
+                                ui.horizontal(|ui| {
+                                    ui.label(reg("空间容量", 12.0, pal.muted));
+                                    progress_bar(ui, &pal, frac, 150.0);
+                                    ui.label(reg(
+                                        format!("{} / {}", util::fmt_bytes(used), util::fmt_bytes(total)),
+                                        11.5,
+                                        pal.text2,
+                                    ));
+                                });
+                            }
+                        }
+                    }
+                    ui.add_space(2.0);
+                    let cred_label = match key.as_str() {
+                        "123" => "Token（authorToken）",
+                        "xunlei" => "迅雷凭据（JSON）",
+                        _ => "Cookie",
+                    };
+                    let total_chars = primary.cookie.chars().count();
+                    ui.horizontal(|ui| {
+                        ui.label(reg(cred_label, 12.0, pal.muted));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if button_w(ui, &pal, "复制", Btn::Ghost, 52.0).clicked() {
+                                ctx.copy_text(primary.cookie.clone());
+                                copied = true;
+                            }
+                            if total_chars > 200
+                                && button_w(ui, &pal, if expand { "收起" } else { "展开全部" }, Btn::Ghost, 72.0).clicked()
+                            {
+                                toggle_expand = true;
+                            }
+                        });
+                    });
+                    let preview = if expand || total_chars <= 200 {
+                        primary.cookie.clone()
+                    } else {
+                        format!("{}…", primary.cookie.chars().take(200).collect::<String>())
+                    };
+                    egui::Frame::new()
+                        .fill(pal.panel)
+                        .corner_radius(CornerRadius::same(6))
+                        .stroke(Stroke::new(1.0, pal.border))
+                        .inner_margin(Margin::same(8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.add(egui::Label::new(mono(preview, 11.0, pal.text2)).wrap());
+                        });
+                    if info.as_ref().and_then(|i| i.valid) == Some(false) {
+                        let e = info.as_ref().map(|i| i.err.clone()).unwrap_or_default();
+                        if !e.is_empty() {
+                            ui.label(reg(format!("校验未通过：{}", e), 11.5, pal.warn));
+                        }
+                    }
+                });
+            ui.add_space(10.0);
+
+            // ---------- 账号列表 ----------
+            ui.horizontal(|ui| {
+                ui.label(bold(format!("账号（{}）", accounts.len()), 13.5, pal.text));
+                ui.label(reg("主账号用于列目录 / 转存 / 下载 / 解析", 11.5, pal.muted));
+            });
+            ui.add_space(4.0);
+            for a in &accounts {
+                let is_primary = a.id == primary_id;
+                egui::Frame::new()
+                    .fill(if is_primary { pal.accent_bg } else { pal.panel_hover })
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let renaming = self.pan_rename.as_ref().map(|(id, _)| id == &a.id).unwrap_or(false);
+                        let dname = {
+                            let n = a.display_name();
+                            if n.is_empty() {
+                                "账号".to_string()
+                            } else if a.remark.trim().is_empty() && a.nickname.trim().is_empty() {
+                                drive::mask_account(&n)
+                            } else {
+                                n
+                            }
+                        };
+                        ui.horizontal(|ui| {
+                            cat_chip(
+                                ui,
+                                &cat_char(&dname),
+                                if is_primary { pal.accent } else { pal.panel },
+                                if is_primary { pal.accent_text } else { pal.text2 },
+                                30.0,
+                            );
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                if renaming {
+                                    if let Some((_, text)) = self.pan_rename.as_mut() {
+                                        let te = ui.add(
+                                            egui::TextEdit::singleline(text)
+                                                .hint_text(hint("给这个账号起个名字（留空即恢复昵称）…", &pal))
+                                                .desired_width(170.0),
+                                        );
+                                        te.request_focus();
+                                    }
+                                } else {
+                                    ui.horizontal(|ui| {
+                                        ui.label(bold(dname.clone(), 13.0, pal.text));
+                                        if is_primary {
+                                            pill(ui, "主账号", pal.accent, pal.accent_text);
+                                        }
+                                    });
+                                }
+                                ui.label(reg(
+                                    format!(
+                                        "{} · {}",
+                                        a.via_label(),
+                                        if a.login_at <= 0 { "登录时间未知".to_string() } else { fmt_pan_time(a.login_at) }
+                                    ),
+                                    11.0,
+                                    pal.muted,
+                                ));
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if renaming {
+                                    if button_w(ui, &pal, "保存", Btn::Primary, 52.0).clicked() {
+                                        rename_save = Some(a.id.clone());
+                                    }
+                                    if button_w(ui, &pal, "取消", Btn::Ghost, 52.0).clicked() {
+                                        rename_cancel = true;
+                                    }
+                                } else if self.pan_kick_confirm == a.id {
+                                    if button_w(ui, &pal, "确认退出", Btn::Danger, 72.0).clicked() {
+                                        kick_do = Some(a.id.clone());
+                                    }
+                                    if button_w(ui, &pal, "取消", Btn::Ghost, 52.0).clicked() {
+                                        kick_cancel = true;
+                                    }
+                                } else {
+                                    if button_w(ui, &pal, "退出", Btn::Ghost, 52.0).clicked() {
+                                        kick_ask = Some(a.id.clone());
+                                    }
+                                    if button_w(ui, &pal, "改名", Btn::Ghost, 52.0).clicked() {
+                                        rename_start = Some((a.id.clone(), a.remark.clone()));
+                                    }
+                                    if !is_primary && button_w(ui, &pal, "设为主账号", Btn::Soft, 84.0).clicked() {
+                                        set_primary = Some(a.id.clone());
+                                    }
+                                }
+                            });
+                        });
+                    });
+                ui.add_space(4.0);
+            }
+            if button(ui, &pal, "＋ 添加账号", Btn::Soft).clicked() {
+                action = Some(("add".to_string(), true));
+            }
+            ui.add_space(10.0);
+
+            // ---------- 底部操作 ----------
+            ui.horizontal(|ui| {
+                if can_drive && button(ui, &pal, "进入网盘", Btn::Primary).clicked() {
+                    open_drive = true;
+                }
+                if web_supported
+                    && button(ui, &pal, "网页登录", Btn::Soft)
+                        .on_hover_text("重新登录会覆盖主账号登录态")
+                        .clicked()
+                {
+                    action = Some(("web".to_string(), false));
+                }
+                if pwd_supported
+                    && button(ui, &pal, "账号密码登录", Btn::Soft)
+                        .on_hover_text("重新登录会覆盖主账号登录态")
+                        .clicked()
+                {
+                    action = Some(("pwd".to_string(), false));
+                }
+                if button(ui, &pal, "手动 Cookie", Btn::Ghost).clicked() {
+                    action = Some(("cookie".to_string(), false));
+                }
+                if button(ui, &pal, "打开网页 ↗", Btn::Ghost).clicked() {
+                    action = Some(("openweb".to_string(), false));
+                }
+            });
+            ui.add_space(4.0);
+            ui.label(reg(
+                "凭证只保存在本机；主账号被退出时，同平台剩余账号会自动补成主账号。",
+                11.0,
+                pal.muted,
+            ));
+        });
+
+        if copied {
+            self.toast("已复制到剪贴板", ToastKind::Ok);
+        }
+        if toggle_expand {
+            self.pan_modal_expand = !self.pan_modal_expand;
+        }
+        if let Some((id, remark)) = rename_start {
+            self.pan_rename = Some((id, remark));
+            self.pan_kick_confirm.clear();
+        }
+        if rename_cancel {
+            self.pan_rename = None;
+        }
+        if let Some(id) = rename_save {
+            let text = self.pan_rename.take().map(|(_, s)| s).unwrap_or_default();
+            if self.pan_login.rename(&key, &id, &text) {
+                yunx::save_login(&self.pan_login);
+                self.toast("备注已保存", ToastKind::Ok);
+            }
+        }
+        if let Some(id) = set_primary {
+            if self.pan_login.set_primary(&key, &id) {
+                yunx::save_login(&self.pan_login);
+                self.pan_rename = None;
+                self.pan_kick_confirm.clear();
+                self.toast("已切换主账号", ToastKind::Ok);
+            }
+        }
+        if let Some(id) = kick_ask {
+            self.pan_kick_confirm = id;
+        }
+        if kick_cancel {
+            self.pan_kick_confirm.clear();
+        }
+        if let Some(id) = kick_do {
+            self.pan_login.remove_account(&key, &id);
+            yunx::save_login(&self.pan_login);
+            self.pan_kick_confirm.clear();
+            self.pan_rename = None;
+            if self.pan_login.account_count(&key) == 0 {
+                weblogin::clear_profile(&key);
+                self.pan_modal.clear();
+                self.toast(format!("已退出 {} 登录", p.label), ToastKind::Info);
+            } else {
+                self.toast("已退出该账号", ToastKind::Info);
+            }
+        }
+        if open_drive {
+            self.pan_modal.clear();
+            if let Some(pl) = drive::platform_of_key(&key) {
+                if drive::is_logged(pl) {
+                    self.yunx_drive_open(ctx, pl);
+                } else {
+                    self.toast(format!("{} 还没有登录，请先登录", p.label), ToastKind::Warn);
+                }
+            }
+        }
+        if let Some((kind, new_account)) = action {
+            self.pan_modal.clear();
+            self.pan_rename = None;
+            self.pan_kick_confirm.clear();
+            match kind.as_str() {
+                "add" => self.pan_begin_login(ctx, &key, true),
+                "pwd" => self.pan_begin_login(ctx, &key, new_account),
+                "web" => {
+                    if let Some(spec) = weblogin::spec_for(&key) {
+                        if self.pan_web.is_some() {
+                            self.toast("当前已有登录窗口，请先完成或取消", ToastKind::Warn);
+                        } else {
+                            self.pan_add_new = new_account;
+                            self.pan_web = Some(weblogin::start(ctx, spec));
+                            self.toast(format!("已打开 {} 登录窗口，请在弹窗中完成登录", spec.label), ToastKind::Info);
+                        }
+                    }
+                    return;
+                }
+                "cookie" => {
+                    self.pan_add_new = new_account;
+                    self.pan_edit_platform = key.clone();
+                    self.pan_cookie_edit = if new_account { String::new() } else { self.pan_login.get(&key) };
+                    return;
+                }
+                "openweb" => {
+                    util::open_url(p.web);
+                    return;
+                }
+                _ => return,
+            }
+        }
+        if close {
+            self.pan_modal.clear();
+            self.pan_rename = None;
+            self.pan_kick_confirm.clear();
+        }
+    }
+
+    /// 账号密码登录弹窗（123 云盘 / 蓝奏云）
+    fn pan_pwd_modal_ui(&mut self, ctx: &egui::Context) {
+        if self.pan_pwd_key.is_empty() {
+            return;
+        }
+        let key = self.pan_pwd_key.clone();
+        let pal = self.pal.clone();
+        let Some(p) = yunx::account_platforms().into_iter().find(|p| p.key == key) else {
+            self.pan_pwd_key.clear();
+            return;
+        };
+        let web_supported = weblogin::spec_for(&key).is_some();
+        let adding = self.pan_add_new;
+        let mut submit = false;
+        let mut cancel = false;
+        let mut go_web = false;
+        let mut go_cookie = false;
+        let mframe = egui::Frame::new()
+            .fill(pal.panel)
+            .stroke(Stroke::new(1.0, pal.border))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::same(18));
+        let _ = egui::Modal::new(egui::Id::new("pan_pwd_modal")).frame(mframe).show(ctx, |ui| {
+            ui.set_width(430.0);
+            ui.horizontal(|ui| {
+                cat_chip(ui, &cat_char(p.label), pal.accent, pal.accent_text, 40.0);
+                ui.add_space(4.0);
+                ui.label(bold(
+                    if adding {
+                        format!("添加{}账号", p.label)
+                    } else {
+                        format!("{}账号密码登录", p.label)
+                    },
+                    17.0,
+                    pal.text,
+                ));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let b = egui::Button::new(bold("×", 18.0, pal.muted))
+                        .fill(Color32::TRANSPARENT)
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(6))
+                        .min_size(Vec2::splat(30.0));
+                    if ui.add(b).on_hover_text("关闭").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+            ui.add_space(4.0);
+            ui.add(
+                egui::Label::new(reg(
+                    format!(
+                        "输入 {} 官方账号和密码，登录成功后自动换取登录凭据；遇到验证码 / 安全验证请改用网页登录",
+                        p.label
+                    ),
+                    11.5,
+                    pal.muted,
+                ))
+                .wrap(),
+            );
+            ui.add_space(10.0);
+            egui::Frame::new()
+                .fill(pal.panel_hover)
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::same(12))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    let enabled = !self.pan_pwd_busy;
+                    ui.label(reg(
+                        if key == "123" { "123 云盘账号（手机号 / 邮箱）" } else { "蓝奏云账号（手机号 / 邮箱 / 用户名）" },
+                        12.0,
+                        pal.text2,
+                    ));
+                    ui.add_enabled(
+                        enabled,
+                        egui::TextEdit::singleline(&mut self.pan_pwd_user)
+                            .hint_text(hint("账号", &pal))
+                            .desired_width(f32::INFINITY),
+                    );
+                    ui.add_space(2.0);
+                    ui.label(reg("密码", 12.0, pal.text2));
+                    let te = egui::TextEdit::singleline(&mut self.pan_pwd_pass)
+                        .password(true)
+                        .hint_text(hint("输入密码", &pal))
+                        .desired_width(f32::INFINITY);
+                    let resp = ui.add_enabled(enabled, te);
+                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        submit = true;
+                    }
+                });
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let lbl = if self.pan_pwd_busy { "登录中…" } else { "登录" };
+                if button(ui, &pal, lbl, Btn::Primary).clicked() && !self.pan_pwd_busy {
+                    submit = true;
+                }
+                if web_supported && button(ui, &pal, "网页登录（推荐）", Btn::Soft).clicked() {
+                    go_web = true;
+                }
+                if button(ui, &pal, "手动 Cookie", Btn::Ghost).clicked() {
+                    go_cookie = true;
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if button(ui, &pal, "取消", Btn::Ghost).clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+            ui.add_space(4.0);
+            ui.label(reg("密码只用于本次向官方接口换取凭据，不会保存、不会上传", 11.0, pal.muted));
+        });
+        if cancel {
+            self.pan_pwd_key.clear();
+            self.pan_add_new = false;
+            self.pan_pwd_user.clear();
+            self.pan_pwd_pass.clear();
+            return;
+        }
+        if go_web {
+            let key2 = self.pan_pwd_key.clone();
+            if let Some(spec) = weblogin::spec_for(&key2) {
+                if self.pan_web.is_some() {
+                    self.toast("当前已有登录窗口，请先完成或取消", ToastKind::Warn);
+                    return;
+                }
+                self.pan_web = Some(weblogin::start(ctx, spec));
+                self.pan_pwd_key.clear();
+                self.pan_pwd_pass.clear();
+                self.toast(format!("已打开 {} 登录窗口，请在弹窗中完成登录", spec.label), ToastKind::Info);
+            }
+            return;
+        }
+        if go_cookie {
+            let key2 = self.pan_pwd_key.clone();
+            self.pan_pwd_key.clear();
+            self.pan_pwd_pass.clear();
+            self.pan_edit_platform = key2.clone();
+            self.pan_cookie_edit = if self.pan_add_new { String::new() } else { self.pan_login.get(&key2) };
+            return;
+        }
+        if submit && !self.pan_pwd_busy {
+            let user = self.pan_pwd_user.trim().to_string();
+            let pass = self.pan_pwd_pass.clone();
+            if user.is_empty() || pass.is_empty() {
+                self.toast("请输入账号和密码", ToastKind::Warn);
+                return;
+            }
+            let Some(pl) = drive::platform_of_key(&key) else {
+                return;
+            };
+            let (tx, rx) = channel();
+            self.pan_pwd_rx = Some(rx);
+            self.pan_pwd_busy = true;
+            let ui_c = ctx.clone();
+            std::thread::spawn(move || {
+                let res = drive::login_password(pl, &user, &pass);
+                let _ = tx.send(res);
+                ui_c.request_repaint();
+            });
+        }
     }
 
     // ------------------------------------------------------------------ 提示条
@@ -6734,6 +7516,57 @@ fn settings_card(ui: &mut Ui, pal: &Palette, add: impl FnOnce(&mut Ui)) {
             ui.set_width(ui.available_width());
             add(ui);
         });
+}
+
+/// 账号弹窗「登录信息」行：左侧灰色字段名 + 右侧值
+fn info_row(ui: &mut Ui, pal: &Palette, label: &str, value: &str) {
+    ui.horizontal(|ui| {
+        ui.add_sized([64.0, 18.0], egui::Label::new(reg(label, 12.0, pal.muted)));
+        ui.label(reg(value, 12.5, pal.text));
+    });
+}
+
+/// 把 Unix 秒格式化成北京时间「YYYY-MM-DD HH:MM」
+fn fmt_pan_time(ts: i64) -> String {
+    if ts <= 0 {
+        return "旧版本迁移（时间未知）".into();
+    }
+    let t = ts + 8 * 3600;
+    let days = t.div_euclid(86400);
+    let secs = t.rem_euclid(86400);
+    let (y, mo, d) = civil_from_days(days);
+    format!("{:04}-{:02}-{:02} {:02}:{:02}", y, mo, d, secs / 3600, (secs % 3600) / 60)
+}
+
+/// 自 1970-01-01 起的天数 → 公历年月日（Howard Hinnant 算法）
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// 截图 / 冒烟测试用的内存示例账号（不写入磁盘）
+fn demo_pan_login() -> yunx::PanLogin {
+    let mut l = yunx::PanLogin::default();
+    let q1 = "__pus=demoPusValue; __puus=demoPuusValue_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef; __pus__=secondary";
+    l.add_account("quark", q1, false, "web", "13800001234");
+    l.update_meta("quark", "quark", "罗荣辉", "13800001234");
+    let q2 = l.add_account("quark", "__pus=demoPus2; __puus=demoPuus2_second_account_cookie", true, "cookie", "");
+    l.update_meta("quark", &q2, "小号", "13900005678");
+    l.rename("quark", &q2, "工作号");
+    l.add_account("123", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMzgwMDAwNTY3OCJ9.demo-signature", false, "password", "13800005678");
+    l.update_meta("123", "123", "阿罗", "13800005678");
+    l.add_account("baidu", "BDUSS=demo-bduss-value; STOKEN=demo-stoken", false, "web", "");
+    l.update_meta("baidu", "baidu", "百度用户", "13800009999");
+    l.add_account("lanzou", "phpdisk_info=demo; ylogin=demo123", false, "password", "demo@example.com");
+    l
 }
 
 fn section_title(ui: &mut Ui, pal: &Palette, title: &str) {
@@ -8192,14 +9025,82 @@ impl eframe::App for App {
                 break;
             }
         }
-        // 云盘 Cookie 校验结果
-        let pv = self.pan_verify_rx.as_ref().and_then(|rx| rx.try_recv().ok());
-        if let Some(res) = pv {
-            self.pan_verify_rx = None;
-            self.pan_verify_busy = false;
+        // 云盘账号弹窗 / 账号密码登录弹窗
+        self.pan_account_modal_ui(ctx);
+        self.pan_pwd_modal_ui(ctx);
+        // 云盘账号信息刷新结果（昵称 / 登录账号 / 空间容量 / 失效判定）
+        let pinfo = self.pan_info_rx.as_ref().and_then(|rx| match rx.try_recv() {
+            Ok(v) => Some(Some(v)),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(None),
+        });
+        if let Some(res) = pinfo {
+            self.pan_info_rx = None;
+            self.pan_info_busy = false;
+            if let Some(list) = res {
+                let mut changed = false;
+                let mut bad: Vec<String> = Vec::new();
+                for (key, id, info) in list {
+                    self.pan_infos.insert(id.clone(), info.clone());
+                    match info.valid {
+                        Some(true) => {
+                            if !info.nickname.trim().is_empty() || !info.account.trim().is_empty() {
+                                self.pan_login.update_meta(&key, &id, &info.nickname, &info.account);
+                                changed = true;
+                            }
+                        }
+                        Some(false) => {
+                            let label = yunx::account_platforms()
+                                .iter()
+                                .find(|p| p.key == key)
+                                .map(|p| p.label)
+                                .unwrap_or("云盘");
+                            if !bad.iter().any(|b| b == label) {
+                                bad.push(label.to_string());
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                if changed {
+                    yunx::save_login(&self.pan_login);
+                }
+                if !bad.is_empty() {
+                    self.toast(
+                        format!("{} 登录态已失效，请在账号「更多」里重新登录或退出", bad.join("、")),
+                        ToastKind::Warn,
+                    );
+                }
+            }
+        }
+        // 账号密码登录结果
+        let pwd_res = self.pan_pwd_rx.as_ref().and_then(|rx| rx.try_recv().ok());
+        if let Some(res) = pwd_res {
+            self.pan_pwd_rx = None;
+            self.pan_pwd_busy = false;
             match res {
-                Ok(nick) => self.toast(format!("云盘登录校验通过：{}", nick), ToastKind::Ok),
-                Err(e) => self.toast(format!("云盘 Cookie 校验未通过：{}", e), ToastKind::Err),
+                Ok(cred) => {
+                    let key = self.pan_pwd_key.clone();
+                    let acct = self.pan_pwd_user.trim().to_string();
+                    let add_new = self.pan_add_new;
+                    self.pan_add_new = false;
+                    let id = self.pan_login.add_account(&key, &cred, add_new, "password", &acct);
+                    yunx::save_login(&self.pan_login);
+                    self.pan_pwd_key.clear();
+                    self.pan_pwd_pass.clear();
+                    let label = yunx::account_platforms()
+                        .iter()
+                        .find(|p| p.key == key)
+                        .map(|p| p.label)
+                        .unwrap_or("云盘");
+                    if drive::platform_of_key(&key).map(drive::is_drive_platform).unwrap_or(false) {
+                        self.start_pan_refresh(ctx, Some((key.clone(), id)));
+                        self.toast(format!("{} 登录成功，正在校验并获取账号信息…", label), ToastKind::Info);
+                    } else {
+                        self.toast(format!("{} 登录成功", label), ToastKind::Ok);
+                    }
+                }
+                Err(e) => self.toast(e, ToastKind::Err),
             }
         }
         // 云盘「网页登录」窗口结果（内嵌 WebView2 自动获取 Cookie）
@@ -8217,13 +9118,16 @@ impl eframe::App for App {
                 .unwrap_or("云盘");
             match ev {
                 weblogin::WebLoginEvent::Captured(cred) => {
-                    self.pan_login.set(key, &cred);
+                    let add_new = self.pan_add_new;
+                    self.pan_add_new = false;
+                    let id = self.pan_login.add_account(key, &cred, add_new, "web", "");
                     yunx::save_login(&self.pan_login);
                     if self.pan_edit_platform == key {
-                        self.pan_cookie_edit = cred;
+                        self.pan_cookie_edit = self.pan_login.get(key);
                     }
-                    if key == "quark" {
-                        self.start_pan_verify_quark(ctx, label);
+                    if drive::platform_of_key(key).map(drive::is_drive_platform).unwrap_or(false) {
+                        self.start_pan_refresh(ctx, Some((key.to_string(), id)));
+                        self.toast(format!("已通过网页登录获取 {} 登录信息，正在校验并获取账号信息…", label), ToastKind::Info);
                     } else {
                         self.toast(format!("已通过网页登录获取 {} 登录信息并保存", label), ToastKind::Ok);
                     }
@@ -8398,7 +9302,8 @@ impl eframe::App for App {
             || matches!(self.komi_detail, Some((_, KomiDetailState::Loading)))
             || matches!(self.yunx_state, YunxUi::Parsing(_))
             || self.drive_busy
-            || self.pan_verify_busy
+            || self.pan_info_busy
+            || self.pan_pwd_busy
             || self.pan_web.is_some();
         ctx.request_repaint_after(Duration::from_millis(if busy { 200 } else { 500 }));
     }

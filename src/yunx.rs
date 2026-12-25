@@ -280,45 +280,393 @@ pub fn is_logged_in() -> bool {
     !cookie().is_empty()
 }
 
-/// 云盘登录信息（多平台 Cookie，只保存在本机 `%APPDATA%\SoftwareHub\pan_login.json`）
+/// 单个云盘账号（同平台可同时登录多个账号）
+///
+/// 凭证只保存在本机 `%APPDATA%\SoftwareHub\pan_login.json`，不上传任何服务器。
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PanAccount {
+    /// 账号行主键：首个账号沿用平台 key（如 `quark`），后续新增账号为 `<平台>-<时间戳36进制>`
+    pub id: String,
+    /// 凭证原文：Cookie 整行 / 123 的 authorToken / 迅雷凭据 JSON
+    pub cookie: String,
+    /// 平台昵称（校验时自动拉取）
+    pub nickname: String,
+    /// 用户自定义备注（空串 = 界面回退显示昵称）
+    pub remark: String,
+    /// 登录账号（手机号 / 邮箱 / 用户名，界面脱敏展示）
+    pub account: String,
+    /// 登录时间（Unix 秒；0 = 旧版本迁移数据，时间未知）
+    pub login_at: i64,
+    /// 登录方式：`web` 网页登录 / `cookie` 手动粘贴 / `password` 账号密码
+    pub via: String,
+}
+
+impl PanAccount {
+    /// 显示名：备注优先，回退昵称，再回退登录账号（脱敏在界面层做）
+    pub fn display_name(&self) -> String {
+        let r = self.remark.trim();
+        if !r.is_empty() {
+            return r.to_string();
+        }
+        let n = self.nickname.trim();
+        if !n.is_empty() {
+            return n.to_string();
+        }
+        self.account.trim().to_string()
+    }
+
+    /// 登录方式的中文说明
+    pub fn via_label(&self) -> &'static str {
+        match self.via.as_str() {
+            "web" => "网页登录",
+            "password" => "账号密码登录",
+            _ => "Cookie 导入",
+        }
+    }
+}
+
+fn to_base36(mut n: u64) -> String {
+    const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    if n == 0 {
+        return "0".into();
+    }
+    let mut buf = Vec::new();
+    while n > 0 {
+        buf.push(DIGITS[(n % 36) as usize] as char);
+        n /= 36;
+    }
+    buf.iter().rev().collect()
+}
+
+/// 云盘登录信息（多平台 + 多账号，只保存在本机 `%APPDATA%\SoftwareHub\pan_login.json`）
+///
+/// 每个平台可登录多个账号：`accounts` 存全部账号，`primary` 记录主账号 id。
+/// 列目录 / 转存 / 下载 / 解析等需要单一身份的操作统一使用主账号凭证（`get(key)`）。
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PanLogin {
     /// 兼容旧版单平台字段（夸克）
     pub quark_cookie: String,
-    /// 平台 key -> Cookie（key 见 `account_platforms()`）
+    /// 兼容旧版：平台 key -> 主账号凭证
     pub cookies: std::collections::HashMap<String, String>,
+    /// 平台 key -> 该平台全部账号（主账号由 `primary` 指向）
+    pub accounts: std::collections::HashMap<String, Vec<PanAccount>>,
+    /// 平台 key -> 主账号 id
+    pub primary: std::collections::HashMap<String, String>,
 }
 
 impl PanLogin {
+    fn now_ts() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
+    }
+
+    fn now_ms() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
+    }
+
+    /// 迁移旧版数据：旧版 `cookies`（每平台一条 Cookie）→ `accounts` + `primary`
+    pub fn migrate_legacy(&mut self) {
+        if !self.quark_cookie.trim().is_empty() && !self.cookies.contains_key("quark") {
+            let c = self.quark_cookie.clone();
+            self.cookies.insert("quark".into(), c);
+        }
+        let legacy = self.cookies.clone();
+        for (k, v) in legacy {
+            let c = v.replace(['\r', '\n'], " ").trim().to_string();
+            if c.is_empty() {
+                continue;
+            }
+            let has = self.accounts.get(&k).map(|l| !l.is_empty()).unwrap_or(false);
+            if !has {
+                self.accounts.insert(
+                    k.clone(),
+                    vec![PanAccount {
+                        id: k.clone(),
+                        cookie: c,
+                        login_at: 0,
+                        via: "cookie".into(),
+                        ..Default::default()
+                    }],
+                );
+                self.primary.insert(k.clone(), k.clone());
+            }
+        }
+        // 清理空凭证账号，并保证「有账号的平台一定有主账号」
+        let keys: Vec<String> = self.accounts.keys().cloned().collect();
+        for k in keys {
+            let pid = self.primary.get(&k).cloned().unwrap_or_default();
+            let mut fallback = String::new();
+            if let Some(list) = self.accounts.get_mut(&k) {
+                list.retain(|a| !a.cookie.trim().is_empty());
+                if !list.iter().any(|a| a.id == pid) {
+                    if let Some(first) = list.first() {
+                        fallback = first.id.clone();
+                    }
+                }
+            }
+            let empty = self.accounts.get(&k).map(|l| l.is_empty()).unwrap_or(true);
+            if empty {
+                self.accounts.remove(&k);
+                self.primary.remove(&k);
+            } else if !fallback.is_empty() {
+                self.primary.insert(k.clone(), fallback);
+            }
+        }
+    }
+
+    /// 平台全部账号（主账号排第一位）
+    pub fn accounts_of(&self, key: &str) -> Vec<PanAccount> {
+        let mut list = self.accounts.get(key).cloned().unwrap_or_default();
+        let pid = self.primary_id(key);
+        if let Some(pos) = list.iter().position(|a| a.id == pid) {
+            if pos > 0 {
+                let a = list.remove(pos);
+                list.insert(0, a);
+            }
+        }
+        list
+    }
+
+    pub fn primary_id(&self, key: &str) -> String {
+        self.primary.get(key).cloned().unwrap_or_default()
+    }
+
+    /// 平台主账号凭证（API 请求用）
     pub fn get(&self, key: &str) -> String {
+        let pid = self.primary_id(key);
+        if let Some(list) = self.accounts.get(key) {
+            if let Some(a) = list.iter().find(|a| a.id == pid) {
+                return a.cookie.clone();
+            }
+            if let Some(a) = list.first() {
+                return a.cookie.clone();
+            }
+        }
         if key == "quark" && !self.quark_cookie.trim().is_empty() {
             return self.quark_cookie.clone();
         }
         self.cookies.get(key).cloned().unwrap_or_default()
     }
+
+    /// 覆盖主账号凭证（兼容旧调用；空值 = 清除该平台全部账号）
     pub fn set(&mut self, key: &str, val: &str) {
         let cleaned = val.replace(['\r', '\n'], " ").trim().to_string();
-        if key == "quark" {
-            self.quark_cookie = cleaned.clone();
-        }
         if cleaned.is_empty() {
-            self.cookies.remove(key);
+            self.clear(key);
+            return;
+        }
+        self.add_account(key, &cleaned, false, "", "");
+    }
+
+    /// 写入一次登录结果，返回落到的账号行 id。
+    ///
+    /// - 同凭证已存在：更新那一行（避免重复登录堆出重复账号）；
+    /// - `new_account = true` 且已有账号（「添加账号」）：新开一行，不抢主账号；
+    /// - 其余（首次登录 / 重新登录）：覆盖主账号那一行，继承主账号标记与备注。
+    pub fn add_account(&mut self, key: &str, cookie: &str, new_account: bool, via: &str, account: &str) -> String {
+        let cleaned = cookie.replace(['\r', '\n'], " ").trim().to_string();
+        let now = Self::now_ts();
+        let acct = account.trim().to_string();
+        let pid_pre = self.primary.get(key).cloned().unwrap_or_default();
+        let list = self.accounts.entry(key.to_string()).or_default();
+        if !cleaned.is_empty() {
+            if let Some(pos) = list.iter().position(|a| a.cookie == cleaned) {
+                let id = list[pos].id.clone();
+                list[pos].login_at = now;
+                if !via.is_empty() {
+                    list[pos].via = via.to_string();
+                }
+                if !acct.is_empty() {
+                    list[pos].account = acct.clone();
+                }
+                let primary_ok = list.iter().any(|a| a.id == pid_pre);
+                if !primary_ok {
+                    self.primary.insert(key.to_string(), id.clone());
+                }
+                return id;
+            }
+        }
+        if new_account && !list.is_empty() {
+            let mut t = Self::now_ms();
+            let mut id = format!("{}-{}", key, to_base36(t));
+            while list.iter().any(|a| a.id == id) {
+                t += 1;
+                id = format!("{}-{}", key, to_base36(t));
+            }
+            list.push(PanAccount {
+                id: id.clone(),
+                cookie: cleaned,
+                nickname: String::new(),
+                remark: String::new(),
+                account: acct,
+                login_at: now,
+                via: via.to_string(),
+            });
+            return id;
+        }
+        let pid = pid_pre;
+        if let Some(a) = list.iter_mut().find(|a| a.id == pid) {
+            a.cookie = cleaned;
+            a.login_at = now;
+            a.nickname.clear();
+            if !via.is_empty() {
+                a.via = via.to_string();
+            }
+            if !acct.is_empty() {
+                a.account = acct.clone();
+            }
+            return a.id.clone();
+        }
+        if let Some(a) = list.first_mut() {
+            a.cookie = cleaned;
+            a.login_at = now;
+            a.nickname.clear();
+            if !via.is_empty() {
+                a.via = via.to_string();
+            }
+            if !acct.is_empty() {
+                a.account = acct.clone();
+            }
+            let id = a.id.clone();
+            self.primary.insert(key.to_string(), id.clone());
+            return id;
+        }
+        let id = key.to_string();
+        list.push(PanAccount {
+            id: id.clone(),
+            cookie: cleaned,
+            nickname: String::new(),
+            remark: String::new(),
+            account: acct,
+            login_at: now,
+            via: via.to_string(),
+        });
+        self.primary.insert(key.to_string(), id.clone());
+        id
+    }
+
+    /// 设为主账号（列目录 / 转存 / 下载 / 解析改用该账号凭证）
+    pub fn set_primary(&mut self, key: &str, id: &str) -> bool {
+        let ok = self
+            .accounts
+            .get(key)
+            .map(|l| l.iter().any(|a| a.id == id))
+            .unwrap_or(false);
+        if ok {
+            self.primary.insert(key.to_string(), id.to_string());
+        }
+        ok
+    }
+
+    /// 改账号备注（空串 = 清掉备注，回退显示昵称）
+    pub fn rename(&mut self, key: &str, id: &str, remark: &str) -> bool {
+        if let Some(a) = self.accounts.get_mut(key).and_then(|l| l.iter_mut().find(|a| a.id == id)) {
+            a.remark = remark.trim().to_string();
+            true
         } else {
-            self.cookies.insert(key.to_string(), cleaned);
+            false
         }
     }
+
+    /// 退出单个账号：只删这一行；若删的是主账号，把同平台剩余的第一个补成主账号
+    pub fn remove_account(&mut self, key: &str, id: &str) -> bool {
+        let mut removed = false;
+        if let Some(list) = self.accounts.get_mut(key) {
+            let before = list.len();
+            list.retain(|a| a.id != id);
+            removed = list.len() != before;
+        }
+        if !removed {
+            return false;
+        }
+        let empty = self.accounts.get(key).map(|l| l.is_empty()).unwrap_or(true);
+        if empty {
+            self.accounts.remove(key);
+            self.primary.remove(key);
+        } else {
+            let pid = self.primary_id(key);
+            let primary_ok = self
+                .accounts
+                .get(key)
+                .map(|l| l.iter().any(|a| a.id == pid))
+                .unwrap_or(false);
+            if !primary_ok {
+                if let Some(first) = self.accounts.get(key).and_then(|l| l.first()) {
+                    let fid = first.id.clone();
+                    self.primary.insert(key.to_string(), fid);
+                }
+            }
+        }
+        true
+    }
+
+    /// 回填账号昵称 / 登录账号（校验接口返回后调用）
+    pub fn update_meta(&mut self, key: &str, id: &str, nickname: &str, account: &str) {
+        if let Some(a) = self.accounts.get_mut(key).and_then(|l| l.iter_mut().find(|a| a.id == id)) {
+            if !nickname.trim().is_empty() {
+                a.nickname = nickname.trim().to_string();
+            }
+            if !account.trim().is_empty() {
+                a.account = account.trim().to_string();
+            }
+        }
+    }
+
+    /// 清除该平台全部账号
     pub fn clear(&mut self, key: &str) {
+        self.accounts.remove(key);
+        self.primary.remove(key);
+        self.cookies.remove(key);
         if key == "quark" {
             self.quark_cookie.clear();
         }
-        self.cookies.remove(key);
     }
+
     pub fn logged_in(&self, key: &str) -> bool {
         !self.get(key).trim().is_empty()
     }
+
+    pub fn account_count(&self, key: &str) -> usize {
+        self.accounts.get(key).map(|l| l.len()).unwrap_or(0)
+    }
+
     pub fn logged_count(&self, plats: &[AccountPlatform]) -> usize {
         plats.iter().filter(|p| self.logged_in(p.key)).count()
+    }
+
+    /// 把主账号凭证同步回旧字段（兼容旧版 JSON 读取方）
+    pub fn sync_legacy(&mut self) {
+        self.cookies.clear();
+        self.quark_cookie.clear();
+        let keys: Vec<String> = self.accounts.keys().cloned().collect();
+        for k in keys {
+            let v = self.get(&k);
+            if !v.is_empty() {
+                self.cookies.insert(k.clone(), v.clone());
+                if k == "quark" {
+                    self.quark_cookie = v;
+                }
+            }
+        }
+    }
+}
+
+fn sync_memory_cookies(l: &PanLogin) {
+    if let Ok(mut g) = cookies_cell().lock() {
+        g.clear();
+        for k in l.accounts.keys() {
+            let c = l.get(k).replace(['\r', '\n'], " ").trim().to_string();
+            if !c.is_empty() {
+                g.insert(k.clone(), c);
+            }
+        }
     }
 }
 
@@ -331,35 +679,15 @@ pub fn load_login() -> PanLogin {
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
-    // 旧版只有 quark_cookie：同步进 cookies
-    if !l.quark_cookie.trim().is_empty() && !l.cookies.contains_key("quark") {
-        l.cookies.insert("quark".into(), l.quark_cookie.trim().to_string());
-    }
-    if let Ok(mut g) = cookies_cell().lock() {
-        g.clear();
-        for (k, v) in &l.cookies {
-            let c = v.replace(['\r', '\n'], " ").trim().to_string();
-            if !c.is_empty() {
-                g.insert(k.clone(), c);
-            }
-        }
-    }
+    l.migrate_legacy();
+    sync_memory_cookies(&l);
     l
 }
 
 pub fn save_login(l: &PanLogin) {
     let mut saved = l.clone();
-    saved.quark_cookie = saved.get("quark");
-    saved.set("quark", &saved.quark_cookie.clone());
-    if let Ok(mut g) = cookies_cell().lock() {
-        g.clear();
-        for (k, v) in &saved.cookies {
-            let c = v.replace(['\r', '\n'], " ").trim().to_string();
-            if !c.is_empty() {
-                g.insert(k.clone(), c);
-            }
-        }
-    }
+    saved.sync_legacy();
+    sync_memory_cookies(&saved);
     if let Ok(s) = serde_json::to_string_pretty(&saved) {
         let _ = fs::write(pan_login_path(), s);
     }
@@ -928,4 +1256,82 @@ pub fn make_fav(input: &str, fallback_title: &str) -> Option<FavItem> {
         passcode: p.passcode.clone(),
         time: crate::util::now_full(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_cookies_migrate_to_accounts() {
+        let mut l = PanLogin::default();
+        l.cookies.insert("quark".into(), "__pus=a; __puus=b".into());
+        l.cookies.insert("baidu".into(), "BDUSS=x".into());
+        l.migrate_legacy();
+        assert_eq!(l.account_count("quark"), 1);
+        assert_eq!(l.get("quark"), "__pus=a; __puus=b");
+        assert_eq!(l.primary_id("baidu"), "baidu");
+        assert!(l.logged_in("baidu"));
+        assert_eq!(l.account_count("uc"), 0);
+    }
+
+    #[test]
+    fn multi_account_add_switch_rename_remove() {
+        let mut l = PanLogin::default();
+        let p1 = l.add_account("quark", "ck-1", false, "web", "");
+        assert_eq!(p1, "quark");
+        assert_eq!(l.primary_id("quark"), "quark");
+        // 日常重新登录覆盖主账号那一行，不新增账号
+        let p1b = l.add_account("quark", "ck-1b", false, "web", "");
+        assert_eq!(p1b, "quark");
+        assert_eq!(l.account_count("quark"), 1);
+        assert_eq!(l.get("quark"), "ck-1b");
+        // 添加账号：新开一行，不抢主账号
+        let p2 = l.add_account("quark", "ck-2", true, "cookie", "");
+        assert!(p2.starts_with("quark-"));
+        assert_eq!(l.account_count("quark"), 2);
+        assert_eq!(l.get("quark"), "ck-1b");
+        assert!(l.rename("quark", &p2, "小号"));
+        let list = l.accounts_of("quark");
+        assert_eq!(list[0].id, "quark");
+        assert_eq!(list[1].display_name(), "小号");
+        // 设为主账号：主账号排到第一位，API 用其凭证
+        assert!(l.set_primary("quark", &p2));
+        assert_eq!(l.get("quark"), "ck-2");
+        assert_eq!(l.accounts_of("quark")[0].id, p2);
+        assert!(l.set_primary("quark", "no-such-id") == false);
+        assert_eq!(l.get("quark"), "ck-2");
+        // 退出主账号：剩余账号自动补成主账号
+        assert!(l.remove_account("quark", &p2));
+        assert_eq!(l.primary_id("quark"), "quark");
+        assert_eq!(l.get("quark"), "ck-1b");
+        assert_eq!(l.account_count("quark"), 1);
+        // 同一凭证重复登录不会堆出重复账号
+        l.add_account("quark", "ck-1b", true, "web", "");
+        assert_eq!(l.account_count("quark"), 1);
+        // 清空平台
+        l.clear("quark");
+        assert!(!l.logged_in("quark"));
+        assert_eq!(l.account_count("quark"), 0);
+    }
+
+    #[test]
+    fn update_meta_and_legacy_sync() {
+        let mut l = PanLogin::default();
+        let id = l.add_account("123", "jwt-token", false, "password", "13800001234");
+        assert_eq!(id, "123");
+        assert_eq!(l.accounts_of("123")[0].display_name(), "13800001234");
+        l.update_meta("123", &id, "阿罗", "");
+        assert_eq!(l.accounts_of("123")[0].nickname, "阿罗");
+        assert_eq!(l.accounts_of("123")[0].display_name(), "阿罗");
+        l.sync_legacy();
+        assert_eq!(l.cookies.get("123").cloned().unwrap_or_default(), "jwt-token");
+        // 旧字段反序列化（无 accounts 字段）也能读
+        let old: PanLogin = serde_json::from_str(r#"{"quark_cookie":"q=1","cookies":{"quark":"q=1","115":"UID=1; SEID=2"}}"#).unwrap();
+        let mut old = old;
+        old.migrate_legacy();
+        assert_eq!(old.account_count("quark"), 1);
+        assert_eq!(old.account_count("115"), 1);
+        assert_eq!(old.get("115"), "UID=1; SEID=2");
+    }
 }
