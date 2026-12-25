@@ -259,3 +259,8 @@ src/util.rs      时间/字节格式化、路径归一化等小工具
 - **设置 → 项目与更新** 新增「自动检测更新」开关（默认开启，保存在 `settings.json`）：启动约 2 秒后在后台检查 Gitee Release，之后每 6 小时检查一次；只检查不下载、不自动安装
 - **新版本提示**：自动检查发现新版本时，左下角「设置」按钮变为琥珀色警示样式并显示「设置 · 发现新版 vX.Y.Z」，右上角带琥珀色圆点角标，悬停提示当前版本与远端版本；不会打断操作自动弹窗（手动点「检查新版」仍会打开更新弹窗）
 - 自动检查静默处理「已是最新」与网络失败（不弹提示）；在设置里刚打开开关后会立刻检查一次；`--demo-update-badge` 用于截图验证角标样式
+## v1.18.5 安装向导修复：中文界面 + 沿用旧版安装目录
+
+- **MSI 安装包改为简体中文向导**：WiX 构建加 `-culture zh-CN`（`wix build installer.wxs -arch x64 -culture zh-CN -ext WixToolset.UI.wixext -o dist\藏器-<ver>-x64.msi`）；许可协议页不再是 WiX 默认的 Lorem ipsum，改用 `assets\license.rtf` 的简短中文说明
+- **默认安装目录沿用旧版安装位置**：MSI 通过注册表搜索读取旧版 Inno 卸载项（`HKCU` / `HKLM` 的 `{8E2F6B3A-3F1C-4D1B-9A57-5B0B8B7A6C11}_is1\Inno Setup: App Path`），找到即作为默认目录（如 `F:\SoftwareHub`），找不到时才回退 `Program Files\Armory`；Inno Setup 显式 `UsePreviousAppDir=yes` 并加 `[Code]` 兜底同时查 HKCU/HKLM，命令行 `/DIR=` 仍优先
+- 实测：Setup 与 MSI 向导界面均为中文，目录页默认值均为 `F:\SoftwareHub`
