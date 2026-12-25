@@ -32,7 +32,7 @@ const PLAT_ICON_WINDOWS: &[u8] = include_bytes!("../assets/plat_windows.rgba");
 const PLAT_ICON_MACOS: &[u8] = include_bytes!("../assets/plat_macos.rgba");
 const PLAT_ICON_LINUX: &[u8] = include_bytes!("../assets/plat_linux.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.21.6";
+pub const VERSION: &str = "1.21.7";
 /// 自动检测更新的间隔（秒）：启动约 2 秒后首次检查，之后每 6 小时
 const AUTO_UPDATE_CHECK_SECS: u64 = 6 * 3600;
 
@@ -4677,9 +4677,11 @@ impl App {
                                                 egui::Label::new(bold(job.title.clone(), 14.0, pal.text))
                                                     .truncate(),
                                             );
-                                            if let Some(p) = &out_path {
-                                                title_resp.on_hover_text(format!("保存到：{}", p.display()));
-                                            }
+                                            let hover = match &out_path {
+                                                Some(p) => format!("{}\n保存到：{}", job.title, p.display()),
+                                                None => job.title.clone(),
+                                            };
+                                            title_resp.on_hover_text(hover);
                                         });
                                     });
                                 });
@@ -4752,29 +4754,6 @@ impl App {
                                 if st == JobStatus::Queued && plain_detail.is_none() && !show_bar {
                                     plain_detail = Some(format!("并发上限 {}", self.settings.concurrency));
                                 }
-                                if show_bar {
-                                    ui.add_space(3.0);
-                                    let avail = ui.available_width();
-                                    let bar_w = if bar_detail.is_empty() {
-                                        avail
-                                    } else {
-                                        (avail - 118.0).max(80.0)
-                                    };
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 8.0;
-                                        if bar_anim {
-                                            job_progress_bar(ui, &pal, 0.0, bar_w, bar_col, Some(anim));
-                                        } else {
-                                            job_progress_bar(ui, &pal, bar_frac, bar_w, bar_col, None);
-                                        }
-                                        if !bar_detail.is_empty() {
-                                            ui.add(egui::Label::new(reg(bar_detail, 10.5, pal.text2)).truncate());
-                                        }
-                                    });
-                                } else if let Some(detail) = &plain_detail {
-                                    ui.add_space(4.0);
-                                    ui.add(egui::Label::new(reg(detail.clone(), 10.5, pal.text2)).truncate());
-                                }
                                 // 第三行左侧：运行中显示实时速度 / 剩余时间，失败显示错误原因；其余状态已移到右上角
                                 let summ = job.summary.lock().unwrap().clone();
                                 let meta = match st {
@@ -4813,12 +4792,10 @@ impl App {
                                 let log_vec: Vec<String> = job.logs.lock().unwrap().iter().cloned().collect();
                                 let log_id = egui::Id::new(("joblog_toggle", job.id));
                                 let log_open = ui.memory(|m| m.data.get_temp::<bool>(log_id)).unwrap_or(false);
-                                // 第三行：左侧状态摘要 + 右侧操作按钮（日志开关也在这一行，展开后显示日志面板）
-                                ui.add_space(4.0);
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 4.0;
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        let log_lbl = format!("日志({})", log_vec.len());
+                                let log_count = log_vec.len();
+                                let mut draw_actions =
+                                    |ui: &mut Ui, acts: &mut Vec<(Arc<Job>, JobAct)>| {
+                                        let log_lbl = format!("日志({})", log_count);
                                         if job_btn(ui, &pal, &log_lbl, Btn::Ghost, true)
                                             .on_hover_text("展开 / 收起日志")
                                             .clicked()
@@ -4885,19 +4862,72 @@ impl App {
                                                 }
                                             }
                                         }
-                                        let meta_resp = ui
-                                            .with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                                ui.add(
-                                                    egui::Label::new(reg(meta.clone(), 11.0, meta_col))
-                                                        .truncate(),
-                                                )
-                                            })
-                                            .inner;
-                                        if !summ.is_empty() {
-                                            meta_resp.on_hover_text(summ.clone());
+                                    };
+                                if show_bar {
+                                    // 有进度条：三行卡片（标题 / 进度条 / 信息 + 按钮）
+                                    ui.add_space(3.0);
+                                    let avail = ui.available_width();
+                                    let bar_w = if bar_detail.is_empty() {
+                                        avail
+                                    } else {
+                                        (avail - 118.0).max(80.0)
+                                    };
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 8.0;
+                                        if bar_anim {
+                                            job_progress_bar(ui, &pal, 0.0, bar_w, bar_col, Some(anim));
+                                        } else {
+                                            job_progress_bar(ui, &pal, bar_frac, bar_w, bar_col, None);
+                                        }
+                                        if !bar_detail.is_empty() {
+                                            ui.add(egui::Label::new(reg(bar_detail, 10.5, pal.text2)).truncate());
                                         }
                                     });
-                                });
+                                    ui.add_space(4.0);
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            draw_actions(ui, &mut acts);
+                                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                                if !meta.is_empty() {
+                                                    let r = ui.add(
+                                                        egui::Label::new(reg(meta.clone(), 11.0, meta_col))
+                                                            .truncate(),
+                                                    );
+                                                    if st == JobStatus::Failed && !summ.is_empty() {
+                                                        r.on_hover_text(summ.clone());
+                                                    }
+                                                }
+                                            });
+                                        });
+                                    });
+                                } else {
+                                    // 无进度条（完成 / 排队 / 无进度失败或取消）：两行卡片，第二行为结果信息 + 按钮
+                                    let info = if st == JobStatus::Failed {
+                                        meta.clone()
+                                    } else {
+                                        plain_detail.clone().unwrap_or_default()
+                                    };
+                                    let info_col = if st == JobStatus::Failed { pal.danger } else { pal.text2 };
+                                    ui.add_space(4.0);
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            draw_actions(ui, &mut acts);
+                                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                                if !info.is_empty() {
+                                                    let r = ui.add(
+                                                        egui::Label::new(reg(info.clone(), 10.5, info_col))
+                                                            .truncate(),
+                                                    );
+                                                    if st == JobStatus::Failed && !summ.is_empty() {
+                                                        r.on_hover_text(summ.clone());
+                                                    }
+                                                }
+                                            });
+                                        });
+                                    });
+                                }
                                 if log_open {
                                     ui.add_space(4.0);
                                     ScrollArea::vertical()
