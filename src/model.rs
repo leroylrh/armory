@@ -104,6 +104,42 @@ fn d_conc() -> usize {
 fn d_theme() -> String {
     "system".into()
 }
+fn d_retry() -> usize {
+    4
+}
+
+/// 单次下载的运行参数（由设置页配置，下载任务创建时快照）
+#[derive(Clone, Debug)]
+pub struct DownloadOpts {
+    /// 分块失败后的额外重试次数（0 = 不重试）
+    pub retry_count: u32,
+    /// 全局限速（字节/秒），0 = 不限速
+    pub speed_limit_bps: u64,
+    /// 读缓冲字节数
+    pub buffer_size: usize,
+    /// 下载期间阻止系统休眠
+    pub keep_awake: bool,
+}
+
+impl Default for DownloadOpts {
+    fn default() -> Self {
+        DownloadOpts {
+            retry_count: d_retry() as u32,
+            speed_limit_bps: 0,
+            buffer_size: 64 * 1024,
+            keep_awake: false,
+        }
+    }
+}
+
+impl DownloadOpts {
+    pub fn attempts(&self) -> u32 {
+        self.retry_count.min(10) + 1
+    }
+    pub fn buffer(&self) -> usize {
+        self.buffer_size.clamp(8 * 1024, 4 * 1024 * 1024)
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -132,6 +168,18 @@ pub struct Settings {
     /// 自动检测更新：启动后在后台检查 Gitee Release，有新版本时左下角「设置」按钮提示
     #[serde(default = "d_true")]
     pub auto_check_update: bool,
+    /// 失败自动重试次数（0–10）
+    #[serde(default = "d_retry")]
+    pub retry_count: usize,
+    /// 下载速度限制（MB/s，0 = 不限速）
+    #[serde(default)]
+    pub speed_limit_mbps: usize,
+    /// 下载期间阻止电脑休眠
+    #[serde(default)]
+    pub keep_awake: bool,
+    /// 启动 / 窗口不在前台时检测剪贴板里的网盘与 GitHub 链接
+    #[serde(default = "d_true")]
+    pub clipboard_detect: bool,
     #[serde(skip)]
     pub dirty: bool,
 }
@@ -152,12 +200,38 @@ impl Default for Settings {
             auto_translate_komi: false,
             close_action: "ask".into(),
             auto_check_update: true,
+            retry_count: d_retry(),
+            speed_limit_mbps: 0,
+            keep_awake: false,
+            clipboard_detect: true,
             dirty: false,
         }
     }
 }
 
 impl Settings {
+    /// 下载根目录：自定义目录，或默认 `%USERPROFILE%\Downloads\SoftwareHub`
+    pub fn download_root(&self) -> std::path::PathBuf {
+        let raw = self.download_dir.trim().trim_matches('"').to_string();
+        if raw.is_empty() {
+            return crate::util::downloads_dir().join("SoftwareHub");
+        }
+        std::path::PathBuf::from(crate::util::expand_vars(&raw))
+    }
+
+    /// YunX 云盘 / 分片下载目录：下载根目录下的 `YunX` 子目录
+    pub fn yunx_root(&self) -> std::path::PathBuf {
+        self.download_root().join("YunX")
+    }
+
+    pub fn download_opts(&self) -> DownloadOpts {
+        DownloadOpts {
+            retry_count: self.retry_count.min(10) as u32,
+            speed_limit_bps: self.speed_limit_mbps.saturating_mul(1024 * 1024) as u64,
+            buffer_size: 64 * 1024,
+            keep_awake: self.keep_awake,
+        }
+    }
     pub fn active_mirrors(&self) -> Vec<String> {
         if !self.mirror_enabled {
             return Vec::new();

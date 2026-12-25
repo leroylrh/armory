@@ -15,10 +15,14 @@ use std::sync::OnceLock;
 type HWND = isize;
 type HMENU = isize;
 type HICON = isize;
+type HDC = isize;
+type HBRUSH = isize;
 
 const WM_NULL: u32 = 0x0000;
 const WM_DESTROY: u32 = 0x0002;
 const WM_SYSCOMMAND: u32 = 0x0112;
+const WM_ERASEBKGND: u32 = 0x0014;
+const WM_SHOWWINDOW: u32 = 0x0018;
 const WM_APP: u32 = 0x8000;
 const WM_LBUTTONUP: u32 = 0x0202;
 const WM_LBUTTONDBLCLK: u32 = 0x0203;
@@ -60,6 +64,63 @@ static SHOW_REQ: AtomicBool = AtomicBool::new(false);
 static HIDE_REQ: AtomicBool = AtomicBool::new(false);
 static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
 static TRAY_ADDED: AtomicBool = AtomicBool::new(false);
+/// 当前主题背景色（0x00RRGGBB），用于背景擦除时预填客户区，避免露出系统白底
+static BG_COLOR: AtomicU32 = AtomicU32::new(0x000E0E0D);
+/// 启动显示闸门：
+/// eframe 在首帧画面 swap 到屏幕之前就调用 set_visible(true)，此时窗口表面还是系统白底，
+/// 直接显示会先露出一段纯白空窗（实测约 0.1~0.3 秒）→ 用户感知为「打开时屏闪」。
+/// 处理：首帧的提前显示先拦下（WM_SHOWWINDOW → 保持隐藏），让首帧画完并提交；
+/// 下一帧 UI 构建完、即将绘制前再放行显示，窗口一出现就是完整界面。
+static FRAME_TICK: AtomicU32 = AtomicU32::new(0);
+static SHOW_ARMED: AtomicBool = AtomicBool::new(false);
+static REVEALED: AtomicBool = AtomicBool::new(false);
+
+/// 主题切换时同步背景色（App::new / refresh_theme 调用）
+pub fn set_bg(c: eframe::egui::Color32) {
+    let v = ((c.r() as u32) << 16) | ((c.g() as u32) << 8) | c.b() as u32;
+    BG_COLOR.store(v, Ordering::Relaxed);
+}
+
+/// 每帧 update 开头调用：返回 true 表示需要立即再刷一帧
+pub fn startup_tick() -> bool {
+    if REVEALED.load(Ordering::Acquire) {
+        return false;
+    }
+    match FRAME_TICK.fetch_add(1, Ordering::Relaxed) {
+        // 第 1 帧：画完让 eframe 去显示（会被闸门拦下），并立刻排下一帧
+        0 => true,
+        // 第 2 帧：首帧已提交，等本帧 UI 构建完（startup_before_paint）就放行显示
+        1 => {
+            SHOW_ARMED.store(true, Ordering::Release);
+            false
+        }
+        _ => false,
+    }
+}
+
+/// 每帧 UI 构建完、即将绘制前调用：解除显示闸门并显示窗口
+pub fn startup_before_paint() {
+    if !SHOW_ARMED.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    REVEALED.store(true, Ordering::Release);
+    MENU_OWNER.with(|m| {
+        if let Some(hwnd) = *m.borrow() {
+            unsafe {
+                const SW_SHOW: i32 = 5;
+                // 隐藏期间的首帧 GL 画面未必已进入合成表面：显示前先用主题底色填一遍客户区，
+                // 即使随后一帧才上画面，露出的也是与界面一致的底色而不是白底
+                let hdc = GetDC(hwnd);
+                if hdc != 0 {
+                    fill_client_bg(hwnd, hdc);
+                    ReleaseDC(hwnd, hdc);
+                }
+                ShowWindow(hwnd, SW_SHOW);
+                SetForegroundWindow(hwnd);
+            }
+        }
+    });
+}
 
 // 子类化期间不需要跨线程访问的临时状态
 thread_local! {
@@ -100,6 +161,14 @@ struct NotifyIconDataW {
 }
 
 
+#[repr(C)]
+struct Rect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
 #[link(name = "user32")]
 extern "system" {
     fn SetWindowLongPtrW(hwnd: HWND, index: i32, value: isize) -> isize;
@@ -127,6 +196,38 @@ extern "system" {
     fn PostMessageW(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> i32;
     fn RegisterWindowMessageW(name: *const u16) -> u32;
     fn GetClassLongPtrW(hwnd: HWND, index: i32) -> isize;
+    fn GetClientRect(hwnd: HWND, rect: *mut Rect) -> i32;
+    fn GetDC(hwnd: HWND) -> HDC;
+    fn ReleaseDC(hwnd: HWND, hdc: HDC) -> i32;
+    fn FillRect(hdc: HDC, rect: *const Rect, brush: HBRUSH) -> i32;
+}
+
+#[link(name = "dwmapi")]
+extern "system" {
+    fn DwmSetWindowAttribute(hwnd: HWND, attr: u32, val: *const c_void, size: u32) -> i32;
+}
+
+#[link(name = "gdi32")]
+extern "system" {
+    fn CreateSolidBrush(color: u32) -> HBRUSH;
+    fn DeleteObject(obj: HBRUSH) -> i32;
+}
+
+/// 用当前主题底色填满客户区（COLORREF 为 0x00BBGGRR）
+fn fill_client_bg(hwnd: HWND, hdc: HDC) {
+    unsafe {
+        let mut rc = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+        if GetClientRect(hwnd, &mut rc) == 0 {
+            return;
+        }
+        let rgb = BG_COLOR.load(Ordering::Relaxed);
+        let colorref = ((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF);
+        let brush = CreateSolidBrush(colorref);
+        if brush != 0 {
+            FillRect(hdc, &rc, brush);
+            DeleteObject(brush);
+        }
+    }
 }
 
 #[link(name = "shell32")]
@@ -145,6 +246,12 @@ fn wide(s: &str) -> Vec<u16> {
 
 /// 在 App 创建后调用一次：安装系统菜单「退出」项并常驻托盘图标。
 pub fn init(hwnd: HWND, ctx: eframe::egui::Context) {
+    // 0) 关闭本窗口的 DWM 显示过渡动画：配合下方的启动显示闸门，窗口一出现就是最终画面
+    unsafe {
+        const DWMWA_TRANSITIONS_FORCEDISABLED: u32 = 3;
+        let on: i32 = 1;
+        DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &on as *const i32 as *const c_void, 4);
+    }
     let _ = CTX.set(ctx);
     MENU_OWNER.with(|m| *m.borrow_mut() = Some(hwnd));
     unsafe {
@@ -307,6 +414,22 @@ fn show_tray_menu(hwnd: HWND) {
 }
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> isize {
+    // 消除启动白闪：窗口首次显示前先用主题底色填满客户区，之后背景擦除也保持该底色
+    if msg == WM_ERASEBKGND {
+        fill_client_bg(hwnd, wparam as HDC);
+        return 1;
+    }
+    // 启动显示闸门：首帧画面尚未提交到屏幕前，压住 eframe 提前发起的显示请求（见 startup_tick 注释）
+    if msg == WM_SHOWWINDOW && wparam != 0 && !REVEALED.load(Ordering::Acquire) {
+        const SW_HIDE: i32 = 0;
+        ShowWindow(hwnd, SW_HIDE);
+        return 0;
+    }
+    // 背景擦除时填主题底色（而不是系统白底），避免恢复/缩放瞬间露出白底
+    if msg == WM_ERASEBKGND {
+        fill_client_bg(hwnd, wparam as HDC);
+        return 1;
+    }
     // 自定义系统菜单项（标题栏菜单 / 任务栏按钮右键菜单）
     if msg == WM_SYSCOMMAND && (wparam & 0xFFF0) == (IDM_EXIT & 0xFFF0) {
         request_exit();

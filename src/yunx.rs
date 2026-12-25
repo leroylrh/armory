@@ -922,6 +922,95 @@ fn persist_meta(path: &Path, url: &str, total: u64, chunk_size: u64, done: &[u64
     }
 }
 
+/// 是否属于剪贴板自动识别关心的链接：网盘分享或 GitHub
+pub fn clipboard_candidate(text: &str) -> Option<Parsed> {
+    let p = detect(text);
+    let hit = matches!(
+        p.platform,
+        Platform::Quark
+            | Platform::Uc
+            | Platform::Lanzou
+            | Platform::Baidu
+            | Platform::Pan115
+            | Platform::Pan123
+            | Platform::Pan139
+            | Platform::Xunlei
+            | Platform::Guangya
+            | Platform::GitHub
+    );
+    if hit && !p.url.is_empty() {
+        Some(p)
+    } else {
+        None
+    }
+}
+
+/// 全局限速器（按已发送字节数与耗时做匀速间隔，跨线程共享）
+struct RateLimit {
+    bps: u64,
+    start: std::time::Instant,
+    sent: Mutex<u64>,
+}
+
+impl RateLimit {
+    fn new(bps: u64) -> Option<Arc<Self>> {
+        if bps == 0 {
+            None
+        } else {
+            Some(Arc::new(RateLimit {
+                bps,
+                start: std::time::Instant::now(),
+                sent: Mutex::new(0),
+            }))
+        }
+    }
+    fn throttle(&self, n: u64, cancel: &AtomicBool) {
+        if n == 0 {
+            return;
+        }
+        let wait = {
+            let mut g = match self.sent.lock() {
+                Ok(g) => g,
+                Err(_) => return,
+            };
+            *g = g.saturating_add(n);
+            let target = Duration::from_secs_f64(*g as f64 / self.bps as f64);
+            let el = self.start.elapsed();
+            if target > el {
+                target - el
+            } else {
+                Duration::ZERO
+            }
+        };
+        let mut left = wait;
+        while left > Duration::ZERO && !cancel.load(Ordering::Relaxed) {
+            let step = left.min(Duration::from_millis(100));
+            std::thread::sleep(step);
+            left = left.saturating_sub(step);
+        }
+    }
+}
+
+/// 下载期间阻止系统休眠的 RAII 守卫
+struct AwakeGuard(bool);
+
+impl AwakeGuard {
+    fn new(on: bool) -> Self {
+        if on {
+            crate::util::set_keep_awake(true);
+        }
+        AwakeGuard(on)
+    }
+}
+
+impl Drop for AwakeGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            crate::util::set_keep_awake(false);
+        }
+    }
+}
+
 /// 分片并发 + 断点续传下载；取消或失败时保留 `<dest>.shxmeta` 与已下载分块，下次自动续传。
 pub fn download_resume(
     agent: &ureq::Agent,
@@ -932,9 +1021,34 @@ pub fn download_resume(
     cancel: &Arc<AtomicBool>,
     headers: &[(String, String)],
 ) -> Result<(), String> {
+    download_resume_opts(
+        agent,
+        cands_in,
+        dest,
+        threads,
+        prog,
+        cancel,
+        headers,
+        &crate::model::DownloadOpts::default(),
+    )
+}
+
+/// 带选项的分片下载：重试次数、全局限速、读缓冲、阻止休眠；服务器忽略 Range 时回退整文件下载。
+#[allow(clippy::too_many_arguments)]
+pub fn download_resume_opts(
+    agent: &ureq::Agent,
+    cands_in: &[String],
+    dest: &Path,
+    threads: usize,
+    prog: &Arc<DlProgress>,
+    cancel: &Arc<AtomicBool>,
+    headers: &[(String, String)],
+    opts: &crate::model::DownloadOpts,
+) -> Result<(), String> {
     if cands_in.is_empty() {
         return Err("没有下载地址".into());
     }
+    let _awake = AwakeGuard::new(opts.keep_awake);
     let mut info: Option<download::RangeInfo> = None;
     let mut first_err = String::new();
     for u in cands_in {
@@ -950,11 +1064,9 @@ pub fn download_resume(
         return Err(format!("无法连接下载源: {}", first_err));
     };
     let total = info.total;
-    let threads = threads.max(1);
-    if !info.ranges || total < download::MIN_CHUNK * 2 || threads == 1 {
-        let mut g = agent.clone();
-        // 不支持 Range：退化为整文件多线程/单线程（无法续传）
-        let _ = &mut g;
+    let threads = threads.clamp(1, 32);
+    if !info.ranges || total < download::MIN_CHUNK * 2 {
+        // 不支持 Range：退化为整文件下载（无法续传）
         prog.set_msg("该下载源不支持 Range 分块，改为整文件下载");
         return download::download_multithread(agent, cands_in, dest, threads, prog, cancel, headers);
     }
@@ -1020,11 +1132,16 @@ pub fn download_resume(
         "（可断点续传）".to_string()
     };
     prog.set_msg(&format!(
-        "总大小 {} · {} 线程 · Range 分片{} · {} 候选通道",
+        "总大小 {} · {} 线程 · Range 分片{} · {} 候选通道{}",
         fmt_bytes(total),
         threads,
         resume_note,
-        cands_in.len()
+        cands_in.len(),
+        if opts.speed_limit_bps > 0 {
+            format!(" · 限速 {}", fmt_speed(opts.speed_limit_bps as f64))
+        } else {
+            String::new()
+        }
     ));
     let done_shared = Arc::new(Mutex::new(done));
     let cands: Vec<String> = cands_in.to_vec();
@@ -1037,7 +1154,11 @@ pub fn download_resume(
     let cursor = Arc::new(AtomicUsize::new(0));
     let stop = Arc::new(AtomicBool::new(false));
     let fail: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let range_ignored = Arc::new(AtomicBool::new(false));
     let meta_url = cands_in[0].clone();
+    let attempts = opts.attempts();
+    let read_buf = opts.buffer();
+    let limiter = RateLimit::new(opts.speed_limit_bps);
 
     let mut handles = Vec::new();
     let hdrs: Vec<(String, String)> = headers.to_vec();
@@ -1055,6 +1176,8 @@ pub fn download_resume(
         let mpath = mpath.clone();
         let meta_url = meta_url.clone();
         let hdrs = hdrs.clone();
+        let range_ignored = range_ignored.clone();
+        let limiter = limiter.clone();
         handles.push(std::thread::spawn(move || {
             let nc = cands.len().max(1);
             loop {
@@ -1071,7 +1194,7 @@ pub fn download_resume(
                 let clen = end - start + 1;
                 let mut ok = false;
                 let mut last_err = String::from("未知错误");
-                for attempt in 0..(download::CHUNK_RETRIES * 2) {
+                for attempt in 0..attempts {
                     if stop.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
                         break;
                     }
@@ -1085,7 +1208,7 @@ pub fn download_resume(
                     match download::get_with(&agent, url, &hdrs).set("Range", &format!("bytes={}-{}", pos0, end)).call() {
                         Ok(r) if r.status() == 206 => {
                             let mut reader = r.into_reader();
-                            let mut buf = vec![0u8; download::READ_BUF];
+                            let mut buf = vec![0u8; read_buf];
                             let mut pos = pos0;
                             let mut good = true;
                             loop {
@@ -1110,6 +1233,9 @@ pub fn download_resume(
                                     break;
                                 }
                                 pos += n as u64;
+                                if let Some(l) = &limiter {
+                                    l.throttle(n as u64, &cancel);
+                                }
                                 prog.done.fetch_add(n as u64, Ordering::Relaxed);
                                 if let Ok(mut g) = done_shared.lock() {
                                     g[idx] = g[idx] + n as u64;
@@ -1128,24 +1254,30 @@ pub fn download_resume(
                                 ok = true;
                                 break;
                             }
+                            if let Ok(g) = done_shared.lock() {
+                                persist_meta(&mpath, &meta_url, total, chunk_size, &g);
+                            }
                             if last_err.starts_with("写入失败") {
                                 break;
-                            }
-                            if !good {
-                                if let Ok(g) = done_shared.lock() {
-                                    persist_meta(&mpath, &meta_url, total, chunk_size, &g);
-                                }
                             }
                             last_err = format!("分块 #{} 不完整 ({}/{})", idx, pos - start, clen);
                         }
                         Ok(_) => {
-                            last_err = format!("分块 #{} 服务器未按 Range 返回", idx);
+                            // 服务器忽略 Range 返回 200：停止分片，整体回退整文件下载
+                            range_ignored.store(true, Ordering::Relaxed);
+                            stop.store(true, Ordering::Relaxed);
+                            break;
                         }
                         Err(e) => {
                             last_err = format!("分块 #{} 通道失败: {}", idx, e);
                         }
                     }
-                    std::thread::sleep(Duration::from_millis(300 * (attempt as u64 + 1).min(4)));
+                    if attempt + 1 < attempts {
+                        std::thread::sleep(Duration::from_millis((250 * (attempt as u64 + 1)).min(1200)));
+                    }
+                }
+                if range_ignored.load(Ordering::Relaxed) {
+                    break;
                 }
                 if !ok && !stop.load(Ordering::Relaxed) && !cancel.load(Ordering::Relaxed) {
                     if let Ok(mut g) = fail.lock() {
@@ -1161,8 +1293,15 @@ pub fn download_resume(
     for h in handles {
         let _ = h.join();
     }
-    if cancel.load(Ordering::Relaxed) {
+    if cancel.load(Ordering::Relaxed) && !range_ignored.load(Ordering::Relaxed) {
         return Err("已取消（已保留下载进度，下次继续可断点续传）".into());
+    }
+    if range_ignored.load(Ordering::Relaxed) {
+        drop(file);
+        let _ = fs::remove_file(&mpath);
+        prog.done.store(0, Ordering::Relaxed);
+        prog.set_msg("服务器忽略 Range，回退整文件下载");
+        return download::download_multithread(agent, cands_in, dest, threads, prog, cancel, headers);
     }
     if let Some(e) = fail.lock().ok().and_then(|g| g.clone()) {
         return Err(format!("{}（已保留进度，可重试续传）", e));
@@ -1172,8 +1311,13 @@ pub fn download_resume(
         .map(|g| g.iter().enumerate().all(|(i, &d)| d >= chunk_len(i)))
         .unwrap_or(false);
     if all_done {
-        let _ = fs::remove_file(&mpath);
-        Ok(())
+        let got = fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
+        if got == total {
+            let _ = fs::remove_file(&mpath);
+            Ok(())
+        } else {
+            Err(format!("文件大小校验失败: {}/{}", got, total))
+        }
     } else {
         Err("下载未完成（已保留进度，可重试续传）".into())
     }

@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod appicon;
+mod clipboard;
 mod download;
 mod drive;
 mod jobs;
@@ -283,6 +284,73 @@ fn run_selftest(args: &[String]) {
             }
             Err(e) => log(format!("download_multithread FAILED: {}", e)),
         }
+    }
+
+    // 4.5) 可选：本地 Range 服务自检分片下载 / 取消后断点续传（设置环境变量 SH_SELFTEST_LOCAL_URL）
+    if let Ok(local_url) = std::env::var("SH_SELFTEST_LOCAL_URL") {
+        let url = local_url.trim().to_string();
+        let agent = download::new_agent();
+        let dest = std::env::temp_dir().join("softwarehub_selftest_local.bin");
+        let mpath = std::path::PathBuf::from(format!("{}.shxmeta", dest.display()));
+        let _ = std::fs::remove_file(&dest);
+        let _ = std::fs::remove_file(&mpath);
+        let prog = download::DlProgress::new();
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let opts = model::DownloadOpts {
+            retry_count: 1,
+            speed_limit_bps: 256 * 1024,
+            buffer_size: 32 * 1024,
+            keep_awake: true,
+        };
+        let c2 = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            c2.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        let t0 = std::time::Instant::now();
+        let first = yunx::download_resume_opts(&agent, std::slice::from_ref(&url), &dest, 4, &prog, &cancel, &[], &opts);
+        let meta_first = mpath.exists();
+        let done_first = prog.done.load(std::sync::atomic::Ordering::Relaxed);
+        log(format!(
+            "local download first(cancel): ok={} meta_kept={} done={} in {:.2}s msg={}",
+            first.is_ok(),
+            meta_first,
+            util::fmt_bytes(done_first),
+            t0.elapsed().as_secs_f32(),
+            prog.msg()
+        ));
+        let prog2 = download::DlProgress::new();
+        let cancel2 = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let opts2 = model::DownloadOpts {
+            retry_count: 2,
+            speed_limit_bps: 0,
+            buffer_size: 32 * 1024,
+            keep_awake: false,
+        };
+        let t1 = std::time::Instant::now();
+        match yunx::download_resume_opts(&agent, &[url], &dest, 8, &prog2, &cancel2, &[], &opts2) {
+            Ok(_) => {
+                let sz = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+                let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+                if let Ok(bytes) = std::fs::read(&dest) {
+                    for b in bytes {
+                        h ^= b as u64;
+                        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+                    }
+                }
+                log(format!(
+                    "local download resume: OK size={} fnv={:016x} in {:.2}s meta_left={} msg={}",
+                    util::fmt_bytes(sz),
+                    h,
+                    t1.elapsed().as_secs_f32(),
+                    mpath.exists(),
+                    prog2.msg()
+                ));
+            }
+            Err(e) => log(format!("local download resume FAILED: {}", e)),
+        }
+        let _ = std::fs::remove_file(&dest);
+        let _ = std::fs::remove_file(&mpath);
     }
 
     // 5) 主题

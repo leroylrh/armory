@@ -269,3 +269,73 @@ pub fn norm_dir(p: &str) -> String {
     }
     s.to_lowercase()
 }
+
+/// 展开路径里的 `~` 与 `%VAR%`（用于设置里的下载目录）
+pub fn expand_vars(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    if s == "~" || s.starts_with("~/") || s.starts_with("~\\") {
+        if let Some(home) = std::env::var_os("USERPROFILE") {
+            let rest = s[1..].trim_start_matches(['/', '\\']);
+            s = if rest.is_empty() {
+                home.to_string_lossy().to_string()
+            } else {
+                PathBuf::from(home).join(rest).to_string_lossy().to_string()
+            };
+        }
+    }
+    if s.contains('%') {
+        let mut out = String::new();
+        let mut rest = s.as_str();
+        while let Some(a) = rest.find('%') {
+            out.push_str(&rest[..a]);
+            let after = &rest[a + 1..];
+            if let Some(b) = after.find('%') {
+                let name = &after[..b];
+                if !name.is_empty() {
+                    if let Some(v) = std::env::var_os(name) {
+                        out.push_str(&v.to_string_lossy());
+                        rest = &after[b + 1..];
+                        continue;
+                    }
+                }
+            }
+            out.push('%');
+            rest = after;
+        }
+        out.push_str(rest);
+        s = out;
+    }
+    s
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn SetThreadExecutionState(flags: u32) -> u32;
+}
+
+/// 下载期间阻止系统自动休眠（ES_CONTINUOUS | ES_SYSTEM_REQUIRED）
+pub fn set_keep_awake(on: bool) {
+    #[cfg(windows)]
+    unsafe {
+        const ES_CONTINUOUS: u32 = 0x8000_0000;
+        const ES_SYSTEM_REQUIRED: u32 = 0x0000_0001;
+        let flags = if on { ES_CONTINUOUS | ES_SYSTEM_REQUIRED } else { ES_CONTINUOUS };
+        let _ = SetThreadExecutionState(flags);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = on;
+    }
+}
+
+/// 长路径的安全展示（避免文件名过长撑破卡片）
+pub fn short_path(p: &std::path::Path, max: usize) -> String {
+    let s = p.display().to_string();
+    if s.chars().count() <= max {
+        s
+    } else {
+        let skip = s.chars().count().saturating_sub(max - 1);
+        format!("…{}", s.chars().skip(skip).collect::<String>())
+    }
+}

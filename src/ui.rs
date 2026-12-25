@@ -470,6 +470,9 @@ pub struct App {
     shot_delay_ms: u64,
     shot_at: Option<Instant>,
     shot_requested: bool,
+    /// 上次检测到的剪贴板文本（去重，避免重复弹提示）
+    last_clipboard: String,
+    last_clipboard_poll: Instant,
 
     ui_ctx: egui::Context,
 }
@@ -698,16 +701,22 @@ impl App {
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
-        let settings: Settings = std::fs::read_to_string(dir.join("settings.json"))
+        let mut settings: Settings = std::fs::read_to_string(dir.join("settings.json"))
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
         // 下载存放位置：启动即按设置生效（空 = 默认「下载」目录）
         util::set_download_root(&settings.download_dir);
+        settings.threads = settings.threads.clamp(1, 32);
+        settings.concurrency = settings.concurrency.clamp(1, 8);
+        settings.retry_count = settings.retry_count.min(10);
+        settings.speed_limit_mbps = settings.speed_limit_mbps.min(100);
 
         let sys_light = theme::system_is_light();
         let (dark, pal) = theme::resolve(&settings.theme, sys_light);
         theme::apply_style(&cc.egui_ctx, &pal);
+        #[cfg(windows)]
+        crate::winmenu::set_bg(pal.bg);
 
         let rescan_flag = Arc::new(AtomicBool::new(false));
         let jobs = Jobs::new(settings.concurrency, rescan_flag.clone());
@@ -883,6 +892,8 @@ impl App {
             shot_delay_ms: 3000,
             shot_at: None,
             shot_requested: false,
+            last_clipboard: String::new(),
+            last_clipboard_poll: Instant::now(),
             ui_ctx: cc.egui_ctx.clone(),
         };
         app.rebuild_entries();
@@ -1284,6 +1295,12 @@ impl App {
             let _ = std::fs::write(&rep, lines.join("\n"));
             std::process::exit(0);
         }
+        // 启动时检测剪贴板里的网盘 / GitHub 链接（设置可关闭；截图演示时可加 --no-clipboard）
+        let no_clipboard = std::env::args().any(|a| a == "--no-clipboard");
+        if app.settings.clipboard_detect && !no_clipboard {
+            let ctx2 = cc.egui_ctx.clone();
+            app.poll_clipboard(&ctx2, true);
+        }
         app.trigger_scan();
         app
     }
@@ -1387,6 +1404,31 @@ impl App {
             err_edit, err_re
         ));
         out
+    }
+
+    /// 读取剪贴板并识别网盘 / GitHub 链接；发现后切到 YunX 解析页并填入文本。
+    /// `from_startup=true` 时即使剪贴板没变也检查一次（启动首次）。
+    fn poll_clipboard(&mut self, ctx: &egui::Context, from_startup: bool) {
+        if !self.settings.clipboard_detect {
+            return;
+        }
+        let text = crate::clipboard::read_text();
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if !from_startup && text == self.last_clipboard {
+            return;
+        }
+        self.last_clipboard = text.clone();
+        let Some(p) = yunx::clipboard_candidate(trimmed) else {
+            return;
+        };
+        self.view = View::Yunx;
+        self.yunx_tab = 0;
+        self.yunx_input = trimmed.to_string();
+        self.yunx_start(ctx);
+        self.toast(format!("检测到剪贴板里的 {} 链接，已填入解析页", p.platform.label()), ToastKind::Ok);
     }
 
     fn rebuild_entries(&mut self) {
@@ -1495,6 +1537,8 @@ impl App {
         self.dark = dark;
         self.pal = pal;
         theme::apply_style(ctx, &self.pal);
+        #[cfg(windows)]
+        crate::winmenu::set_bg(self.pal.bg);
     }
 
     fn toast(&mut self, text: impl Into<String>, kind: ToastKind) {
@@ -1552,6 +1596,7 @@ impl App {
                 mirrors,
                 auto_mirror: self.settings.auto_mirror,
                 threads: self.settings.threads,
+                opts: self.settings.download_opts(),
             },
             Some(prog),
         );
@@ -1594,6 +1639,7 @@ impl App {
                 mirrors: self.settings.active_mirrors(),
                 auto_mirror: self.settings.auto_mirror,
                 download_only: false,
+                opts: self.settings.download_opts(),
             },
             Some(prog),
         );
@@ -1738,6 +1784,7 @@ impl App {
                 mirrors,
                 auto_mirror: self.settings.auto_mirror,
                 download_only,
+                opts: self.settings.download_opts(),
             },
             Some(prog),
         );
@@ -2140,6 +2187,7 @@ impl App {
                 mirrors,
                 auto_mirror: self.settings.auto_mirror,
                 headers,
+                opts: self.settings.download_opts(),
             },
             Some(prog),
         );
@@ -3851,7 +3899,7 @@ impl App {
                                 let t = self.yunx_filename.clone();
                                 self.yunx_toggle_fav(&inp, &t);
                             }
-                            ui.label(reg(format!("保存到 {}", yunx::yunx_dir().display()), 11.5, pal.muted));
+                            ui.label(reg(format!("保存到 {}", util::short_path(&self.settings.yunx_root(), 48)), 11.5, pal.muted));
                         });
                     });
                 }
@@ -4646,7 +4694,7 @@ impl App {
             ui.add_space(12.0);
 
             // ---------- 左侧导航 + 右侧内容 ----------
-            let body_h = 452.0;
+            let body_h = 560.0;
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 egui::Frame::new()
@@ -4758,6 +4806,10 @@ impl App {
         }
 
         if save_requested {
+            self.settings.threads = self.settings.threads.clamp(1, 32);
+            self.settings.concurrency = self.settings.concurrency.clamp(1, 8);
+            self.settings.retry_count = self.settings.retry_count.min(10);
+            self.settings.speed_limit_mbps = self.settings.speed_limit_mbps.min(100);
             let auto_was = self.settings_backup.auto_check_update;
             self.jobs.concurrency.store(self.settings.concurrency.max(1), Ordering::SeqCst);
             self.settings.dirty = false;
@@ -4772,6 +4824,10 @@ impl App {
         } else if apply_requested {
             // 应用：持久化并立即生效，但保持设置窗口打开；同步备份，之后点「取消」不再回滚已应用的部分
             let auto_was = self.settings_backup.auto_check_update;
+            self.settings.threads = self.settings.threads.clamp(1, 32);
+            self.settings.concurrency = self.settings.concurrency.clamp(1, 8);
+            self.settings.retry_count = self.settings.retry_count.min(10);
+            self.settings.speed_limit_mbps = self.settings.speed_limit_mbps.min(100);
             self.jobs.concurrency.store(self.settings.concurrency.max(1), Ordering::SeqCst);
             self.settings.dirty = false;
             self.save_settings();
@@ -4920,8 +4976,8 @@ impl App {
                 ui,
                 pal,
                 "任务并发数",
-                "1–4 并发，winget 建议 1–2",
-                |ui| stepper(ui, pal, &mut self.settings.concurrency, 1, 4),
+                "1–8 个任务同时进行，超出排队等待",
+                |ui| stepper(ui, pal, &mut self.settings.concurrency, 1, 8),
             ) {
                 self.settings.dirty = true;
             }
@@ -4930,8 +4986,56 @@ impl App {
                 ui,
                 pal,
                 "下载线程数",
-                "1–16 线程，慢块自动换通道重试",
-                |ui| stepper(ui, pal, &mut self.settings.threads, 1, 16),
+                "1–32 线程分片并发，失败自动换通道重试",
+                |ui| stepper(ui, pal, &mut self.settings.threads, 1, 32),
+            ) {
+                self.settings.dirty = true;
+            }
+            ui.separator();
+            if setting_row(
+                ui,
+                pal,
+                "失败自动重试次数",
+                "分块失败后自动重试（0–10 次，默认 4；保留进度可断点续传）",
+                |ui| stepper(ui, pal, &mut self.settings.retry_count, 0, 10),
+            ) {
+                self.settings.dirty = true;
+            }
+            ui.separator();
+            if setting_row(
+                ui,
+                pal,
+                "下载速度限制",
+                "MB/s，0 = 不限速（全部下载线程合计）；下载失败保留进度可断点续传",
+                |ui| {
+                    let c = stepper(ui, pal, &mut self.settings.speed_limit_mbps, 0, 100);
+                    if self.settings.speed_limit_mbps == 0 {
+                        pill(ui, "不限速", pal.panel_hover, pal.muted);
+                    } else {
+                        ui.label(reg("MB/s", 11.5, pal.muted));
+                    }
+                    c
+                },
+            ) {
+                self.settings.dirty = true;
+            }
+            ui.separator();
+            if setting_row(
+                ui,
+                pal,
+                "下载时阻止电脑休眠",
+                "下载期间阻止系统自动睡眠，任务结束后恢复",
+                |ui| toggle_switch(ui, pal, &mut self.settings.keep_awake),
+            ) {
+                self.settings.dirty = true;
+            }
+            ui.separator();
+            if setting_row(
+                ui,
+                pal,
+                "剪贴板分享链接检测",
+                "启动时及窗口不在前台时检测剪贴板，发现网盘 / GitHub 链接自动填入解析页",
+                |ui| toggle_switch(ui, pal, &mut self.settings.clipboard_detect),
             ) {
                 self.settings.dirty = true;
             }
@@ -7674,6 +7778,11 @@ fn toggle_switch(ui: &mut Ui, pal: &Palette, on: &mut bool) -> bool {
 
 /// 步进器：[−][ 数值 ][＋]，按钮统一 28×28，数值框统一 48×28；在 RTL 布局中调用
 fn stepper(ui: &mut Ui, pal: &Palette, val: &mut usize, min: usize, max: usize) -> bool {
+    stepper_step(ui, pal, val, min, max, 1)
+}
+
+fn stepper_step(ui: &mut Ui, pal: &Palette, val: &mut usize, min: usize, max: usize, step: usize) -> bool {
+    let step = step.max(1);
     let mut changed = false;
     ui.spacing_mut().item_spacing.x = 4.0;
     let plus_on = *val < max;
@@ -7685,7 +7794,7 @@ fn stepper(ui: &mut Ui, pal: &Palette, val: &mut usize, min: usize, max: usize) 
             .min_size(Vec2::splat(STEP_BTN)),
     );
     if plus.clicked() && *val < max {
-        *val += 1;
+        *val = (*val + step).min(max);
         changed = true;
     }
     egui::Frame::new()
@@ -7709,7 +7818,7 @@ fn stepper(ui: &mut Ui, pal: &Palette, val: &mut usize, min: usize, max: usize) 
             .min_size(Vec2::splat(STEP_BTN)),
     );
     if minus.clicked() && *val > min {
-        *val -= 1;
+        *val = val.saturating_sub(step).max(min);
         changed = true;
     }
     changed
@@ -8781,6 +8890,10 @@ impl eframe::App for App {
             if crate::winmenu::take_hide() {
                 hide_to_tray(ctx);
             }
+            // 0.0) 首帧呈现前压住窗口显示，呈现后再显示（消除启动白屏闪烁）
+            if crate::winmenu::startup_tick() {
+                ctx.request_repaint();
+            }
             if crate::winmenu::take_show() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -8814,6 +8927,18 @@ impl eframe::App for App {
             if sl != self.sys_light {
                 self.sys_light = sl;
                 self.refresh_theme(ctx);
+            }
+        }
+        // 1.5) 后台剪贴板链接检测（主窗口不在前台时，发现网盘 / GitHub 链接自动切到解析页）
+        if self.settings.clipboard_detect
+            && self.last_clipboard_poll.elapsed() > Duration::from_millis(900)
+            && !self.settings_open
+            && !self.add_open
+        {
+            self.last_clipboard_poll = Instant::now();
+            let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
+            if !focused {
+                self.poll_clipboard(ctx, false);
             }
         }
         // 2) 扫描结果
@@ -9355,6 +9480,10 @@ impl eframe::App for App {
         }
         close_confirm(self, ctx);
         self.toasts_ui(ctx);
+
+        // 启动显示闸门：第 2 帧 UI 构建完毕、即将绘制前显示窗口（消除启动白屏闪烁）
+        #[cfg(windows)]
+        crate::winmenu::startup_before_paint();
 
         let busy = self.scanning
             || self.jobs.running_count() > 0

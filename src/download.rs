@@ -11,7 +11,7 @@ pub const CHUNK_RETRIES: u32 = 4;
 /// 每个线程计划的分块数（块数多于线程数 → 弹性调度、慢块不会拖累整体）
 pub const PLAN_CHUNKS: usize = 8;
 pub const MIN_CHUNK: u64 = 256 * 1024;
-pub const MAX_CHUNKS: usize = 64;
+pub const MAX_CHUNKS: usize = 128;
 pub const READ_BUF: usize = 64 * 1024;
 /// 镜像测速用的探测文件（ripgrep release，体积小且长期稳定）
 pub const TEST_URL: &str =

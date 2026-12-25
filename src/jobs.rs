@@ -1,5 +1,5 @@
 use crate::download::{self, DlProgress};
-use crate::model::EnvItem;
+use crate::model::{DownloadOpts, EnvItem};
 use crate::state;
 use crate::util::{fmt_bytes, fmt_speed, now_hm, strip_ansi, CREATE_NO_WINDOW};
 use std::collections::{HashSet, VecDeque};
@@ -45,6 +45,7 @@ pub enum Payload {
         mirrors: Vec<String>,
         auto_mirror: bool,
         threads: usize,
+        opts: DownloadOpts,
     },
     OpenUrl { url: String },
     /// 任意直链的多线程下载（Gitee Release 资产 / Komi Store GitHub 资产等）：
@@ -56,6 +57,7 @@ pub enum Payload {
         mirrors: Vec<String>,
         auto_mirror: bool,
         download_only: bool,
+        opts: DownloadOpts,
     },
     /// 内嵌 YunX 下载：多线程分片 + 断点续传保存到 <下载根目录>\SoftwareHub\YunX
     YunxDownload {
@@ -66,6 +68,7 @@ pub enum Payload {
         auto_mirror: bool,
         /// 网盘直链所需请求头（Cookie / Referer / User-Agent）
         headers: Vec<(String, String)>,
+        opts: DownloadOpts,
     },
 }
 
@@ -127,7 +130,7 @@ impl Jobs {
             events: Mutex::new(VecDeque::new()),
             rescan,
         });
-        for i in 0..4 {
+        for i in 0..8 {
             let j = jobs.clone();
             thread::Builder::new()
                 .name(format!("job-worker-{}", i))
@@ -253,8 +256,8 @@ impl Jobs {
                     Ok(format!("已修复 {} 处", fixed))
                 }
             }
-            Some(Payload::GhDownload { github, pattern, mirrors, auto_mirror, threads }) => {
-                run_gh_download(job, &github, &pattern, &mirrors, auto_mirror, threads)
+            Some(Payload::GhDownload { github, pattern, mirrors, auto_mirror, threads, opts }) => {
+                run_gh_download(job, &github, &pattern, &mirrors, auto_mirror, threads, &opts)
             }
             Some(Payload::OpenUrl { url }) => {
                 if crate::util::open_url(&url) {
@@ -263,11 +266,11 @@ impl Jobs {
                     Err("无法打开链接".into())
                 }
             }
-            Some(Payload::UrlDownload { url, name, threads, mirrors, auto_mirror, download_only }) => {
-                run_url_download(job, &url, &name, threads, &mirrors, auto_mirror, download_only)
+            Some(Payload::UrlDownload { url, name, threads, mirrors, auto_mirror, download_only, opts }) => {
+                run_url_download(job, &url, &name, threads, &mirrors, auto_mirror, download_only, &opts)
             }
-            Some(Payload::YunxDownload { name, url, threads, mirrors, auto_mirror, headers }) => {
-                run_yunx_download(job, &name, &url, threads, &mirrors, auto_mirror, &headers)
+            Some(Payload::YunxDownload { name, url, threads, mirrors, auto_mirror, headers, opts }) => {
+                run_yunx_download(job, &name, &url, threads, &mirrors, auto_mirror, &headers, &opts)
             }
             None => Err("任务内容为空".into()),
         };
@@ -411,6 +414,7 @@ fn run_gh_download(
     mirrors: &[String],
     auto_mirror: bool,
     threads: usize,
+    opts: &DownloadOpts,
 ) -> Result<String, String> {
     let agent = download::new_agent();
     if let Some(p) = &job.progress {
@@ -439,7 +443,13 @@ fn run_gh_download(
     };
     let dir = crate::util::download_root();
     let dest = dir.join(&asset.name);
-    job.log(format!("保存到: {}", dest.display()));
+    job.log(format!(
+        "保存到: {} · {} 线程 · 失败重试 {} 次{}",
+        dest.display(),
+        threads.clamp(1, 32),
+        opts.retry_count.min(10),
+        if opts.speed_limit_bps > 0 { format!(" · 限速 {}", fmt_speed(opts.speed_limit_bps as f64)) } else { String::new() }
+    ));
     let prog = job
         .progress
         .clone()
@@ -447,12 +457,12 @@ fn run_gh_download(
     if prog.total.load(Ordering::Relaxed) == 0 {
         prog.total.store(asset.size, Ordering::Relaxed);
     }
-    download::download_multithread(&agent, &ordered, &dest, threads.max(1), &prog, &job.cancel, &[])?;
+    crate::yunx::download_resume_opts(&agent, &ordered, &dest, threads.clamp(1, 32), &prog, &job.cancel, &[], opts)?;
     let el = prog.start.elapsed().as_secs_f64().max(0.001);
     let size = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(asset.size);
     let avg = size as f64 / el;
     job.log(format!(
-        "下载完成: {} · 用时 {:.1}s · 平均 {}",
+        "下载完成: {} · 用时 {:.1}s · 平均 {}（分片断点续传）",
         fmt_bytes(size),
         el,
         fmt_speed(avg)
@@ -479,6 +489,7 @@ fn run_url_download(
     mirrors: &[String],
     auto_mirror: bool,
     download_only: bool,
+    opts: &DownloadOpts,
 ) -> Result<String, String> {
     let agent = download::new_agent();
     if let Some(p) = &job.progress {
@@ -506,7 +517,13 @@ fn run_url_download(
     };
     let dir = crate::util::download_root();
     let dest = dir.join(&fname);
-    job.log(format!("保存到: {}", dest.display()));
+    job.log(format!(
+        "保存到: {} · {} 线程 · 失败重试 {} 次{}",
+        dest.display(),
+        threads.clamp(1, 32),
+        opts.retry_count.min(10),
+        if opts.speed_limit_bps > 0 { format!(" · 限速 {}", fmt_speed(opts.speed_limit_bps as f64)) } else { String::new() }
+    ));
     let cands = download::candidates_for(url, mirrors);
     let ordered = if auto_mirror && cands.len() > 1 {
         if let Some(p) = &job.progress {
@@ -521,7 +538,7 @@ fn run_url_download(
     };
     job.log(format!("候选通道 {} 个: {}", ordered.len(), ordered.join(", ")));
     let prog = job.progress.clone().unwrap_or_else(DlProgress::new);
-    download::download_multithread(&agent, &ordered, &dest, threads.max(1), &prog, &job.cancel, &[])?;
+    crate::yunx::download_resume_opts(&agent, &ordered, &dest, threads.clamp(1, 32), &prog, &job.cancel, &[], opts)?;
     let el = prog.start.elapsed().as_secs_f64().max(0.001);
     let size = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
     job.log(format!("下载完成: {} · 用时 {:.1}s · 平均 {}", fmt_bytes(size), el, fmt_speed(size as f64 / el)));
@@ -552,6 +569,7 @@ fn run_yunx_download(
     mirrors: &[String],
     auto_mirror: bool,
     headers: &[(String, String)],
+    opts: &DownloadOpts,
 ) -> Result<String, String> {
     let agent = download::new_agent();
     if let Some(p) = &job.progress {
@@ -576,7 +594,13 @@ fn run_yunx_download(
     };
     let dir = crate::yunx::yunx_dir();
     let dest = dir.join(&fname);
-    job.log(format!("保存到: {}", dest.display()));
+    job.log(format!(
+        "保存到: {} · {} 线程 · 失败重试 {} 次{}",
+        dest.display(),
+        threads.clamp(1, 32),
+        opts.retry_count.min(10),
+        if opts.speed_limit_bps > 0 { format!(" · 限速 {}", fmt_speed(opts.speed_limit_bps as f64)) } else { String::new() }
+    ));
     let cands = download::candidates_for(url, mirrors);
     let ordered = if auto_mirror && cands.len() > 1 {
         if let Some(p) = &job.progress {
@@ -589,7 +613,7 @@ fn run_yunx_download(
         cands
     };
     let prog = job.progress.clone().unwrap_or_else(DlProgress::new);
-    crate::yunx::download_resume(&agent, &ordered, &dest, threads.max(1), &prog, &job.cancel, headers)?;
+    crate::yunx::download_resume_opts(&agent, &ordered, &dest, threads.clamp(1, 32), &prog, &job.cancel, headers, opts)?;
     let el = prog.start.elapsed().as_secs_f64().max(0.001);
     let size = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
     job.log(format!(
