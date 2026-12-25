@@ -461,7 +461,7 @@ impl Jobs {
             "YunX 下载 电影级调色预设包.zip",
             "分片并发 + 断点续传 · 8 线程 · 2 个镜像",
             JobStatus::Paused,
-            "已暂停（进度已保留，点击「开始」可断点续传）",
+            "进度已保留，点击「开始」可断点续传",
             Some(partial_file.clone()),
             &["下载地址: https://example.invalid/pack.zip", "开始下载", "正在暂停…（已下载部分会保留，可断点续传）", "[已暂停] 已暂停（进度已保留，点击「开始」可断点续传）"],
             prog(60_000_000, 100_000_000, ""),
@@ -588,9 +588,9 @@ impl Jobs {
         let (st, summ) = if was_paused {
             // 暂停：保留已下载的进度（.shxmeta），点击「开始」继续
             let s = if job.is_download() {
-                "已暂停（进度已保留，点击「开始」可断点续传）".to_string()
+                "进度已保留，点击「开始」可断点续传".to_string()
             } else {
-                "已暂停（点击「开始」继续）".to_string()
+                "点击「开始」继续".to_string()
             };
             (JobStatus::Paused, s)
         } else {

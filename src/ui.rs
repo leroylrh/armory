@@ -32,7 +32,7 @@ const PLAT_ICON_WINDOWS: &[u8] = include_bytes!("../assets/plat_windows.rgba");
 const PLAT_ICON_MACOS: &[u8] = include_bytes!("../assets/plat_macos.rgba");
 const PLAT_ICON_LINUX: &[u8] = include_bytes!("../assets/plat_linux.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.21.4";
+pub const VERSION: &str = "1.21.5";
 /// 自动检测更新的间隔（秒）：启动约 2 秒后首次检查，之后每 6 小时
 const AUTO_UPDATE_CHECK_SECS: u64 = 6 * 3600;
 
@@ -4630,59 +4630,63 @@ impl App {
                     for job in &jobs {
                         let st = job.status();
                         let pausing = st == JobStatus::Running && job.pause_requested();
-                        let (dot, st_bg, st_fg) = match st {
-                            JobStatus::Queued => (pal.muted, pal.panel_hover, pal.muted),
-                            JobStatus::Running => (pal.accent, pal.accent_bg, pal.accent),
-                            JobStatus::Paused => (pal.warn, pal.warn_bg, pal.warn),
-                            JobStatus::Done => (pal.ok, pal.ok_bg, pal.ok),
-                            JobStatus::Failed => (pal.danger, pal.danger_bg, pal.danger),
-                            JobStatus::Cancelled => (pal.muted, pal.panel_hover, pal.muted),
+                        let dot = match st {
+                            JobStatus::Queued => pal.muted,
+                            JobStatus::Running => pal.accent,
+                            JobStatus::Paused => pal.warn,
+                            JobStatus::Done => pal.ok,
+                            JobStatus::Failed => pal.danger,
+                            JobStatus::Cancelled => pal.muted,
                         };
                         let out_path = job.out_path();
                         let p_total = job.progress.as_ref().map(|p| p.total.load(Ordering::Relaxed)).unwrap_or(0);
+                        // 右上角只保留百分比（进行中的无精确进度任务 / 已完成任务不再重复显示状态词）
                         let pct_badge: Option<(String, Color32)> = match st {
-                            JobStatus::Running => Some(match &job.progress {
-                                Some(p) if p_total > 0 => (format!("{}%", p.percent()), pal.accent),
-                                Some(_) => ("下载中".to_string(), pal.accent),
-                                None => ("执行中".to_string(), pal.accent),
-                            }),
-                            JobStatus::Paused => Some(match &job.progress {
-                                Some(p) if p_total > 0 => (format!("{}%", p.percent()), pal.warn),
-                                _ => ("已暂停".to_string(), pal.warn),
-                            }),
-                            JobStatus::Done if job.progress.is_some() => Some(("已完成".to_string(), pal.ok)),
-                            JobStatus::Failed if p_total > 0 => job.progress.as_ref().map(|p| (format!("{}%", p.percent()), pal.danger)),
-                            JobStatus::Cancelled if p_total > 0 => job.progress.as_ref().map(|p| (format!("{}%", p.percent()), pal.muted)),
+                            JobStatus::Running if p_total > 0 => job
+                                .progress
+                                .as_ref()
+                                .map(|p| (format!("{}%", p.percent()), pal.accent)),
+                            JobStatus::Paused if p_total > 0 => job
+                                .progress
+                                .as_ref()
+                                .map(|p| (format!("{}%", p.percent()), pal.warn)),
+                            JobStatus::Failed if p_total > 0 => job
+                                .progress
+                                .as_ref()
+                                .map(|p| (format!("{}%", p.percent()), pal.danger)),
+                            JobStatus::Cancelled if p_total > 0 => job
+                                .progress
+                                .as_ref()
+                                .map(|p| (format!("{}%", p.percent()), pal.muted)),
                             _ => None,
                         };
                         egui::Frame::new()
                             .fill(pal.panel)
                             .stroke(Stroke::new(1.0, pal.border))
                             .corner_radius(CornerRadius::same(8))
-                            .inner_margin(Margin::same(12))
+                            .inner_margin(Margin::symmetric(10, 9))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
+                                ui.spacing_mut().item_spacing.y = 2.0;
                                 ui.horizontal(|ui| {
                                     let (r, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
                                     ui.painter().circle_filled(r.center(), 4.5, dot);
-                                    ui.add(egui::Label::new(bold(job.title.clone(), 14.0, pal.text)).truncate());
+                                    let title_resp = ui.add(egui::Label::new(bold(job.title.clone(), 14.0, pal.text)).truncate());
+                                    if let Some(p) = &out_path {
+                                        title_resp.on_hover_text(format!("保存到：{}", p.display()));
+                                    }
                                     if let Some((txt, col)) = &pct_badge {
                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                             ui.label(bold(txt.clone(), 15.0, *col));
                                         });
                                     }
                                 });
-                                if let Some(p) = &out_path {
-                                    ui.label(reg(format!("保存到：{}", util::short_path(p, 46)), 11.0, pal.muted));
-                                }
-                                ui.horizontal(|ui| {
-                                    pill(ui, if pausing { "暂停中…" } else { st.label() }, st_bg, st_fg);
-                                    ui.label(reg(format!("创建 {}", job.created), 11.0, pal.muted));
-                                    if let Some(f) = job.finished.lock().unwrap().clone() {
-                                        ui.label(reg(format!("· 结束 {}", f), 11.0, pal.muted));
-                                    }
-                                });
-                                // 进度展示（参考 YunX / Mister Downloader）：状态角标 + 实时速度/剩余时间 + 进度条 + 已下载量
+                                // 第二行：进度条 + 右侧已下载大小 / 已运行时长
+                                let mut show_bar = false;
+                                let mut bar_frac = 0.0f32;
+                                let mut bar_col = pal.accent;
+                                let mut bar_anim = false;
+                                let mut bar_detail = String::new();
                                 if let Some(p) = &job.progress {
                                     if matches!(
                                         st,
@@ -4692,197 +4696,228 @@ impl App {
                                             | JobStatus::Failed
                                             | JobStatus::Cancelled
                                     ) {
-                                        ui.add_space(4.0);
-                                        let w = ui.available_width();
                                         let total = p_total;
                                         let done = p.done.load(Ordering::Relaxed);
-                                        let frac = p.fraction();
-                                        let col = match st {
+                                        bar_frac = p.fraction();
+                                        bar_col = match st {
                                             JobStatus::Running => pal.accent,
                                             JobStatus::Paused => pal.warn,
                                             JobStatus::Done => pal.ok,
                                             JobStatus::Failed => pal.danger,
                                             _ => pal.muted,
                                         };
-                                        let sp = p.speed();
-                                        let eta = p.eta_secs();
-                                        let stats = match st {
-                                            JobStatus::Running if total > 0 => {
-                                                let mut parts: Vec<String> = Vec::new();
+                                        if total > 0 {
+                                            show_bar = true;
+                                            bar_detail = format!(
+                                                "{} / {}",
+                                                util::fmt_bytes(done.min(total)),
+                                                util::fmt_bytes(total)
+                                            );
+                                        } else if st == JobStatus::Running {
+                                            show_bar = true;
+                                            bar_anim = true;
+                                            if done > 0 {
+                                                bar_detail = util::fmt_bytes(done);
+                                            }
+                                        }
+                                    }
+                                } else if st == JobStatus::Running {
+                                    show_bar = true;
+                                    bar_anim = true;
+                                    let el = job.elapsed().unwrap_or_default().as_secs();
+                                    bar_detail = format!("已运行 {}", fmt_duration(el));
+                                }
+                                if show_bar {
+                                    ui.add_space(3.0);
+                                    let avail = ui.available_width();
+                                    let bar_w = if bar_detail.is_empty() {
+                                        avail
+                                    } else {
+                                        (avail - 118.0).max(80.0)
+                                    };
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 8.0;
+                                        if bar_anim {
+                                            job_progress_bar(ui, &pal, 0.0, bar_w, bar_col, Some(anim));
+                                        } else {
+                                            job_progress_bar(ui, &pal, bar_frac, bar_w, bar_col, None);
+                                        }
+                                        if !bar_detail.is_empty() {
+                                            ui.add(egui::Label::new(reg(bar_detail, 10.5, pal.text2)).truncate());
+                                        }
+                                    });
+                                }
+                                // 第三行左侧：唯一的任务状态 / 关键摘要
+                                let summ = job.summary.lock().unwrap().clone();
+                                let meta = match st {
+                                    JobStatus::Queued => format!("排队中 · 并发上限 {}", self.settings.concurrency),
+                                    JobStatus::Running => {
+                                        let mut parts: Vec<String> = vec!["进行中".into()];
+                                        if let Some(p) = &job.progress {
+                                            if p_total > 0 {
+                                                let sp = p.speed();
                                                 if sp >= 1.0 {
                                                     parts.push(util::fmt_speed(sp));
                                                 }
-                                                if let Some(sec) = eta {
+                                                if let Some(sec) = p.eta_secs() {
                                                     if sec > 0 {
                                                         parts.push(format!("剩余 {}", fmt_duration(sec)));
                                                     }
                                                 }
-                                                parts.join(" · ")
-                                            }
-                                            JobStatus::Running => "正在探测文件大小 / 连接下载源…".into(),
-                                            JobStatus::Paused => "已暂停 · 进度已保留，点击「开始」继续".into(),
-                                            JobStatus::Done => {
-                                                if total > 0 {
-                                                    format!("下载完成 · 共 {}", util::fmt_bytes(total))
-                                                } else {
-                                                    "下载完成".into()
+                                            } else {
+                                                let m = p.msg();
+                                                if !m.is_empty() {
+                                                    parts.push(m);
                                                 }
                                             }
-                                            JobStatus::Failed if total > 0 => format!(
-                                                "下载中断 · 已下载 {} / {} · {}%",
-                                                util::fmt_bytes(done.min(total)),
-                                                util::fmt_bytes(total),
-                                                p.percent()
-                                            ),
-                                            _ => String::new(),
-                                        };
-                                        let stats_col = match st {
-                                            JobStatus::Running => pal.accent,
-                                            JobStatus::Paused => pal.warn,
-                                            JobStatus::Done => pal.ok,
-                                            JobStatus::Failed => pal.danger,
-                                            _ => pal.text2,
-                                        };
-                                        if !stats.is_empty() {
-                                            ui.label(reg(stats, 11.5, stats_col));
                                         }
-                                        ui.add_space(2.0);
-                                        if total > 0 {
-                                            job_progress_bar(ui, &pal, frac, w, col, None);
-                                        } else if st == JobStatus::Running {
-                                            job_progress_bar(ui, &pal, 0.0, w, col, Some(anim));
+                                        parts.join(" · ")
+                                    }
+                                    JobStatus::Paused => {
+                                        if summ.is_empty() {
+                                            "已暂停".into()
+                                        } else if summ.starts_with("已暂停") {
+                                            summ.clone()
                                         } else {
-                                            job_progress_bar(ui, &pal, frac, w, col, None);
-                                        }
-                                        ui.add_space(2.0);
-                                        let detail = if total > 0 {
-                                            format!(
-                                                "已下载 {} / {} · {}%",
-                                                util::fmt_bytes(done.min(total)),
-                                                util::fmt_bytes(total),
-                                                p.percent()
-                                            )
-                                        } else if done > 0 {
-                                            format!("已下载 {}", util::fmt_bytes(done))
-                                        } else {
-                                            String::new()
-                                        };
-                                        if !detail.is_empty() {
-                                            ui.label(reg(detail, 11.0, pal.text2));
-                                        }
-                                        let m = p.msg();
-                                        if !m.is_empty() {
-                                            ui.label(reg(m, 11.0, pal.muted));
+                                            format!("已暂停 · {}", summ)
                                         }
                                     }
-                                } else if st == JobStatus::Running {
-                                    // 安装 / 命令类任务没有精确进度：显示流动进度条 + 已运行时长 + 最新日志
-                                    ui.add_space(4.0);
-                                    let w = ui.available_width();
-                                    job_progress_bar(ui, &pal, 0.0, w, pal.accent, Some(anim));
-                                    ui.add_space(2.0);
-                                    let el = job.elapsed().unwrap_or_default().as_secs();
-                                    ui.label(reg(format!("正在执行 · 已运行 {}", fmt_duration(el)), 11.5, pal.text2));
-                                } else if st == JobStatus::Queued {
-                                    ui.add_space(2.0);
-                                    ui.label(reg(
-                                        format!("等待空闲并发槽位（并发上限 {}）", self.settings.concurrency),
-                                        11.0,
-                                        pal.muted,
-                                    ));
-                                }
-                                let summ = job.summary.lock().unwrap().clone();
-                                if !summ.is_empty() && (st.is_finished() || st == JobStatus::Paused) {
-                                    ui.label(reg(
-                                        summ,
-                                        12.0,
-                                        match st {
-                                            JobStatus::Failed => pal.danger,
-                                            JobStatus::Paused => pal.warn,
-                                            _ => pal.text2,
-                                        },
-                                    ));
-                                }
-                                // 操作按钮：暂停 / 取消 · 开始 / 重试 · 打开 / 打开所在目录 · 删除
-                                ui.add_space(4.0);
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-                                    match st {
-                                        JobStatus::Queued | JobStatus::Running => {
-                                            if job_btn(ui, &pal, if pausing { "暂停中…" } else { "暂停" }, Btn::Warn, !pausing).clicked() {
-                                                acts.push((job.clone(), JobAct::Pause));
-                                            }
-                                            if job_btn(ui, &pal, "取消", Btn::Danger, true).clicked() {
-                                                acts.push((job.clone(), JobAct::Cancel));
-                                            }
-                                        }
-                                        JobStatus::Paused => {
-                                            if job_btn(ui, &pal, "开始", Btn::Primary, true).clicked() {
-                                                acts.push((job.clone(), JobAct::Resume));
-                                            }
-                                            if job_btn(ui, &pal, "删除", Btn::Danger, true).clicked() {
-                                                acts.push((job.clone(), JobAct::Remove));
-                                            }
-                                        }
-                                        JobStatus::Done => {
-                                            if let Some(p) = &out_path {
-                                                if p.is_file() {
-                                                    if job_btn(ui, &pal, "打开", Btn::Primary, true)
-                                                        .on_hover_text("用默认程序打开下载好的文件")
-                                                        .clicked()
-                                                    {
-                                                        acts.push((job.clone(), JobAct::Open));
-                                                    }
-                                                }
-                                                if p.parent().map(|d| d.exists()).unwrap_or(false) {
-                                                    if job_btn(ui, &pal, "打开所在目录", Btn::Soft, true)
-                                                        .on_hover_text("在资源管理器中定位该文件")
-                                                        .clicked()
-                                                    {
-                                                        acts.push((job.clone(), JobAct::OpenDir));
-                                                    }
-                                                }
-                                            }
-                                            if job_btn(ui, &pal, "删除", Btn::Danger, true).clicked() {
-                                                acts.push((job.clone(), JobAct::Remove));
-                                            }
-                                        }
-                                        JobStatus::Failed | JobStatus::Cancelled => {
-                                            if job_btn(ui, &pal, "重试", Btn::Primary, true)
-                                                .on_hover_text("重新执行（下载类任务从断点续传）")
-                                                .clicked()
-                                            {
-                                                acts.push((job.clone(), JobAct::Resume));
-                                            }
-                                            if job_btn(ui, &pal, "删除", Btn::Danger, true).clicked() {
-                                                acts.push((job.clone(), JobAct::Remove));
-                                            }
+                                    JobStatus::Done => {
+                                        if summ.is_empty() {
+                                            "已完成".into()
+                                        } else {
+                                            summ.clone()
                                         }
                                     }
-                                });
+                                    JobStatus::Failed => {
+                                        if summ.is_empty() {
+                                            "已失败".into()
+                                        } else {
+                                            format!("失败 · {}", summ)
+                                        }
+                                    }
+                                    JobStatus::Cancelled => {
+                                        if summ.is_empty() || summ == "已取消" || summ == st.label() {
+                                            "已取消".into()
+                                        } else {
+                                            summ.clone()
+                                        }
+                                    }
+                                };
+                                let meta_col = match st {
+                                    JobStatus::Running => pal.accent,
+                                    JobStatus::Paused => pal.warn,
+                                    JobStatus::Failed => pal.danger,
+                                    JobStatus::Cancelled | JobStatus::Queued => pal.muted,
+                                    JobStatus::Done => pal.text2,
+                                };
                                 let log_vec: Vec<String> = job.logs.lock().unwrap().iter().cloned().collect();
-                                let default_open = st == JobStatus::Failed;
-                                egui::CollapsingHeader::new(reg(format!("日志 ({})", log_vec.len()), 11.5, pal.muted))
-                                    .id_salt(("joblog", job.id))
-                                    .default_open(default_open)
-                                    .show(ui, |ui| {
-                                        ScrollArea::vertical()
-                                            .max_height(180.0)
-                                            .stick_to_bottom(true)
-                                            .id_salt(("jobscroll", job.id))
-                                            .show(ui, |ui| {
-                                                egui::Frame::new()
-                                                    .fill(pal.input_bg)
-                                                    .corner_radius(CornerRadius::same(8))
-                                                    .inner_margin(Margin::same(8))
-                                                    .show(ui, |ui| {
-                                                        ui.set_width(ui.available_width());
-                                                        for l in &log_vec {
-                                                            ui.add(egui::Label::new(mono(l.clone(), 11.0, pal.text2)));
+                                let log_id = egui::Id::new(("joblog_toggle", job.id));
+                                let log_open = ui.memory(|m| m.data.get_temp::<bool>(log_id)).unwrap_or(false);
+                                // 第三行：左侧状态摘要 + 右侧操作按钮（日志开关也在这一行，展开后显示日志面板）
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let log_lbl = format!("日志({})", log_vec.len());
+                                        if job_btn(ui, &pal, &log_lbl, Btn::Ghost, true)
+                                            .on_hover_text("展开 / 收起日志")
+                                            .clicked()
+                                        {
+                                            ui.memory_mut(|m| m.data.insert_temp(log_id, !log_open));
+                                        }
+                                        match st {
+                                            JobStatus::Queued | JobStatus::Running => {
+                                                if job_btn(ui, &pal, "取消", Btn::Danger, true).clicked() {
+                                                    acts.push((job.clone(), JobAct::Cancel));
+                                                }
+                                                if job_btn(
+                                                    ui,
+                                                    &pal,
+                                                    if pausing { "暂停中…" } else { "暂停" },
+                                                    Btn::Warn,
+                                                    !pausing,
+                                                )
+                                                .clicked()
+                                                {
+                                                    acts.push((job.clone(), JobAct::Pause));
+                                                }
+                                            }
+                                            JobStatus::Paused => {
+                                                if job_btn(ui, &pal, "删除", Btn::Danger, true).clicked() {
+                                                    acts.push((job.clone(), JobAct::Remove));
+                                                }
+                                                if job_btn(ui, &pal, "开始", Btn::Primary, true).clicked() {
+                                                    acts.push((job.clone(), JobAct::Resume));
+                                                }
+                                            }
+                                            JobStatus::Done => {
+                                                if job_btn(ui, &pal, "删除", Btn::Danger, true).clicked() {
+                                                    acts.push((job.clone(), JobAct::Remove));
+                                                }
+                                                if let Some(p) = &out_path {
+                                                    if p.parent().map(|d| d.exists()).unwrap_or(false) {
+                                                        if job_btn(ui, &pal, "目录", Btn::Soft, true)
+                                                            .on_hover_text("打开所在目录")
+                                                            .clicked()
+                                                        {
+                                                            acts.push((job.clone(), JobAct::OpenDir));
                                                         }
-                                                    });
-                                            });
+                                                    }
+                                                    if p.is_file() {
+                                                        if job_btn(ui, &pal, "打开", Btn::Primary, true)
+                                                            .on_hover_text("用默认程序打开下载好的文件")
+                                                            .clicked()
+                                                        {
+                                                            acts.push((job.clone(), JobAct::Open));
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            JobStatus::Failed | JobStatus::Cancelled => {
+                                                if job_btn(ui, &pal, "删除", Btn::Danger, true).clicked() {
+                                                    acts.push((job.clone(), JobAct::Remove));
+                                                }
+                                                if job_btn(ui, &pal, "重试", Btn::Primary, true)
+                                                    .on_hover_text("重新执行（下载类任务从断点续传）")
+                                                    .clicked()
+                                                {
+                                                    acts.push((job.clone(), JobAct::Resume));
+                                                }
+                                            }
+                                        }
+                                        let meta_resp = ui
+                                            .with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                                ui.add(
+                                                    egui::Label::new(reg(meta.clone(), 11.0, meta_col))
+                                                        .truncate(),
+                                                )
+                                            })
+                                            .inner;
+                                        if !summ.is_empty() {
+                                            meta_resp.on_hover_text(summ.clone());
+                                        }
                                     });
+                                });
+                                if log_open {
+                                    ui.add_space(4.0);
+                                    ScrollArea::vertical()
+                                        .max_height(180.0)
+                                        .stick_to_bottom(true)
+                                        .id_salt(("jobscroll", job.id))
+                                        .show(ui, |ui| {
+                                            egui::Frame::new()
+                                                .fill(pal.input_bg)
+                                                .corner_radius(CornerRadius::same(8))
+                                                .inner_margin(Margin::same(8))
+                                                .show(ui, |ui| {
+                                                    ui.set_width(ui.available_width());
+                                                    for l in &log_vec {
+                                                        ui.add(egui::Label::new(mono(l.clone(), 11.0, pal.text2)));
+                                                    }
+                                                });
+                                        });
+                                }
                             });
                         ui.add_space(6.0);
                     }
