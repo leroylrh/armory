@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum JobStatus {
@@ -125,6 +125,8 @@ pub struct Job {
     payload: Mutex<Option<Payload>>,
     pub created: String,
     pub finished: Mutex<Option<String>>,
+    /// 本轮执行开始时刻（用于「已运行 01:18:58」等实时用时展示）
+    started: Mutex<Option<Instant>>,
     pub summary: Mutex<String>,
     /// 下载类任务的保存路径（下载地址解析出文件名后写入）
     out_path: Mutex<Option<PathBuf>>,
@@ -159,6 +161,10 @@ impl Job {
     }
     pub fn out_path(&self) -> Option<PathBuf> {
         self.out_path.lock().ok().and_then(|g| g.clone())
+    }
+    /// 本轮执行已运行时长（仅运行中 / 暂停时有效）
+    pub fn elapsed(&self) -> Option<Duration> {
+        self.started.lock().ok().and_then(|g| g.map(|t| t.elapsed()))
     }
     fn is_download(&self) -> bool {
         self.payload
@@ -226,6 +232,7 @@ impl Jobs {
             payload: Mutex::new(Some(payload)),
             created: now_hm(),
             finished: Mutex::new(None),
+            started: Mutex::new(None),
             summary: Mutex::new(String::new()),
             out_path: Mutex::new(None),
         });
@@ -409,6 +416,12 @@ impl Jobs {
                 payload: Mutex::new(Some(Payload::Cmd { line: "demo".into() })),
                 created: "10:00:00".into(),
                 finished: Mutex::new(if st.is_finished() { Some("10:01:00".into()) } else { None }),
+                started: Mutex::new(if st == JobStatus::Running {
+                    let secs = if title.contains("FFmpeg") { 4738 } else { 37 };
+                    Some(Instant::now().checked_sub(Duration::from_secs(secs)).unwrap_or_else(Instant::now))
+                } else {
+                    None
+                }),
                 summary: Mutex::new(summary.into()),
                 out_path: Mutex::new(out),
             });
@@ -454,15 +467,6 @@ impl Jobs {
             prog(60_000_000, 100_000_000, "总大小 95.4 MB · 8 线程 · Range 分片（可断点续传） · 2 候选通道"),
         ));
         l.push(mk(
-            "下载 LocalSend-2.1.0-windows-x86-64.exe",
-            "GitHub 多线程下载 · 8 线程 · 3 个镜像",
-            JobStatus::Running,
-            "",
-            Some(partial_file.clone()),
-            &["查询最新 release: localsend/localsend", "找到资产: LocalSend-2.1.0-windows-x86-64.exe (48.2 MB)", "保存到: 下载目录", "开始下载"],
-            prog(21_000_000, 48_200_000, "总大小 46.0 MB · 8 线程 · Range 分片（可断点续传） · 3 候选通道"),
-        ));
-        l.push(mk(
             "更新 藏器 v1.19.4",
             "Gitee Release 多线程下载 · 8 线程 · 藏器-Setup-1.19.4.exe",
             JobStatus::Done,
@@ -470,6 +474,24 @@ impl Jobs {
             Some(done_file),
             &["下载地址: https://gitee.com/...", "下载完成: 5.4 MB · 用时 1.2s", "启动安装程序"],
             prog(5_640_000, 5_640_000, "总大小 5.4 MB · 8 线程 · Range 分片（可断点续传）"),
+        ));
+        l.push(mk(
+            "安装 FFmpeg",
+            "winget install --id Gyan.FFmpeg -e --accept-package-agreements --accept-source-agreements --disable-interactivity",
+            JobStatus::Running,
+            "",
+            None,
+            &["正在尝试更新源…", "已找到 FFmpeg [Gyan.FFmpeg] 版本 7.1.1", "正在下载 https://github.com/GyanD/codexffmpeg/releases/download/7.1.1/ffmpeg-7.1.1-essentials_build.zip (23%)"],
+            None,
+        ));
+        l.push(mk(
+            "下载 LocalSend-2.1.0-windows-x86-64.exe",
+            "GitHub 多线程下载 · 8 线程 · 3 个镜像",
+            JobStatus::Running,
+            "",
+            Some(partial_file.clone()),
+            &["查询最新 release: localsend/localsend", "找到资产: LocalSend-2.1.0-windows-x86-64.exe (48.2 MB)", "保存到: 下载目录", "开始下载"],
+            prog(21_000_000, 48_200_000, "总大小 46.0 MB · 8 线程 · Range 分片（可断点续传） · 3 候选通道"),
         ));
     }
 
@@ -518,6 +540,9 @@ impl Jobs {
             return;
         }
         *job.status.lock().unwrap() = JobStatus::Running;
+        if let Ok(mut g) = job.started.lock() {
+            *g = Some(Instant::now());
+        }
         job.log("开始执行");
         // 克隆而不是 take：保留任务内容，暂停 / 失败 / 取消后可再次「开始」
         let payload = job.payload.lock().unwrap().clone();

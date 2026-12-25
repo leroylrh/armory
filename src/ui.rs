@@ -32,7 +32,7 @@ const PLAT_ICON_WINDOWS: &[u8] = include_bytes!("../assets/plat_windows.rgba");
 const PLAT_ICON_MACOS: &[u8] = include_bytes!("../assets/plat_macos.rgba");
 const PLAT_ICON_LINUX: &[u8] = include_bytes!("../assets/plat_linux.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.20.0";
+pub const VERSION: &str = "1.21.0";
 /// 自动检测更新的间隔（秒）：启动约 2 秒后首次检查，之后每 6 小时
 const AUTO_UPDATE_CHECK_SECS: u64 = 6 * 3600;
 
@@ -603,6 +603,43 @@ fn progress_bar(ui: &mut Ui, pal: &Palette, frac: f32, width: f32) {
     if w > 0.5 {
         let r = Rect::from_min_size(rect.min, Vec2::new(w.max(4.0).min(rect.width()), rect.height()));
         ui.painter().rect_filled(r, CornerRadius::same(2), pal.accent);
+    }
+}
+
+/// 任务队列用 8px 圆角进度条；`phase` 为 Some 时显示来回滑动的 indeterminate 动画（安装 / 命令等无精确进度的任务）
+fn job_progress_bar(ui: &mut Ui, pal: &Palette, frac: f32, width: f32, color: Color32, phase: Option<f32>) {
+    let h = 8.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, h), Sense::hover());
+    let radius = CornerRadius::same(4);
+    ui.painter().rect_filled(rect, radius, pal.border);
+    if let Some(t) = phase {
+        let band = (rect.width() * 0.34).max(36.0);
+        let x = rect.left() - band + t.fract() * (rect.width() + band);
+        let inter = Rect::from_min_max(
+            egui::pos2(x.max(rect.left()), rect.top()),
+            egui::pos2((x + band).min(rect.right()), rect.bottom()),
+        );
+        if inter.width() > 0.5 {
+            let p = ui.painter().with_clip_rect(rect);
+            p.rect_filled(inter, radius, color);
+        }
+    } else {
+        let w = rect.width() * frac.clamp(0.0, 1.0);
+        if w > 0.5 {
+            let r = Rect::from_min_size(rect.min, Vec2::new(w.max(6.0).min(rect.width()), rect.height()));
+            ui.painter().rect_filled(r, radius, color);
+        }
+    }
+}
+
+/// 时长 / 剩余时间：23秒 / 1分23秒 / 1时18分58秒
+fn fmt_duration(secs: u64) -> String {
+    if secs >= 3600 {
+        format!("{}时{:02}分{:02}秒", secs / 3600, (secs % 3600) / 60, secs % 60)
+    } else if secs >= 60 {
+        format!("{}分{:02}秒", secs / 60, secs % 60)
+    } else {
+        format!("{}秒", secs)
     }
 }
 
@@ -4546,6 +4583,7 @@ impl App {
         };
         let running = self.jobs.running_count();
         let paused = self.jobs.paused_count();
+        let anim = ((ctx.input(|i| i.time) as f32) * 0.6).fract();
         let any_finished = jobs.iter().any(|j| j.status().is_finished());
         let mut acts: Vec<(Arc<Job>, JobAct)> = Vec::new();
         let mut open_dl_dir = false;
@@ -4626,6 +4664,22 @@ impl App {
                             JobStatus::Cancelled => (pal.muted, pal.panel_hover, pal.muted),
                         };
                         let out_path = job.out_path();
+                        let p_total = job.progress.as_ref().map(|p| p.total.load(Ordering::Relaxed)).unwrap_or(0);
+                        let pct_badge: Option<(String, Color32)> = match st {
+                            JobStatus::Running => Some(match &job.progress {
+                                Some(p) if p_total > 0 => (format!("{}%", p.percent()), pal.accent),
+                                Some(_) => ("下载中".to_string(), pal.accent),
+                                None => ("执行中".to_string(), pal.accent),
+                            }),
+                            JobStatus::Paused => Some(match &job.progress {
+                                Some(p) if p_total > 0 => (format!("{}%", p.percent()), pal.warn),
+                                _ => ("已暂停".to_string(), pal.warn),
+                            }),
+                            JobStatus::Done if job.progress.is_some() => Some(("已完成".to_string(), pal.ok)),
+                            JobStatus::Failed if p_total > 0 => job.progress.as_ref().map(|p| (format!("{}%", p.percent()), pal.danger)),
+                            JobStatus::Cancelled if p_total > 0 => job.progress.as_ref().map(|p| (format!("{}%", p.percent()), pal.muted)),
+                            _ => None,
+                        };
                         egui::Frame::new()
                             .fill(pal.panel)
                             .stroke(Stroke::new(1.0, pal.border))
@@ -4636,7 +4690,12 @@ impl App {
                                 ui.horizontal(|ui| {
                                     let (r, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
                                     ui.painter().circle_filled(r.center(), 4.5, dot);
-                                    ui.label(bold(job.title.clone(), 14.0, pal.text));
+                                    ui.add(egui::Label::new(bold(job.title.clone(), 14.0, pal.text)).truncate());
+                                    if let Some((txt, col)) = &pct_badge {
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            ui.label(bold(txt.clone(), 15.0, *col));
+                                        });
+                                    }
                                 });
                                 ui.label(reg(job.subtitle.clone(), 11.5, pal.muted));
                                 if let Some(p) = &out_path {
@@ -4649,18 +4708,119 @@ impl App {
                                         ui.label(reg(format!("· 结束 {}", f), 11.0, pal.muted));
                                     }
                                 });
-                                // 进度条（暂停时保留已下载进度可见）
+                                // 进度展示（参考 YunX / Mister Downloader）：状态角标 + 实时速度/剩余时间 + 进度条 + 已下载量
                                 if let Some(p) = &job.progress {
-                                    if matches!(st, JobStatus::Running | JobStatus::Paused | JobStatus::Done) {
-                                        ui.add_space(2.0);
+                                    if matches!(
+                                        st,
+                                        JobStatus::Running
+                                            | JobStatus::Paused
+                                            | JobStatus::Done
+                                            | JobStatus::Failed
+                                            | JobStatus::Cancelled
+                                    ) {
+                                        ui.add_space(4.0);
                                         let w = ui.available_width();
-                                        progress_bar(ui, &pal, p.fraction(), w);
-                                        ui.label(reg(p.line(), 11.5, pal.text2));
+                                        let total = p_total;
+                                        let done = p.done.load(Ordering::Relaxed);
+                                        let frac = p.fraction();
+                                        let col = match st {
+                                            JobStatus::Running => pal.accent,
+                                            JobStatus::Paused => pal.warn,
+                                            JobStatus::Done => pal.ok,
+                                            JobStatus::Failed => pal.danger,
+                                            _ => pal.muted,
+                                        };
+                                        let sp = p.speed();
+                                        let eta = p.eta_secs();
+                                        let stats = match st {
+                                            JobStatus::Running if total > 0 => {
+                                                let mut parts: Vec<String> = Vec::new();
+                                                if sp >= 1.0 {
+                                                    parts.push(util::fmt_speed(sp));
+                                                }
+                                                if let Some(sec) = eta {
+                                                    if sec > 0 {
+                                                        parts.push(format!("剩余 {}", fmt_duration(sec)));
+                                                    }
+                                                }
+                                                parts.join(" · ")
+                                            }
+                                            JobStatus::Running => "正在探测文件大小 / 连接下载源…".into(),
+                                            JobStatus::Paused => "已暂停 · 进度已保留，点击「开始」继续".into(),
+                                            JobStatus::Done => {
+                                                if total > 0 {
+                                                    format!("下载完成 · 共 {}", util::fmt_bytes(total))
+                                                } else {
+                                                    "下载完成".into()
+                                                }
+                                            }
+                                            JobStatus::Failed if total > 0 => format!(
+                                                "下载中断 · 已下载 {} / {} · {}%",
+                                                util::fmt_bytes(done.min(total)),
+                                                util::fmt_bytes(total),
+                                                p.percent()
+                                            ),
+                                            _ => String::new(),
+                                        };
+                                        let stats_col = match st {
+                                            JobStatus::Running => pal.accent,
+                                            JobStatus::Paused => pal.warn,
+                                            JobStatus::Done => pal.ok,
+                                            JobStatus::Failed => pal.danger,
+                                            _ => pal.text2,
+                                        };
+                                        if !stats.is_empty() {
+                                            ui.label(reg(stats, 11.5, stats_col));
+                                        }
+                                        ui.add_space(2.0);
+                                        if total > 0 {
+                                            job_progress_bar(ui, &pal, frac, w, col, None);
+                                        } else if st == JobStatus::Running {
+                                            job_progress_bar(ui, &pal, 0.0, w, col, Some(anim));
+                                        } else {
+                                            job_progress_bar(ui, &pal, frac, w, col, None);
+                                        }
+                                        ui.add_space(2.0);
+                                        let detail = if total > 0 {
+                                            format!(
+                                                "已下载 {} / {} · {}%",
+                                                util::fmt_bytes(done.min(total)),
+                                                util::fmt_bytes(total),
+                                                p.percent()
+                                            )
+                                        } else if done > 0 {
+                                            format!("已下载 {}", util::fmt_bytes(done))
+                                        } else {
+                                            String::new()
+                                        };
+                                        if !detail.is_empty() {
+                                            ui.label(reg(detail, 11.0, pal.text2));
+                                        }
                                         let m = p.msg();
                                         if !m.is_empty() {
                                             ui.label(reg(m, 11.0, pal.muted));
                                         }
                                     }
+                                } else if st == JobStatus::Running {
+                                    // 安装 / 命令类任务没有精确进度：显示流动进度条 + 已运行时长 + 最新日志
+                                    ui.add_space(4.0);
+                                    let w = ui.available_width();
+                                    job_progress_bar(ui, &pal, 0.0, w, pal.accent, Some(anim));
+                                    ui.add_space(2.0);
+                                    let el = job.elapsed().unwrap_or_default().as_secs();
+                                    ui.label(reg(format!("正在执行 · 已运行 {}", fmt_duration(el)), 11.5, pal.text2));
+                                    let last = job.logs.lock().unwrap().back().cloned().unwrap_or_default();
+                                    if !last.is_empty() {
+                                        let short: String = last.chars().take(110).collect();
+                                        ui.add(egui::Label::new(reg(short, 11.0, pal.muted)).truncate());
+                                    }
+                                } else if st == JobStatus::Queued {
+                                    ui.add_space(2.0);
+                                    ui.label(reg(
+                                        format!("等待空闲并发槽位（并发上限 {}）", self.settings.concurrency),
+                                        11.0,
+                                        pal.muted,
+                                    ));
                                 }
                                 let summ = job.summary.lock().unwrap().clone();
                                 if !summ.is_empty() && (st.is_finished() || st == JobStatus::Paused) {
@@ -4732,7 +4892,7 @@ impl App {
                                     }
                                 });
                                 let log_vec: Vec<String> = job.logs.lock().unwrap().iter().cloned().collect();
-                                let default_open = st == JobStatus::Running || st == JobStatus::Failed;
+                                let default_open = st == JobStatus::Failed;
                                 egui::CollapsingHeader::new(reg(format!("日志 ({})", log_vec.len()), 11.5, pal.muted))
                                     .id_salt(("joblog", job.id))
                                     .default_open(default_open)

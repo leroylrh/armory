@@ -1,4 +1,5 @@
 use crate::util::{fmt_bytes, fmt_speed};
+use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::windows::fs::FileExt;
@@ -34,15 +35,19 @@ pub struct DlProgress {
     pub done: AtomicU64,
     /// 计时起点（Mutex 以便暂停后继续时重置，速度按本次运行时长计算）
     start: Mutex<Instant>,
+    /// 最近 3 秒的 (采样时刻, 已完成字节) 滑动窗口，用于显示实时速度（参考 YunX / Mister Downloader）
+    samples: Mutex<VecDeque<(Instant, u64)>>,
     pub msg: Mutex<String>,
 }
 
 impl DlProgress {
     pub fn new() -> Arc<Self> {
+        let now = Instant::now();
         Arc::new(DlProgress {
             total: AtomicU64::new(0),
             done: AtomicU64::new(0),
-            start: Mutex::new(Instant::now()),
+            start: Mutex::new(now),
+            samples: Mutex::new(VecDeque::from([(now, 0u64)])),
             msg: Mutex::new(String::new()),
         })
     }
@@ -50,8 +55,13 @@ impl DlProgress {
     pub fn reset(&self) {
         self.total.store(0, Ordering::Relaxed);
         self.done.store(0, Ordering::Relaxed);
+        let now = Instant::now();
         if let Ok(mut g) = self.start.lock() {
-            *g = Instant::now();
+            *g = now;
+        }
+        if let Ok(mut q) = self.samples.lock() {
+            q.clear();
+            q.push_back((now, 0));
         }
         if let Ok(mut g) = self.msg.lock() {
             g.clear();
@@ -77,9 +87,55 @@ impl DlProgress {
             (self.done.load(Ordering::Relaxed) as f64 / t as f64).clamp(0.0, 1.0) as f32
         }
     }
+    /// 整数百分比（0–100），总大小未知时返回 0
+    pub fn percent(&self) -> u64 {
+        let t = self.total.load(Ordering::Relaxed);
+        if t == 0 {
+            0
+        } else {
+            ((self.done.load(Ordering::Relaxed).min(t) as f64 / t as f64) * 100.0).floor().min(100.0) as u64
+        }
+    }
+    /// 实时速度（最近约 3 秒滑动窗口；刚开始不足一个采样周期时退回平均速度）
     pub fn speed(&self) -> f64 {
+        let now = Instant::now();
+        let done = self.done.load(Ordering::Relaxed);
+        if let Ok(mut q) = self.samples.lock() {
+            let refresh = q
+                .back()
+                .map(|&(t, _)| now.duration_since(t) >= Duration::from_millis(180))
+                .unwrap_or(true);
+            if refresh {
+                q.push_back((now, done));
+            }
+            while q.len() > 2 && now.duration_since(q[0].0) > Duration::from_secs(3) {
+                q.pop_front();
+            }
+            if let (Some(&(t0, d0)), Some(&(t1, d1))) = (q.front(), q.back()) {
+                let dt = t1.duration_since(t0).as_secs_f64();
+                if dt >= 0.32 {
+                    return (d1.saturating_sub(d0) as f64 / dt).max(0.0);
+                }
+            }
+        }
         let el = self.elapsed().as_secs_f64().max(0.05);
-        self.done.load(Ordering::Relaxed) as f64 / el
+        done as f64 / el
+    }
+    /// 预计剩余秒数；总大小未知或速度过低时返回 None
+    pub fn eta_secs(&self) -> Option<u64> {
+        let t = self.total.load(Ordering::Relaxed);
+        let d = self.done.load(Ordering::Relaxed);
+        if t == 0 {
+            return None;
+        }
+        if d >= t {
+            return Some(0);
+        }
+        let sp = self.speed();
+        if sp < 1.0 {
+            return None;
+        }
+        Some((((t - d) as f64 / sp).ceil() as u64).min(359_999))
     }
     pub fn line(&self) -> String {
         let d = self.done.load(Ordering::Relaxed);
