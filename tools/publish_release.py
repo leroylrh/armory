@@ -104,8 +104,8 @@ def notes_from_git():
 def build_body(ver, assets):
     lines = [f"## 藏器 v{ver}", "", "### 下载", ""]
     desc = {
-        ".msi": "Windows Installer 安装包（推荐）：按机器安装到 `Program Files\\Armory`，需管理员（UAC），可在「应用和功能」中卸载/升级",
-        "Setup": "Inno Setup 简体中文安装向导：按用户安装免管理员，可直接覆盖升级旧版",
+        ".msi": "Windows Installer 安装包（需管理员）：可自选安装目录，安装到 `Program Files\\Armory`，可在「应用和功能」中卸载/升级",
+        "Setup": "Inno Setup 简体中文安装向导（推荐）：免管理员，可自选安装目录，可选创建桌面快捷方式 / 开机自启动 / 完成后立即打开，可直接覆盖升级旧版",
     }
     for p in assets:
         n = os.path.basename(p)

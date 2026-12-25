@@ -1,16 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- 藏器（Armory）MSI 安装包定义（WiX v5）
-     构建：wix build installer.wxs -arch x64 -o dist\藏器-1.18.1-x64.msi
+     构建：wix build installer.wxs -arch x64 -o dist\藏器-1.18.2-x64.msi
      需先执行 cargo build [release 模式] -->
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
   <Package
       Name="藏器"
       Manufacturer="JEDI-LEROY"
-      Version="1.18.1"
+      Version="1.18.2"
       UpgradeCode="5E7A5C1D-8B2F-4D63-9E1A-2C4F6B7D8A90"
       Scope="perMachine"
       Language="2052"
+      Codepage="936"
       InstallerVersion="500">
+
+    <!-- 安装向导界面：欢迎 → 选择安装目录 → 安装进度 → 完成 -->
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
 
     <SummaryInformation
         Codepage="936"
@@ -22,7 +27,6 @@
 
     <Icon Id="AppIcon" SourceFile="assets\icon.ico" />
     <Property Id="ARPPRODUCTICON" Value="AppIcon" />
-    <Property Id="ARPNOMODIFY" Value="1" />
 
     <Launch Condition="Installed OR VersionNT64" Message="[ProductName] 仅支持 64 位 Windows。" />
     <Launch Condition="Installed OR VersionNT64 &gt;= 603" Message="[ProductName] 需要 Windows 10 或更高版本。" />

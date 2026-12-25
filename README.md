@@ -239,3 +239,10 @@ src/util.rs      时间/字节格式化、路径归一化等小工具
 - **界面品牌同步**：窗口标题 `藏器 · Armory`、顶栏品牌 `藏器 / Armory · v1.18.0`（品牌方块字 `藏`）、设置页、退出确认弹窗与更新日志文案全部换新
 - **安装包与产物**：`dist\藏器-1.18.0-x64.msi`、`dist\藏器-Setup-1.18.0.exe`；安装目录改为 `Program Files\Armory`（Inno Setup 在 `{autopf}\Armory`）。保留原 AppId / UpgradeCode、可执行文件名 `software-hub.exe` 与数据目录 `%APPDATA%\SoftwareHub`，已装旧版可原地覆盖升级、配置不丢
 - **品牌展示页**：`brand-armory.html`（命名释义、图标构造、多尺寸明暗底预览与色板）
+
+## v1.18.2 安装向导选项
+
+- **Inno Setup 安装向导（推荐）**：始终显示「选择目标位置」页（覆盖升级也显示），可自选安装目录；「附加任务」页可勾选「创建桌面快捷方式」「开机自启动」；完成页可勾选「立即打开 藏器」
+- **应用内自更新改选 Setup 安装向导**：`selfupdate::pick_asset` 优先选择 `*-Setup-*.exe`（完整选项向导）而非 MSI；更新弹窗标注「推荐 · 安装向导」并说明可选的安装选项
+- **MSI 安装包也加入安装向导 UI**（WiX `WixUI_InstallDir`，Codepage 936）：双击 MSI 同样可自选安装目录（构建需 `-ext WixToolset.UI.wixext`）
+- 发布说明同步更新：Setup 为推荐安装包

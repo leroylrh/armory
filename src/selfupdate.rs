@@ -74,18 +74,19 @@ pub fn is_newer(remote: &str, current: &str) -> bool {
     }
 }
 
-/// 从 Release 资产里挑最合适的安装包：MSI > Setup exe > 其它 exe，跳过压缩包/校验文件
+/// 从 Release 资产里挑最合适的安装包：优先 Inno Setup 安装向导（Setup exe，可自选安装目录、快捷方式、开机自启动、立即打开），
+/// 其次其它 exe，最后才回退 MSI；跳过压缩包/校验文件
 pub fn pick_asset(assets: &[Asset]) -> Option<&Asset> {
     fn score(n: &str) -> i32 {
         let l = n.to_lowercase();
         let mut s = 0;
-        if l.ends_with(".msi") {
-            s += 6;
-        } else if l.ends_with(".exe") {
-            s += 3;
+        if l.ends_with(".exe") {
+            s += 5;
             if l.contains("setup") || l.contains("install") {
-                s += 2;
+                s += 8;
             }
+        } else if l.ends_with(".msi") {
+            s += 1;
         } else {
             s -= 10;
         }

@@ -2,7 +2,7 @@
 ; 编译：ISCC.exe installer.iss   （需先执行 cargo build --release）
 
 #define MyAppName "藏器"
-#define MyAppVersion "1.18.1"
+#define MyAppVersion "1.18.2"
 #define MyAppPublisher "JEDI-LEROY"
 #define MyAppExeName "software-hub.exe"
 
@@ -14,6 +14,10 @@ AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 DefaultDirName={autopf}\Armory
 DefaultGroupName={#MyAppName}
+; 始终显示「选择目标位置」页（包括覆盖升级时），让用户自选安装目录
+DisableDirPage=no
+DisableWelcomePage=no
+DisableReadyPage=no
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
@@ -29,7 +33,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 CloseApplications=yes
-VersionInfoVersion=1.18.1.0
+VersionInfoVersion=1.18.2.0
 VersionInfoProductName={#MyAppName}
 VersionInfoDescription={#MyAppName} - 本地软件环境清单与一键安装/更新
 
@@ -44,7 +48,7 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加任务："; Flags: checkedonce
-Name: "startup"; Description: "登录 Windows 时自动启动"; GroupDescription: "附加任务："; Flags: unchecked
+Name: "startup"; Description: "开机自启动（登录 Windows 时自动启动 {#MyAppName}）"; GroupDescription: "附加任务："; Flags: unchecked
 
 [Files]
 Source: "target\release\software-hub.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -57,7 +61,7 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 Name: "{userstartup}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: startup
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "立即运行 {#MyAppName}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "立即打开 {#MyAppName}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"

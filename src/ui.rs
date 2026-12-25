@@ -23,7 +23,7 @@ pub const ICON_RGBA: &[u8] = include_bytes!("../assets/icon_256.rgba");
 const TAB_ICON_KOMI: &[u8] = include_bytes!("../assets/tab_komi.rgba");
 const TAB_ICON_YUNX: &[u8] = include_bytes!("../assets/tab_yunx.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.18.1";
+pub const VERSION: &str = "1.18.2";
 
 /// 顶栏三大页签：本机软件 / Komi Store / YunX 下载
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3738,7 +3738,7 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
-                                pill(ui, "推荐下载", pal.accent, pal.accent_text);
+                                pill(ui, "推荐 · 安装向导", pal.accent, pal.accent_text);
                                 ui.label(mono(a.name.clone(), 12.5, pal.text));
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if a.size > 0 {
@@ -3746,6 +3746,11 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                                     }
                                 });
                             });
+                            ui.label(reg(
+                                "Setup 安装向导：可自选安装目录，可选择创建桌面快捷方式、开机自启动，完成后可选择立即打开。",
+                                11.5,
+                                pal.muted,
+                            ));
                         });
                 }
                 None => {
