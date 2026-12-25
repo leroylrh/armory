@@ -1,3 +1,4 @@
+use crate::appicon;
 use crate::download::{self, DlProgress};
 use crate::drive;
 use crate::komi;
@@ -30,7 +31,7 @@ const PLAT_ICON_WINDOWS: &[u8] = include_bytes!("../assets/plat_windows.rgba");
 const PLAT_ICON_MACOS: &[u8] = include_bytes!("../assets/plat_macos.rgba");
 const PLAT_ICON_LINUX: &[u8] = include_bytes!("../assets/plat_linux.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.18.15";
+pub const VERSION: &str = "1.19.0";
 /// 自动检测更新的间隔（秒）：启动约 2 秒后首次检查，之后每 6 小时
 const AUTO_UPDATE_CHECK_SECS: u64 = 6 * 3600;
 
@@ -401,6 +402,12 @@ pub struct App {
     komi_icons_failed: HashSet<String>,
     komi_icon_tx: Sender<(String, Result<Vec<u8>, String>)>,
     komi_icon_rx: Receiver<(String, Result<Vec<u8>, String>)>,
+    /// 本机软件卡片图标：来源缓存键（路径|索引）→ 提取出的图标纹理 / 请求中 / 失败集合
+    local_icons: std::collections::HashMap<String, egui::TextureHandle>,
+    local_icons_pending: HashSet<String>,
+    local_icons_failed: HashSet<String>,
+    local_icon_tx: Sender<(String, appicon::IconSrc)>,
+    local_icon_rx: Receiver<(String, Option<(u32, u32, Vec<u8>)>)>,
     /// 点关闭按钮后的「最小化 / 退出」确认弹窗
     close_dialog: bool,
     allow_close: bool,
@@ -707,6 +714,25 @@ impl App {
         let (scan_tx, scan_rx) = channel();
         let (komi_res_tx, komi_res_rx) = channel();
         let (komi_icon_tx, komi_icon_rx) = channel();
+        // 本机软件卡片图标提取：单后台线程串行处理（COM 初始化一次），提取完成即刻重绘界面
+        let (local_icon_tx, local_icon_req_rx) = channel::<(String, appicon::IconSrc)>();
+        let (local_icon_res_tx, local_icon_rx) = channel::<(String, Option<(u32, u32, Vec<u8>)>)>();
+        {
+            let repaint_ctx = cc.egui_ctx.clone();
+            std::thread::spawn(move || {
+                unsafe {
+                    let _ = windows::Win32::System::Com::CoInitializeEx(
+                        None,
+                        windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+                    );
+                }
+                while let Ok((key, src)) = local_icon_req_rx.recv() {
+                    let res = appicon::extract_rgba(&src, 48);
+                    let _ = local_icon_res_tx.send((key, res));
+                    repaint_ctx.request_repaint();
+                }
+            });
+        }
         let komi_file = komi::load();
         // 大页签图标：本机用应用自身 icon（256→32 盒式缩放），Komi / YunX 用各自 GitHub 应用图标
         let tab_icon_local = raw_icon_texture(&cc.egui_ctx, "tab-icon-local", &downsample_rgba(ICON_RGBA, 256, 32));
@@ -810,6 +836,11 @@ impl App {
             komi_icons_failed: HashSet::new(),
             komi_icon_tx,
             komi_icon_rx,
+            local_icons: std::collections::HashMap::new(),
+            local_icons_pending: HashSet::new(),
+            local_icons_failed: HashSet::new(),
+            local_icon_tx,
+            local_icon_rx,
             close_dialog: false,
             allow_close: false,
             close_remember: false,
@@ -2937,8 +2968,30 @@ impl App {
             });
     }
 
+    /// 条目的应用图标来源（扫描时解析好的注册表 / 快捷方式 / 路径 / PATH 图标）
+    fn local_icon_src(&self, e: &Entry) -> Option<appicon::IconSrc> {
+        self.scan.as_ref().and_then(|s| s.icons.get(&e.id).cloned())
+    }
+
+    /// 为当前列表里的条目请求卡片图标：内存已有 / 请求中 / 已失败的不再重复请求
+    fn ensure_local_icons(&mut self, entries: &[Entry]) {
+        for e in entries {
+            let Some(src) = self.local_icon_src(e) else { continue };
+            let key = src.key();
+            if self.local_icons.contains_key(&key)
+                || self.local_icons_pending.contains(&key)
+                || self.local_icons_failed.contains(&key)
+            {
+                continue;
+            }
+            self.local_icons_pending.insert(key.clone());
+            let _ = self.local_icon_tx.send((key, src));
+        }
+    }
+
     fn list_view(&mut self, ui: &mut Ui, pal: &Palette) {
         let entries = self.entries_filtered();
+        self.ensure_local_icons(&entries);
 
         let dbg = std::env::var_os("SH_DEBUG").is_some();
         let out = ScrollArea::vertical().auto_shrink([false; 2]).id_salt("main_list").show(ui, |ui| {
@@ -2957,9 +3010,6 @@ impl App {
             let cols = (((avail + gap) / (min_w + gap)).floor() as usize).clamp(1, 4);
             let cell_w = ((avail - gap * (cols - 1) as f32) / cols as f32).floor();
             for row in entries.chunks(cols) {
-                // 同一网格行内的卡片统一操作行数：按该行最多的按钮行数占位，
-                // 按钮较少的卡片把按钮对齐到最末一行，保证一行卡片底边齐平且不留多余空行。
-                let btn_rows = row.iter().map(|e| self.card_btn_rows(e)).max().unwrap_or(0);
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = gap;
                     for e in row {
@@ -2968,7 +3018,7 @@ impl App {
                             Layout::top_down(Align::Min),
                             |ui| {
                                 ui.set_width(cell_w);
-                                self.card(ui, pal, e, btn_rows);
+                                self.card(ui, pal, e);
                             },
                         );
                     }
@@ -3057,18 +3107,7 @@ impl App {
         acts
     }
 
-    /// 卡片操作区需要的按钮行数（每行 3 个，最多 2 行）
-    fn card_btn_rows(&self, e: &Entry) -> usize {
-        let n = self.card_actions(e).len();
-        if n == 0 {
-            0
-        } else {
-            ((n + 2) / 3).min(2)
-        }
-    }
-
-fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry, btn_rows: usize) {
-        let btn_rows = btn_rows.min(2);
+    fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
         let snap = self.snap_of(e);
         let cat_name = self
             .categories
@@ -3080,6 +3119,10 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry, btn_rows: usize) {
         let has_env = self.base.env_items.iter().any(|x| x.tool == e.id);
         // 内置条目被本地修改覆盖：custom 副本与内置 id 相同
         let is_override = e.custom && self.base.entries.iter().any(|b| b.id == e.id);
+        // 应用图标：提取完成前 / 未安装 / 提取失败时显示首字占位，槽位大小不变
+        let icon_tex: Option<egui::TextureHandle> = self
+            .local_icon_src(e)
+            .and_then(|src| self.local_icons.get(&src.key()).cloned());
 
         egui::Frame::new()
             .fill(pal.panel)
@@ -3117,7 +3160,29 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry, btn_rows: usize) {
                     fixed_region(ui, Vec2::new(w, title_h), Layout::left_to_right(Align::Min), |ui| {
                         ui.set_width(w);
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        let name_w = (w - 104.0).max(80.0);
+                        // 图标槽：固定 32×32 并垂直居中，卡片高度不变
+                        let icon_sz = 32.0f32;
+                        let icon_gap = 8.0f32;
+                        let icon_pad = ((title_h - icon_sz) / 2.0).max(0.0);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(icon_sz, title_h),
+                            Layout::top_down(Align::Center),
+                            |ui| {
+                                ui.set_width(icon_sz);
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                ui.add_space(icon_pad);
+                                if let Some(tex) = icon_tex.as_ref() {
+                                    ui.add(
+                                        egui::Image::new(egui::load::SizedTexture::new(tex.id(), Vec2::splat(icon_sz)))
+                                            .corner_radius(CornerRadius::same(7)),
+                                    );
+                                } else {
+                                    cat_chip(ui, &cat_char(&e.name), pal.chip[0].0, pal.chip[0].1, icon_sz);
+                                }
+                            },
+                        );
+                        ui.add_space(icon_gap - 4.0);
+                        let name_w = (w - 108.0 - icon_sz - icon_gap).max(60.0);
                         ui.allocate_ui_with_layout(
                             Vec2::new(name_w, title_h),
                             Layout::top_down(Align::Min),
@@ -3206,41 +3271,25 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry, btn_rows: usize) {
                         }
                     });
                 });
-                // ---- 操作区：3 列等宽插槽，行数按实际按钮数自适应（同一网格行内由列表传入统一的 btn_rows） ----
+                // ---- 操作区：所有按钮排成一行，等分宽度自适应铺满卡片（按钮少时每个更宽，卡片高度到此为止） ----
                 let acts = self.card_actions(e);
-                let own_rows = if acts.is_empty() { 0 } else { ((acts.len() + 2) / 3).min(2) };
-                let btn_rows = btn_rows.max(own_rows).min(2);
-                if btn_rows > 0 {
+                if !acts.is_empty() {
                     ui.add_space(6.0);
-                    let col_w = ((w - CARD_BTN_GAP * 2.0) / 3.0).floor().max(60.0);
+                    let n = acts.len() as f32;
+                    let col_w = ((w - CARD_BTN_GAP * (n - 1.0)) / n).floor().max(48.0);
                     ui.spacing_mut().button_padding = Vec2::new(4.0, 4.0);
-                    // 按钮比本行其他卡片少时，空行留在上方，按钮落在卡片最后一行（底边对齐）
-                    let lead_empty = btn_rows - own_rows;
-                    for row in 0..btn_rows {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = CARD_BTN_GAP;
-                            for c in 0..3 {
-                                let slot = if row < lead_empty { None } else { Some((row - lead_empty) * 3 + c) };
-                                match slot.and_then(|i| acts.get(i)) {
-                                    Some((label, kind, code, tip)) => {
-                                        let mut r = card_button(ui, pal, label, *kind, col_w);
-                                        if let Some(t) = tip {
-                                            r = r.on_hover_text(t);
-                                        }
-                                        if r.clicked() {
-                                            chosen = Some(*code);
-                                        }
-                                    }
-                                    None => {
-                                        ui.allocate_exact_size(Vec2::new(col_w, CARD_BTN_H), Sense::hover());
-                                    }
-                                }
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = CARD_BTN_GAP;
+                        for (label, kind, code, tip) in &acts {
+                            let mut r = card_button(ui, pal, label, *kind, col_w);
+                            if let Some(t) = tip {
+                                r = r.on_hover_text(t);
                             }
-                        });
-                        if row + 1 < btn_rows {
-                            ui.add_space(CARD_BTN_GAP);
+                            if r.clicked() {
+                                chosen = Some(*code);
+                            }
                         }
-                    }
+                    });
                 }
 
                 match chosen {
@@ -8843,6 +8892,24 @@ impl eframe::App for App {
                 }
                 Err(_) => {
                     self.komi_icons_failed.insert(owner);
+                }
+            }
+        }
+        // 3.56) 本机软件卡片图标：后台提取完成 → 建纹理（失败记入失败集，不再重复请求）
+        while let Ok((key, res)) = self.local_icon_rx.try_recv() {
+            self.local_icons_pending.remove(&key);
+            match res {
+                Some((w, h, rgba)) if w > 0 && h > 0 && rgba.len() == (w * h * 4) as usize => {
+                    let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+                    let tex = ctx.load_texture(
+                        format!("local-icon-{}", key),
+                        img,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    self.local_icons.insert(key, tex);
+                }
+                _ => {
+                    self.local_icons_failed.insert(key);
                 }
             }
         }

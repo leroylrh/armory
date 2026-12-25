@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod appicon;
 mod download;
 mod drive;
 mod jobs;
@@ -166,6 +167,43 @@ fn run_selftest(args: &[String]) {
         .map(|e| format!("{}({})", e.name, e.id))
         .collect();
     log(format!("未检测到({}): {}", not_detected.len(), not_detected.join(", ")));
+    // 3.1) 本机软件卡片图标来源（注册表 DisplayIcon / 开始菜单快捷方式 / 条目路径 / PATH 里的 exe）
+    {
+        let inst = |id: &str| scan.snaps.get(id).map(|s| s.installed).unwrap_or(false);
+        let inst_total = cat.entries.iter().filter(|e| inst(&e.id)).count();
+        let inst_with_icon = cat.entries.iter().filter(|e| inst(&e.id) && scan.icons.contains_key(&e.id)).count();
+        log(format!(
+            "app icons: resolved={} installed={} total_resolved={}",
+            inst_with_icon,
+            inst_total,
+            scan.icons.len()
+        ));
+        let verbose = args.iter().any(|a| a == "--icons");
+        for e in &cat.entries {
+            let Some(src) = scan.icons.get(&e.id) else { continue };
+            if verbose {
+                log(format!("  icon {} => {}|{}", e.id, src.path, src.index));
+            }
+            let probe = appicon::extract_rgba(src, 48);
+            let ok = probe.is_some();
+            if verbose || !ok {
+                log(format!(
+                    "  icon {} => {}|{} extract={}",
+                    e.id,
+                    src.path,
+                    src.index,
+                    probe.map(|(w, h, px)| format!("{}x{} alpha={}", w, h, px.chunks_exact(4).filter(|p| p[3] > 0).count())).unwrap_or_else(|| "FAILED".into())
+                ));
+            }
+        }
+        if verbose {
+            for e in &cat.entries {
+                if inst(&e.id) && !scan.icons.contains_key(&e.id) {
+                    log(format!("  icon {} => (none, installed)", e.id));
+                }
+            }
+        }
+    }
     for st in &scan.env {
         log(format!(
             "  env {} [{}] tool_installed={} ok={} | {}",

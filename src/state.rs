@@ -1,9 +1,10 @@
+use crate::appicon::IconSrc;
 use crate::model::{EnvItem, Entry, Snap};
 use crate::util::{norm_dir, now_hm};
 use regex::Regex;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 use winreg::enums::*;
@@ -14,6 +15,10 @@ pub struct RegApp {
     pub name: String,
     pub version: String,
     pub publisher: String,
+    /// 卸载项 DisplayIcon 原始字符串（如 `C:\App\app.exe,0`），用于取应用图标
+    pub icon: String,
+    /// 卸载项 InstallLocation，用于在安装目录里找主程序 exe
+    pub install_location: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -64,6 +69,8 @@ pub struct ScanData {
     pub rows: Vec<WingetRow>,
     pub reg_count: usize,
     pub snaps: HashMap<String, Snap>,
+    /// 条目 id → 应用图标来源（注册表 DisplayIcon / 开始菜单快捷方式 / 条目路径 / PATH 里的 exe）
+    pub icons: HashMap<String, crate::appicon::IconSrc>,
     pub env: Vec<EnvStatus>,
     pub at: String,
     pub winget_ok: bool,
@@ -439,17 +446,27 @@ pub fn registry_apps() -> Vec<RegApp> {
             }
             let version: String = sub.get_value("DisplayVersion").unwrap_or_default();
             let publisher: String = sub.get_value("Publisher").unwrap_or_default();
+            let display_icon: String = sub.get_value("DisplayIcon").unwrap_or_default();
+            let install_location: String = sub.get_value("InstallLocation").unwrap_or_default();
             let key = name.trim().to_lowercase();
             map.entry(key)
                 .and_modify(|e| {
                     if e.version.is_empty() && !version.is_empty() {
                         e.version = version.clone();
                     }
+                    if e.icon.is_empty() && !display_icon.trim().is_empty() {
+                        e.icon = display_icon.trim().to_string();
+                    }
+                    if e.install_location.is_empty() && !install_location.trim().is_empty() {
+                        e.install_location = install_location.trim().to_string();
+                    }
                 })
                 .or_insert(RegApp {
                     name: name.trim().to_string(),
                     version: version.trim().to_string(),
                     publisher,
+                    icon: display_icon.trim().to_string(),
+                    install_location: install_location.trim().to_string(),
                 });
         }
     }
@@ -596,6 +613,17 @@ pub fn scan_all(entries: &[Entry], env_items: &[EnvItem]) -> ScanData {
         snaps.insert(e.id.clone(), detect_entry(e, &rows, &reg, &appx, &env, &path_set, &path_dirs));
     }
 
+    // 卡片图标来源：已安装条目依次尝试 条目路径 → 注册表 DisplayIcon/安装目录 → 开始菜单快捷方式 → PATH 里的 exe
+    let shortcuts = crate::appicon::scan_shortcuts();
+    let msix_pkgs = msix_packages();
+    let mut icons: HashMap<String, IconSrc> = HashMap::new();
+    for e in entries {
+        let Some(snap) = snaps.get(&e.id) else { continue };
+        if let Some(src) = resolve_icon(e, snap, &rows, &reg, &msix_pkgs, &env, &path_dirs, &shortcuts) {
+            icons.insert(e.id.clone(), src);
+        }
+    }
+
     let mut env_status = Vec::new();
     let user_k = user_env_key_r();
     let user_map = user_k.as_ref().map(read_env_block).unwrap_or_default();
@@ -647,6 +675,7 @@ pub fn scan_all(entries: &[Entry], env_items: &[EnvItem]) -> ScanData {
         rows,
         reg_count: reg.len(),
         snaps,
+        icons,
         env: env_status,
         at: now_hm(),
         winget_ok,
@@ -835,6 +864,548 @@ fn detect_entry(
         }
     }
     Snap::default()
+}
+
+// ----------------------------------------------------------------------------
+// 本机软件卡片图标：解析每个条目的图标来源
+// ----------------------------------------------------------------------------
+
+/// 明显不是主程序的 exe（卸载器 / 安装器 / 更新器 / 崩溃上报等），不当图标来源
+fn is_helper_exe(file_lower: &str) -> bool {
+    const BAD: &[&str] = &[
+        "unins", "uninstall", "setup", "installer", "install", "update", "updater", "crash", "reporter", "repair",
+        "elevate", "broker", "vc_redist", "vcredist", "dxsetup",
+    ];
+    let stem = file_lower.trim_end_matches(".exe");
+    BAD.iter().any(|b| stem == *b || stem.starts_with(b) || stem.ends_with(b))
+}
+
+fn looks_like_helper_path(path: &str) -> bool {
+    Path::new(path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(|s| is_helper_exe(&s.to_lowercase()))
+        .unwrap_or(true)
+}
+
+/// 用来在安装目录里挑主程序 exe 的候选关键字（条目名核心 / winget 显示名 / winget 产品关键字）
+fn icon_hints(e: &Entry, alt_name: &str) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    let mut push = |s: String| {
+        if s.chars().count() >= 3 && !v.contains(&s) {
+            v.push(s);
+        }
+    };
+    push(core_name(&e.name));
+    if !alt_name.is_empty() {
+        push(core_name(alt_name));
+    }
+    for t in winget_tokens(&e.winget) {
+        push(t);
+    }
+    // Java 运行环境（JDK / JRE）：安装目录的 bin 里主程序是 java.exe（而非 jar / appletviewer 这类工具）
+    let all = format!(" {} {} {} ", e.name.to_lowercase(), e.winget.to_lowercase(), alt_name.to_lowercase());
+    if all.contains("jdk") || all.contains("jre") || all.contains("java") {
+        push("java".into());
+        push("javaw".into());
+    }
+    v
+}
+
+/// 在安装目录里挑最像主程序的 exe：名字与候选关键字完全一致 > 前缀 > 包含 > 任意；
+/// 顶层找不到时再往 bin / app 这类子目录找一层（如 JRE 的 bin\java.exe），子目录结果略降权
+fn pick_exe_in_dir(dir: &str, hints: &[String]) -> Option<IconSrc> {
+    pick_exe_best(dir, hints, 0).map(|(_, _, path)| IconSrc { path, index: 0 })
+}
+
+/// 返回 (得分, 主程序名长度, 路径)；同分时优先名字更短的 exe（java.exe 优于 appletviewer.exe）
+fn pick_exe_best(dir: &str, hints: &[String], depth: i32) -> Option<(i32, usize, String)> {
+    let p = Path::new(dir);
+    if !p.is_dir() {
+        return None;
+    }
+    let mut best: Option<(i32, usize, String)> = None;
+    let mut subdirs: Vec<PathBuf> = Vec::new();
+    for ent in std::fs::read_dir(p).ok()?.flatten() {
+        let ep = ent.path();
+        if ep.is_dir() {
+            if depth < 1 {
+                let name = ep.file_name().and_then(|x| x.to_str()).unwrap_or("").to_lowercase();
+                const SKIP_DIRS: &[&str] = &[
+                    "locales", "locale", "resources", "node_modules", "redist", "uninstall", "unins", "temp", "cache",
+                    "plugins", "skins", "docs", "doc", "samples", "logs", "lib", "libs", "assets",
+                ];
+                if !name.starts_with('.')
+                    && !name.starts_with('_')
+                    && !SKIP_DIRS.iter().any(|s| name == *s || name.starts_with(s))
+                {
+                    subdirs.push(ep);
+                }
+            }
+            continue;
+        }
+        if !ep.is_file() {
+            continue;
+        }
+        let ext = ep.extension().and_then(|x| x.to_str()).unwrap_or("").to_lowercase();
+        if ext != "exe" {
+            continue;
+        }
+        let fname = ep.file_name().and_then(|x| x.to_str()).unwrap_or("").to_lowercase();
+        if is_helper_exe(&fname) {
+            continue;
+        }
+        let stem = norm_txt(ep.file_stem().and_then(|x| x.to_str()).unwrap_or(""));
+        if stem.is_empty() {
+            continue;
+        }
+        let mut score = 1;
+        for (hi, h) in hints.iter().enumerate() {
+            let hl = h.chars().count();
+            let rank = (100 - hi.min(8) as i32).min(100); // 靠前的候选关键字优先
+            if stem == *h {
+                score = score.max(rank);
+            } else if stem.starts_with(h.as_str()) || (hl >= 5 && h.starts_with(stem.as_str())) {
+                score = score.max((rank - 40).max(60));
+            } else if hl >= 5 && stem.contains(h.as_str()) {
+                score = score.max(40);
+            }
+        }
+        score -= depth * 8;
+        let stem_len = stem.chars().count();
+        let better = match &best {
+            None => true,
+            Some((s, len, _)) => score > *s || (score == *s && stem_len < *len),
+        };
+        if better {
+            best = Some((score, stem_len, ep.to_string_lossy().to_string()));
+        }
+    }
+    if depth < 1 {
+        for sd in subdirs {
+            if let Some((s, len, path)) = pick_exe_best(&sd.to_string_lossy(), hints, depth + 1) {
+                let better = match &best {
+                    None => true,
+                    Some((bs, bl, _)) => s > *bs || (s == *bs && len < *bl),
+                };
+                if better {
+                    best = Some((s, len, path));
+                }
+            }
+        }
+    }
+    best
+}
+
+fn reg_app_icon(a: &RegApp, env: &BTreeMap<String, String>, hints: &[String]) -> Option<IconSrc> {
+    if let Some(src) = crate::appicon::parse_display_icon(&a.icon, env) {
+        if Path::new(&src.path).is_file() && !looks_like_helper_path(&src.path) {
+            return Some(src);
+        }
+    }
+    if !a.install_location.is_empty() {
+        let dir = expand_vars(a.install_location.trim().trim_matches('"'), env);
+        if let Some(src) = pick_exe_in_dir(&dir, hints) {
+            return Some(src);
+        }
+    }
+    None
+}
+
+/// winget list 的显示名与注册表显示名是否像同一个软件
+fn reg_name_matches_alt(reg_name: &str, alt_name: &str) -> bool {
+    if alt_name.is_empty() {
+        return false;
+    }
+    let rn = norm_txt(reg_name);
+    let an = norm_txt(alt_name);
+    if rn.is_empty() || an.is_empty() {
+        return false;
+    }
+    if rn == an {
+        return true;
+    }
+    let rc = core_name(reg_name);
+    let ac = core_name(alt_name);
+    if !rc.is_empty() && rc == ac {
+        return true;
+    }
+    ac.chars().count() >= 5 && rn.contains(&ac)
+}
+
+fn reg_icon_for(
+    e: &Entry,
+    alt_name: &str,
+    reg: &[RegApp],
+    env: &BTreeMap<String, String>,
+    hints: &[String],
+) -> Option<IconSrc> {
+    // 1) 条目的注册表名称正则（与 detect_entry 的优先顺序一致；多个匹配项里取第一个能拿到图标的）
+    if !e.match_re.is_empty() {
+        if let Ok(re) = regex::RegexBuilder::new(&e.match_re).case_insensitive(true).build() {
+            for a in reg.iter().filter(|a| re.is_match(&a.name)) {
+                if let Some(src) = reg_app_icon(a, env, hints) {
+                    return Some(src);
+                }
+            }
+        }
+    }
+    // 2) 宽松名称匹配：注册表显示名 / winget list 的显示名
+    for a in reg {
+        if name_matches(e, &a.name, &norm_txt(&a.name)) || reg_name_matches_alt(&a.name, alt_name) {
+            if let Some(src) = reg_app_icon(a, env, hints) {
+                return Some(src);
+            }
+        }
+    }
+    None
+}
+
+/// 开始菜单快捷方式与条目的相似度：0 = 不相关（含卸载 / 帮助 / 文档 / 配置工具等）
+fn shortcut_score(e: &Entry, alt_name: &str, base: &str) -> i32 {
+    let bl = base.to_lowercase();
+    if bl.starts_with("卸载") || bl.starts_with("uninstall") {
+        return 0;
+    }
+    const BAD: &[&str] = &[
+        "help", "帮助", "manual", "manuals", "documentation", "readme", "release notes", "license", "website",
+        "官方网站", "官网", "在线", "关于", "configurator", "配置", "command prompt", "cmd", "idle", "module docs",
+        "更新日志", "新功能", "意见反馈", "用户帮助", "设置向导", "皮肤", "检查更新", "最新版本", "unins", "修复",
+        "文档", "教程",
+    ];
+    if BAD.iter().any(|b| bl.contains(b)) {
+        return 0;
+    }
+    let bn = norm_txt(base);
+    if bn.is_empty() {
+        return 0;
+    }
+    let mut sc = 0i32;
+    {
+        let mut consider = |cand: &str, exact: i32, prefix: i32, contains: i32| {
+            let cn = core_name(cand);
+            let cl = cn.chars().count();
+            if cl < 2 {
+                return;
+            }
+            if bn == cn {
+                sc = sc.max(exact);
+                return;
+            }
+            if let Some(rest) = bn.strip_prefix(&cn) {
+                // “Python 3.12 (64-bit)” 这类带版本号后缀的快捷方式；拒绝 “Git” → “Git Bash / GitHub Desktop”
+                if rest.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) {
+                    sc = sc.max(prefix);
+                }
+            }
+            if cl >= 5 && bn.contains(&cn) {
+                sc = sc.max(contains);
+            }
+        };
+        consider(&e.name, 100, 85, 70);
+        if !alt_name.is_empty() {
+            consider(alt_name, 95, 80, 65);
+        }
+    }
+    for t in winget_tokens(&e.winget) {
+        let tl = t.chars().count();
+        if tl < 4 {
+            continue;
+        }
+        if bn == t {
+            sc = sc.max(80);
+        } else if let Some(rest) = bn.strip_prefix(&t) {
+            if rest.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) {
+                sc = sc.max(60);
+            }
+        } else if tl >= 5 && bn.contains(&t) {
+            sc = sc.max(50);
+        }
+    }
+    sc
+}
+
+fn best_shortcut(e: &Entry, alt_name: &str, shortcuts: &[(String, String)]) -> Option<String> {
+    let mut best: Option<(i32, usize, &str)> = None;
+    for (base, full) in shortcuts {
+        let sc = shortcut_score(e, alt_name, base);
+        if sc <= 0 {
+            continue;
+        }
+        let len = base.chars().count();
+        let better = match best {
+            None => true,
+            Some((bs, bl, _)) => sc > bs || (sc == bs && len < bl),
+        };
+        if better {
+            best = Some((sc, len, full.as_str()));
+        }
+    }
+    best.map(|(_, _, f)| f.to_string())
+}
+
+/// PATH 目录关键字匹配到的绿色版 / 命令行工具：取目录里与产品关键字同名的 exe
+fn icon_from_path_dirs(e: &Entry, path_dirs: &[String]) -> Option<IconSrc> {
+    let nums = winget_nums(&e.winget);
+    let mut toks = winget_tokens(&e.winget);
+    let ecore = core_name(&e.name);
+    if ecore.chars().count() >= 4 && !toks.contains(&ecore) {
+        toks.push(ecore.clone());
+    }
+    if toks.is_empty() {
+        return None;
+    }
+    for d in path_dirs {
+        let segs: Vec<String> = d
+            .rsplit(['\\', '/'])
+            .filter(|s| !s.is_empty())
+            .take(2)
+            .map(norm_txt)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if segs.is_empty() {
+            continue;
+        }
+        let joined = segs.join("|");
+        if !nums_ok(&joined, &nums) {
+            continue;
+        }
+        if !toks.iter().any(|t| t.chars().count() >= 3 && segs.iter().any(|s| s.contains(t.as_str()))) {
+            continue;
+        }
+        let mut hints = toks.clone();
+        if ecore.chars().count() >= 3 && !hints.contains(&ecore) {
+            hints.push(ecore.clone());
+        }
+        if let Some(src) = pick_exe_in_dir(d, &hints) {
+            return Some(src);
+        }
+    }
+    None
+}
+
+/// 已安装的 MSIX / Store 应用包：(原始包名, 安装根目录)；包名保留大小写，用于拆词匹配条目正则
+fn msix_packages() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let sub = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
+    if let Ok(hkcu) = RegKey::predef(HKEY_CURRENT_USER).open_subkey(sub) {
+        for name in hkcu.enum_keys().flatten() {
+            if let Ok(k) = hkcu.open_subkey(&name) {
+                if let Ok(root) = k.get_value::<String, _>("PackageRootFolder") {
+                    if !root.trim().is_empty() {
+                        out.push((name, root));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 把包名拆成词：WindowsSubsystemForLinux → Windows Subsystem For Linux
+fn split_pkg_words(s: &str) -> String {
+    let mut out = String::new();
+    let mut prev: Option<char> = None;
+    for c in s.chars() {
+        if let Some(p) = prev {
+            if (c.is_uppercase() && (p.is_lowercase() || p.is_ascii_digit()))
+                || (c.is_ascii_digit() && p.is_alphabetic())
+                || c == '.'
+            {
+                out.push(' ');
+            }
+        }
+        out.push(c);
+        prev = Some(c);
+    }
+    out
+}
+
+/// MSIX / Store 应用：从包清单（AppxManifest.xml）里取 Square44x44Logo 等磁贴图（png）
+fn msix_icon_for(e: &Entry, alt_name: &str, pkgs: &[(String, String)]) -> Option<IconSrc> {
+    if pkgs.is_empty() {
+        return None;
+    }
+    let mut cands: Vec<String> = Vec::new();
+    for s in [&e.winget, &alt_name.to_string(), &e.name] {
+        if s.is_empty() {
+            continue;
+        }
+        let n = norm_txt(s);
+        if n.chars().count() >= 4 && !cands.contains(&n) {
+            cands.push(n);
+        }
+    }
+    let toks = winget_tokens(&e.winget);
+    let re = if e.match_re.is_empty() { None } else { regex::RegexBuilder::new(&e.match_re).case_insensitive(true).build().ok() };
+    let mut best: Option<(i32, &str)> = None; // (匹配分, 安装根目录)
+    for (pname, root) in pkgs {
+        let base = pname.split('_').next().unwrap_or(pname);
+        let bnorm = norm_txt(base);
+        if bnorm.is_empty() {
+            continue;
+        }
+        let mut score = 0;
+        for c in &cands {
+            let cl = c.chars().count();
+            if cl < 4 {
+                continue;
+            }
+            if bnorm == *c {
+                score = score.max(100);
+            } else if bnorm.starts_with(c.as_str()) {
+                score = score.max(85);
+            } else if cl >= 6 && bnorm.contains(c.as_str()) {
+                score = score.max(70);
+            }
+        }
+        // 包名末段与 winget 产品关键字（MSTeams → teams）
+        let tail = bnorm.rsplit('.').next().unwrap_or(&bnorm);
+        for t in &toks {
+            let tl = t.chars().count();
+            if tl < 3 {
+                continue;
+            }
+            if tail == t {
+                score = score.max(90);
+            } else if tail.contains(t.as_str()) {
+                score = score.max(60);
+            }
+        }
+        // 条目正则匹配“去掉发布者后的包名拆词”（MicrosoftCorporationII.WindowsSubsystemForLinux → Windows Subsystem For Linux）
+        if let Some(re) = &re {
+            let tail_part = base.rsplit('.').next().unwrap_or(base);
+            if re.is_match(&split_pkg_words(tail_part)) {
+                score = score.max(65);
+            }
+        }
+        if score > 0 {
+            let better = best.as_ref().map(|(bs, _)| score > *bs).unwrap_or(true);
+            if better {
+                best = Some((score, root.as_str()));
+            }
+        }
+    }
+    let (_, root) = best?;
+    msix_logo_png(root).map(|path| IconSrc { path, index: 0 })
+}
+
+/// 读 AppxManifest.xml 里的磁贴图路径，并在包目录里挑一个合适的 png（直接路径不存在时按前缀找缩放变体）
+fn msix_logo_png(root: &str) -> Option<String> {
+    let manifest = Path::new(root).join("AppxManifest.xml");
+    let txt = String::from_utf8_lossy(&std::fs::read(&manifest).ok()?).to_string();
+    let mut rel: Option<String> = None;
+    for key in ["Square44x44Logo", "Square150x150Logo", "Logo"] {
+        let pat = format!(r#"(?i)\b{}\s*=\s*"([^"]+)""#, key);
+        if let Ok(r) = regex::Regex::new(&pat) {
+            if let Some(c) = r.captures(&txt) {
+                rel = Some(c[1].replace('\\', "/"));
+                break;
+            }
+        }
+    }
+    let rel = rel?;
+    let target = Path::new(root).join(rel.trim_start_matches('/'));
+    if target.is_file() {
+        return Some(target.to_string_lossy().to_string());
+    }
+    let dir = target.parent()?;
+    let stem = target.file_stem()?.to_str()?.to_lowercase();
+    let mut best: Option<(i32, String)> = None;
+    for ent in std::fs::read_dir(dir).ok()?.flatten() {
+        let p = ent.path();
+        let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
+        if !fname.ends_with(".png") || !fname.starts_with(&stem) || fname.contains("contrast-") {
+            continue;
+        }
+        let mut sc = 1;
+        if fname == format!("{}.png", stem) {
+            sc = 90;
+        }
+        if fname.contains("targetsize-48") {
+            sc = sc.max(100);
+        } else if fname.contains("targetsize-64") {
+            sc = sc.max(95);
+        } else if fname.contains("scale-200") {
+            sc = sc.max(80);
+        } else if fname.contains("scale-100") {
+            sc = sc.max(75);
+        } else if fname.contains("targetsize-256") {
+            sc = sc.max(70);
+        }
+        if fname.contains("altform-unplated") {
+            sc += 5;
+        }
+        let better = match &best {
+            None => true,
+            Some((bs, _)) => sc > *bs,
+        };
+        if better {
+            best = Some((sc, p.to_string_lossy().to_string()));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+fn resolve_icon(
+    e: &Entry,
+    snap: &Snap,
+    rows: &[WingetRow],
+    reg: &[RegApp],
+    msix: &[(String, String)],
+    env: &BTreeMap<String, String>,
+    path_dirs: &[String],
+    shortcuts: &[(String, String)],
+) -> Option<IconSrc> {
+    // 0) 条目自带路径：直接指向 exe / ico / 脚本
+    if let Some(src) = icon_from_entry_paths(e, env) {
+        return Some(src);
+    }
+    if !snap.installed {
+        return None;
+    }
+    let row = if e.winget.is_empty() {
+        None
+    } else {
+        rows.iter()
+            .find(|r| r.id.eq_ignore_ascii_case(&e.winget))
+            .or_else(|| rows.iter().find(|r| winget_family_eq(&e.winget, &r.id)))
+    };
+    let alt_name = row.map(|r| r.name.as_str()).unwrap_or("");
+    let hints = icon_hints(e, alt_name);
+    // 1) 注册表卸载项的 DisplayIcon / 安装目录主程序
+    if let Some(src) = reg_icon_for(e, alt_name, reg, env, &hints) {
+        return Some(src);
+    }
+    // 2) MSIX / Store 应用（Teams / Outlook / Windows Terminal 等）：包清单里的磁贴图
+    if let Some(src) = msix_icon_for(e, alt_name, msix) {
+        return Some(src);
+    }
+    // 3) 开始菜单快捷方式
+    if let Some(lnk) = best_shortcut(e, alt_name, shortcuts) {
+        return Some(IconSrc { path: lnk, index: 0 });
+    }
+    // 4) PATH 目录里的同名 exe（绿色版 / 命令行工具）
+    icon_from_path_dirs(e, path_dirs)
+}
+
+/// 仅凭条目自带的 path 找图标（不依赖扫描结果）
+pub fn icon_from_entry_paths(e: &Entry, env: &BTreeMap<String, String>) -> Option<IconSrc> {
+    for p in &e.path {
+        let ex = expand_vars(p.trim().trim_matches('"'), env);
+        let path = Path::new(&ex);
+        if path.is_file() {
+            let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
+            if matches!(ext.as_str(), "exe" | "ico" | "dll" | "lnk" | "cmd" | "bat") {
+                return Some(IconSrc { path: ex, index: 0 });
+            }
+        } else if path.is_dir() {
+            if let Some(src) = pick_exe_in_dir(&ex, &icon_hints(e, "")) {
+                return Some(src);
+            }
+        }
+    }
+    None
 }
 
 // ----------------------------------------------------------------------------
