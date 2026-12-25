@@ -127,6 +127,8 @@ pub struct Job {
     pub finished: Mutex<Option<String>>,
     /// 本轮执行开始时刻（用于「已运行 01:18:58」等实时用时展示）
     started: Mutex<Option<Instant>>,
+    /// 本轮结束时刻（用于已完成任务冻结用时、计算平均下载速度）
+    ended: Mutex<Option<Instant>>,
     pub summary: Mutex<String>,
     /// 下载类任务的保存路径（下载地址解析出文件名后写入）
     out_path: Mutex<Option<PathBuf>>,
@@ -162,9 +164,14 @@ impl Job {
     pub fn out_path(&self) -> Option<PathBuf> {
         self.out_path.lock().ok().and_then(|g| g.clone())
     }
-    /// 本轮执行已运行时长（仅运行中 / 暂停时有效）
+    /// 本轮执行用时（结束后冻结在结束时刻）
     pub fn elapsed(&self) -> Option<Duration> {
-        self.started.lock().ok().and_then(|g| g.map(|t| t.elapsed()))
+        let start = self.started.lock().ok().and_then(|g| *g)?;
+        let end = self.ended.lock().ok().and_then(|g| *g);
+        Some(match end {
+            Some(e) => e.duration_since(start),
+            None => start.elapsed(),
+        })
     }
     fn is_download(&self) -> bool {
         self.payload
@@ -233,6 +240,7 @@ impl Jobs {
             created: now_hm(),
             finished: Mutex::new(None),
             started: Mutex::new(None),
+            ended: Mutex::new(None),
             summary: Mutex::new(String::new()),
             out_path: Mutex::new(None),
         });
@@ -403,6 +411,18 @@ impl Jobs {
                   logs: &[&str],
                   prog: Option<Arc<DlProgress>>|
          -> Arc<Job> {
+            let now = Instant::now();
+            let has_prog = prog.is_some();
+            let (started, ended) = match st {
+                JobStatus::Running => {
+                    let secs = if title.contains("FFmpeg") { 4738 } else { 37 };
+                    (Some(now.checked_sub(Duration::from_secs(secs)).unwrap_or(now)), None)
+                }
+                JobStatus::Done | JobStatus::Failed | JobStatus::Cancelled if has_prog => {
+                    (Some(now.checked_sub(Duration::from_millis(1200)).unwrap_or(now)), Some(now))
+                }
+                _ => (None, None),
+            };
             let job = Arc::new(Job {
                 id: self.next_id.fetch_add(1, Ordering::Relaxed),
                 title: title.into(),
@@ -416,12 +436,8 @@ impl Jobs {
                 payload: Mutex::new(Some(Payload::Cmd { line: "demo".into() })),
                 created: "10:00:00".into(),
                 finished: Mutex::new(if st.is_finished() { Some("10:01:00".into()) } else { None }),
-                started: Mutex::new(if st == JobStatus::Running {
-                    let secs = if title.contains("FFmpeg") { 4738 } else { 37 };
-                    Some(Instant::now().checked_sub(Duration::from_secs(secs)).unwrap_or_else(Instant::now))
-                } else {
-                    None
-                }),
+                started: Mutex::new(started),
+                ended: Mutex::new(ended),
                 summary: Mutex::new(summary.into()),
                 out_path: Mutex::new(out),
             });
@@ -461,9 +477,9 @@ impl Jobs {
             "YunX 下载 电影级调色预设包.zip",
             "分片并发 + 断点续传 · 8 线程 · 2 个镜像",
             JobStatus::Paused,
-            "进度已保留，点击「开始」可断点续传",
+            "进度已保留",
             Some(partial_file.clone()),
-            &["下载地址: https://example.invalid/pack.zip", "开始下载", "正在暂停…（已下载部分会保留，可断点续传）", "[已暂停] 已暂停（进度已保留，点击「开始」可断点续传）"],
+            &["下载地址: https://example.invalid/pack.zip", "开始下载", "正在暂停…（已下载部分会保留，可断点续传）", "[已暂停] 进度已保留"],
             prog(60_000_000, 100_000_000, ""),
         ));
         l.push(mk(
@@ -543,6 +559,9 @@ impl Jobs {
         if let Ok(mut g) = job.started.lock() {
             *g = Some(Instant::now());
         }
+        if let Ok(mut g) = job.ended.lock() {
+            *g = None;
+        }
         job.log("开始执行");
         // 克隆而不是 take：保留任务内容，暂停 / 失败 / 取消后可再次「开始」
         let payload = job.payload.lock().unwrap().clone();
@@ -586,12 +605,9 @@ impl Jobs {
         let was_paused = job.paused.load(Ordering::SeqCst);
         let was_cancelled = job.cancel.load(Ordering::SeqCst) || was_paused;
         let (st, summ) = if was_paused {
-            // 暂停：保留已下载的进度（.shxmeta），点击「开始」继续
-            let s = if job.is_download() {
-                "进度已保留，点击「开始」可断点续传".to_string()
-            } else {
-                "点击「开始」继续".to_string()
-            };
+            // 暂停：保留已下载的进度（.shxmeta），点击「继续」接着下
+            let s = if job.is_download() { "进度已保留" } else { "" };
+            let s = s.to_string();
             (JobStatus::Paused, s)
         } else {
             match result {
@@ -603,6 +619,9 @@ impl Jobs {
         *job.status.lock().unwrap() = st;
         if st != JobStatus::Paused {
             *job.finished.lock().unwrap() = Some(now_hm());
+            if let Ok(mut g) = job.ended.lock() {
+                *g = Some(Instant::now());
+            }
         }
         job.log(format!("[{}] {}", st.label(), summ));
         if st != JobStatus::Paused {

@@ -1,6 +1,6 @@
 [package]
 name = "software-hub"
-version = "1.21.5"
+version = "1.21.6"
 edition = "2021"
 description = "Armory (藏器) - local software inventory, one-click install/update"
 repository = "https://gitee.com/luoronghui/soft-manager"

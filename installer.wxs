@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- 藏器（Armory）MSI 安装包定义（WiX v5）
-     构建：wix build installer.wxs -arch x64 -culture zh-CN -ext WixToolset.UI.wixext -o dist\藏器-1.21.5-x64.msi
+     构建：wix build installer.wxs -arch x64 -culture zh-CN -ext WixToolset.UI.wixext -o dist\藏器-1.21.6-x64.msi
      需先执行 cargo build [release 模式]；-culture zh-CN 让向导界面为中文 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
   <Package
       Name="藏器"
       Manufacturer="JEDI-LEROY"
-      Version="1.21.5"
+      Version="1.21.6"
       UpgradeCode="5E7A5C1D-8B2F-4D63-9E1A-2C4F6B7D8A90"
       Scope="perMachine"
       Language="2052"
