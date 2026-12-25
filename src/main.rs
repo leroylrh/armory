@@ -116,6 +116,13 @@ fn run_selftest(args: &[String]) {
             }
         }
     }
+    let not_detected: Vec<String> = cat
+        .entries
+        .iter()
+        .filter(|e| !scan.snaps.get(&e.id).map(|s| s.installed).unwrap_or(false))
+        .map(|e| format!("{}({})", e.name, e.id))
+        .collect();
+    log(format!("未检测到({}): {}", not_detected.len(), not_detected.join(", ")));
     for st in &scan.env {
         log(format!(
             "  env {} [{}] tool_installed={} ok={} | {}",

@@ -24,6 +24,13 @@ pub struct WingetRow {
     pub available: String,
 }
 
+/// Microsoft Store / UWP 应用（仅 winget 不可用时兜底扫描）
+#[derive(Clone, Debug, Default)]
+pub struct AppxApp {
+    pub name: String,
+    pub version: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct VarCheck {
     pub name: String,
@@ -183,6 +190,212 @@ fn winget_list() -> (Vec<WingetRow>, bool) {
     }
 }
 
+/// 枚举 Microsoft Store / UWP 应用（Get-AppxPackage），用于 winget 不可用时的兜底检测
+fn appx_apps() -> Vec<AppxApp> {
+    let script = "Get-AppxPackage | ForEach-Object { $_.Name + \"`t\" + [string]$_.Version }";
+    let Some((_, out)) = run_capture("powershell", &["-NoProfile", "-NonInteractive", "-Command", script]) else {
+        return Vec::new();
+    };
+    let mut out_v = Vec::new();
+    for line in out.lines() {
+        let mut it = line.splitn(2, '\t');
+        let n = it.next().unwrap_or("").trim();
+        let v = it.next().unwrap_or("").trim();
+        if !n.is_empty() {
+            out_v.push(AppxApp {
+                name: n.to_string(),
+                version: v.to_string(),
+            });
+        }
+    }
+    out_v
+}
+
+// ----------------------------------------------------------------------------
+// 宽松名称匹配工具（注册表 DisplayName / Appx 包名 / PATH 目录）
+// ----------------------------------------------------------------------------
+
+/// 只保留字母数字与中日韩文字并转小写
+fn norm_txt(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if ('\u{4e00}'..='\u{9fff}').contains(&c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// 去掉括号内说明后的归一化名称（如 "Notepad++ (64-bit x64)" → "notepad"）
+fn core_name(name: &str) -> String {
+    let mut s = String::new();
+    let mut depth = 0i32;
+    for c in name.chars() {
+        match c {
+            '(' | '（' | '[' | '【' => depth += 1,
+            ')' | '）' | ']' | '】' => {
+                if depth > 0 {
+                    depth -= 1;
+                }
+            }
+            _ if depth == 0 => s.push(c),
+            _ => {}
+        }
+    }
+    norm_txt(&s)
+}
+
+/// winget id 里可做模糊匹配的产品关键字（跳过厂商段，过滤通用修饰词与纯数字版本）
+fn winget_tokens(winget: &str) -> Vec<String> {
+    const NOISE: &[&str] = &[
+        "microsoft", "google", "tencent", "alibaba", "bytedance", "jetbrains", "oracle", "ibm", "adobe", "openjs",
+        "golang", "rustlang", "community", "exe", "msi", "app", "apps", "desktop", "client", "main", "mainland",
+        "universal", "stable", "free", "release", "latest", "x64", "x86", "arm64", "win", "windows", "win64", "cn",
+        "preview", "insider", "beta", "suite", "gui", "store", "software", "technologies", "labs", "team", "inc",
+    ];
+    winget
+        .split('.')
+        .skip(1)
+        .map(norm_txt)
+        .filter(|s| {
+            s.chars().count() >= 4 && !NOISE.contains(&s.as_str()) && !s.chars().all(|c| c.is_ascii_digit())
+        })
+        .collect()
+}
+
+/// winget id 里的纯数字版本段（如 Python.Python.3.12 → ["3","12"]）
+fn winget_nums(winget: &str) -> Vec<String> {
+    winget
+        .split('.')
+        .skip(1)
+        .map(|s| s.trim_end_matches('+').to_string())
+        .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()))
+        .collect()
+}
+
+/// 候选名称里是否包含条目要求的全部版本数字
+fn nums_ok(cand_norm: &str, nums: &[String]) -> bool {
+    nums.iter().all(|n| cand_norm.contains(n.as_str()))
+}
+
+fn wants_preview(e: &Entry) -> bool {
+    let w = e.winget.to_lowercase();
+    e.name.contains("预览") || w.contains("preview") || w.contains("insider") || w.contains("beta")
+}
+
+/// 从条目名称中提取 4 位年份（2000~2099），没有则返回 None
+fn name_year(name: &str) -> Option<String> {
+    let core = core_name(name);
+    let b = core.as_bytes();
+    let mut i = 0;
+    while i + 4 <= b.len() {
+        if b[i..i + 4].iter().all(|c| c.is_ascii_digit())
+            && (b[i] == b'2')
+            && (i == 0 || !b[i - 1].is_ascii_digit())
+            && (i + 4 == b.len() || !b[i + 4].is_ascii_digit())
+        {
+            return Some(core[i..i + 4].to_string());
+        }
+        i += 1;
+    }
+    None
+}
+
+/// 归一化名称是否像该条目（名称核心前缀/包含，或 winget 产品关键字包含）
+fn name_matches(e: &Entry, cand_name: &str, cand_norm: &str) -> bool {
+    if cand_norm.is_empty() {
+        return false;
+    }
+    let cn_l = cand_name.to_lowercase();
+    let is_prev = cn_l.contains("preview") || cn_l.contains("insider") || cn_l.contains("beta") || cand_name.contains("预览");
+    if wants_preview(e) != is_prev && (wants_preview(e) || is_prev) {
+        // 预览版与正式版互不混淆
+        return false;
+    }
+    let nums = winget_nums(&e.winget);
+    if !nums_ok(cand_norm, &nums) {
+        return false;
+    }
+    // 名称里带年份（如 "Visual Studio Community 2026"）时要求年份一致，避免把 2022 / Installer 误认成 2026
+    if let Some(y) = name_year(&e.name) {
+        if !cand_norm.contains(&y) {
+            return false;
+        }
+    }
+    let ecore = core_name(&e.name);
+    let ec_len = ecore.chars().count();
+    let ec_cjk = ecore.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
+    if !ecore.is_empty() {
+        if cand_norm == ecore {
+            return true;
+        }
+        if cand_norm.starts_with(&ecore) {
+            let rest = &cand_norm[ecore.len()..];
+            if rest.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) {
+                return true;
+            }
+        }
+        if (ec_len >= 4 || (ec_cjk && ec_len >= 2)) && cand_norm.contains(&ecore) {
+            return true;
+        }
+    }
+    for t in winget_tokens(&e.winget) {
+        if cand_norm.contains(&t) {
+            return true;
+        }
+        // 反向前缀：候选名比产品关键字短（如注册表 "Clash Verge" ↔ 关键字 "clashvergerev"）
+        let tlen = t.chars().count();
+        let clen = cand_norm.chars().count();
+        if clen >= 6 && tlen > clen && t.starts_with(cand_norm) {
+            return true;
+        }
+    }
+    false
+}
+
+/// winget id 家族匹配（同一产品的不同写法）：Google.Chrome.EXE ↔ Google.Chrome、Microsoft.Edge ↔ Microsoft.Edge.Stable
+fn winget_family_eq(a: &str, b: &str) -> bool {
+    let parts = |id: &str| -> (Vec<String>, Vec<String>) {
+        let mut words = Vec::new();
+        let mut nums = Vec::new();
+        for seg in id.split('.') {
+            let s = seg.trim_end_matches('+').to_lowercase();
+            if s.is_empty() {
+                continue;
+            }
+            if s.chars().all(|c| c.is_ascii_digit()) {
+                nums.push(s);
+            } else {
+                let norm = norm_txt(&s);
+                if norm.is_empty() || norm.chars().all(|c| c.is_ascii_digit()) {
+                    if !norm.is_empty() {
+                        nums.push(norm);
+                    }
+                } else {
+                    words.push(norm);
+                }
+            }
+        }
+        (words, nums)
+    };
+    let prev = |id: &str| {
+        let l = id.to_lowercase();
+        l.contains("preview") || l.contains("insider") || l.contains("beta")
+    };
+    if prev(a) != prev(b) {
+        return false;
+    }
+    let (wa, na) = parts(a);
+    let (wb, nb) = parts(b);
+    if wa.len() < 2 || wb.len() < 2 || na != nb {
+        return false;
+    }
+    let n = wa.len().min(wb.len());
+    wa[..n] == wb[..n]
+}
+
 // ----------------------------------------------------------------------------
 // 注册表已安装程序
 // ----------------------------------------------------------------------------
@@ -205,7 +418,13 @@ pub fn registry_apps() -> Vec<RegApp> {
             }
             let sys: u32 = sub.get_value("SystemComponent").unwrap_or(0);
             if sys == 1 {
-                continue;
+                // SystemComponent=1 里有不少真实应用（部分 MSI / Electron 安装包会误标）；
+                // 只有连安装位置和图标都没有的纯组件才跳过
+                let loc: String = sub.get_value("InstallLocation").unwrap_or_default();
+                let icon: String = sub.get_value("DisplayIcon").unwrap_or_default();
+                if loc.trim().is_empty() && icon.trim().is_empty() {
+                    continue;
+                }
             }
             let parent: String = sub.get_value("ParentKeyName").unwrap_or_default();
             if !parent.is_empty() {
@@ -366,13 +585,15 @@ fn get_env_value_raw(k: &RegKey, name: &str) -> Option<(String, bool)> {
 pub fn scan_all(entries: &[Entry], env_items: &[EnvItem]) -> ScanData {
     let (rows, winget_ok) = winget_list();
     let reg = registry_apps();
+    // winget 不可用（未安装 App Installer / 企业精简系统 / winget list 执行失败）时，兜底枚举商店应用
+    let appx = if rows.is_empty() { appx_apps() } else { Vec::new() };
     let env = merged_env();
     let path_dirs = effective_path_dirs();
     let path_set: HashSet<String> = path_dirs.iter().map(|d| norm_dir(d)).collect();
 
     let mut snaps: HashMap<String, Snap> = HashMap::new();
     for e in entries {
-        snaps.insert(e.id.clone(), detect_entry(e, &rows, &reg, &env, &path_set));
+        snaps.insert(e.id.clone(), detect_entry(e, &rows, &reg, &appx, &env, &path_set, &path_dirs));
     }
 
     let mut env_status = Vec::new();
@@ -478,16 +699,74 @@ pub fn discover_extra(entries: &[Entry], rows: &[WingetRow], ignored: &HashSet<S
     out
 }
 
+/// PATH 目录关键字检测：目录名（末段或父段）包含条目产品关键字，且版本数字满足
+fn path_token_match(e: &Entry, path_dirs: &[String]) -> bool {
+    let nums = winget_nums(&e.winget);
+    let mut toks = winget_tokens(&e.winget);
+    let ecore = core_name(&e.name);
+    let ec_len = ecore.chars().count();
+    if ec_len >= 4 {
+        toks.push(ecore);
+    }
+    if toks.is_empty() {
+        return false;
+    }
+    for d in path_dirs {
+        let segs: Vec<String> = d
+            .rsplit(['\\', '/'])
+            .filter(|s| !s.is_empty())
+            .take(2)
+            .map(norm_txt)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if segs.is_empty() {
+            continue;
+        }
+        let joined = segs.join("|");
+        if !nums_ok(&joined, &nums) {
+            continue;
+        }
+        for t in &toks {
+            if segs.iter().any(|s| s.contains(t.as_str())) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn avail_of(e: &Entry, rows: &[WingetRow]) -> String {
+    if e.winget.is_empty() {
+        return String::new();
+    }
+    rows.iter()
+        .find(|r| r.id.eq_ignore_ascii_case(&e.winget))
+        .or_else(|| rows.iter().find(|r| winget_family_eq(&e.winget, &r.id)))
+        .map(|r| r.available.clone())
+        .unwrap_or_default()
+}
+
 fn detect_entry(
     e: &Entry,
     rows: &[WingetRow],
     reg: &[RegApp],
+    appx: &[AppxApp],
     env: &BTreeMap<String, String>,
     path_set: &HashSet<String>,
+    path_dirs: &[String],
 ) -> Snap {
     // 1) winget id 精确匹配
     if !e.winget.is_empty() {
         if let Some(r) = rows.iter().find(|r| r.id.eq_ignore_ascii_case(&e.winget)) {
+            return Snap {
+                installed: true,
+                version: r.version.clone(),
+                available: r.available.clone(),
+                via: "winget".into(),
+            };
+        }
+        // 1b) 同一产品的 winget id 家族（如 Google.Chrome.EXE ↔ Google.Chrome、Microsoft.Edge ↔ Microsoft.Edge.Stable）
+        if let Some(r) = rows.iter().find(|r| winget_family_eq(&e.winget, &r.id)) {
             return Snap {
                 installed: true,
                 version: r.version.clone(),
@@ -500,39 +779,59 @@ fn detect_entry(
     if !e.match_re.is_empty() {
         if let Ok(re) = regex::RegexBuilder::new(&e.match_re).case_insensitive(true).build() {
             if let Some(ra) = reg.iter().find(|a| re.is_match(&a.name)) {
-                let mut available = String::new();
-                if !e.winget.is_empty() {
-                    if let Some(r) = rows.iter().find(|r| r.id.eq_ignore_ascii_case(&e.winget)) {
-                        available = r.available.clone();
-                    }
-                }
                 return Snap {
                     installed: true,
                     version: ra.version.clone(),
-                    available,
+                    available: avail_of(e, rows),
                     via: "registry".into(),
                 };
             }
         }
     }
-    // 3) 路径检测（目录存在 或 已加入 PATH）
+    // 3) 注册表宽松匹配：名称核心（去括号/小写）或 winget 产品关键字
+    if let Some(ra) = reg
+        .iter()
+        .find(|a| name_matches(e, &a.name, &norm_txt(&a.name)))
+    {
+        return Snap {
+            installed: true,
+            version: ra.version.clone(),
+            available: avail_of(e, rows),
+            via: "registry".into(),
+        };
+    }
+    // 4) 路径检测（目录存在 或 已加入 PATH）
     if !e.path.is_empty() {
         for p in &e.path {
             let ex = expand_vars(p, env);
             if Path::new(&ex).exists() || path_set.contains(&norm_dir(&ex)) {
-                let mut available = String::new();
-                if !e.winget.is_empty() {
-                    if let Some(r) = rows.iter().find(|r| r.id.eq_ignore_ascii_case(&e.winget)) {
-                        available = r.available.clone();
-                    }
-                }
                 return Snap {
                     installed: true,
                     version: String::new(),
-                    available,
+                    available: avail_of(e, rows),
                     via: "path".into(),
                 };
             }
+        }
+    }
+    // 5) PATH 目录关键字（绿色版/命令行工具：git、ffmpeg、gradle 等常见直接解压进 PATH 的软件）
+    if path_token_match(e, path_dirs) {
+        return Snap {
+            installed: true,
+            version: String::new(),
+            available: avail_of(e, rows),
+            via: "path".into(),
+        };
+    }
+    // 6) Microsoft Store / UWP 应用（winget 不可用时的兜底）
+    if !appx.is_empty() {
+        if let Some(a) = appx.iter().find(|a| name_matches(e, &a.name, &norm_txt(&a.name))) {
+            return Snap {
+                installed: true,
+                version: a.version.clone(),
+                available: avail_of(e, rows),
+                via: "store".into(),
+            };
         }
     }
     Snap::default()

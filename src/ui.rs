@@ -23,7 +23,7 @@ pub const ICON_RGBA: &[u8] = include_bytes!("../assets/icon_256.rgba");
 const TAB_ICON_KOMI: &[u8] = include_bytes!("../assets/tab_komi.rgba");
 const TAB_ICON_YUNX: &[u8] = include_bytes!("../assets/tab_yunx.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.18.2";
+pub const VERSION: &str = "1.18.3";
 
 /// 顶栏三大页签：本机软件 / Komi Store / YunX 下载
 #[derive(Clone, Copy, PartialEq, Eq)]

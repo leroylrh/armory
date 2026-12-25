@@ -246,3 +246,11 @@ src/util.rs      时间/字节格式化、路径归一化等小工具
 - **应用内自更新改选 Setup 安装向导**：`selfupdate::pick_asset` 优先选择 `*-Setup-*.exe`（完整选项向导）而非 MSI；更新弹窗标注「推荐 · 安装向导」并说明可选的安装选项
 - **MSI 安装包也加入安装向导 UI**（WiX `WixUI_InstallDir`，Codepage 936）：双击 MSI 同样可自选安装目录（构建需 `-ext WixToolset.UI.wixext`）
 - 发布说明同步更新：Setup 为推荐安装包
+
+## v1.18.3 本机软件检测范围增强
+
+- **不再只靠 winget**：以前 128 条清单里只有 39 条带注册表正则、8 条带路径，其余只靠 `winget list` 精确 Id 匹配；给别的电脑用（没装 winget / 精简系统 / winget 输出解析失败 / Id 写法不同）时大量已安装软件显示「未安装」。现在检测依次尝试：winget 精确 Id → winget 同产品 Id 家族（`Google.Chrome.EXE` ↔ `Google.Chrome`、`Microsoft.Edge` ↔ `Microsoft.Edge.Stable` 等）→ 注册表正则 → 注册表宽松匹配（名称核心 / winget 产品关键字，带版本数字与年份守卫、预览版与正式版互不混淆）→ 清单路径 → PATH 目录关键字 → 商店应用兜底
+- **放宽注册表过滤**：`SystemComponent=1` 但带 `InstallLocation` 或 `DisplayIcon` 的真实应用不再被跳过（部分 MSI / Electron 安装包会误标）
+- **Microsoft Store 应用兜底**：`winget` 不可用时额外用 `Get-AppxPackage` 枚举商店应用（Teams、Outlook、Windows Terminal、WSL、Ubuntu 等）
+- **清单补充**：为 Oracle JRE 8、Go、Rust、Gradle、WSL 2、Ubuntu 20.04、VC++ 2015-2022 运行库（x64/x86）补了注册表匹配正则；`--selftest` 增加「未检测到」条目清单便于排查
+- 实测同一台机器：有 winget 时 114/128 已安装，模拟无 winget 时从原来约 50 条（39 条正则 + 8 条固定路径）提升到 112/128（仅剩 ChatGPT / Copilot 两个商店应用在无 winget 时无法识别）
