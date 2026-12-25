@@ -7,6 +7,7 @@ use crate::yunx;
 use crate::state::{self, EnvStatus, ScanData};
 use crate::theme::{self, Palette};
 use crate::util;
+use crate::weblogin;
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, Rect, RichText, ScrollArea,
     Sense, Stroke, Ui, Vec2,
@@ -382,6 +383,8 @@ pub struct App {
     pan_cookie_edit: String,
     pan_verify_rx: Option<Receiver<Result<String, String>>>,
     pan_verify_busy: bool,
+    /// 正在进行的云盘「网页登录」窗口（内嵌 WebView2 自动获取 Cookie）
+    pan_web: Option<weblogin::WebLoginSession>,
 
     // ---- 调试截图（--shot=<png> / --shot-delay=<ms>）：延迟后用 eframe 截图接口保存并退出 ----
     shot_path: Option<String>,
@@ -749,10 +752,11 @@ impl App {
             yunx_last_url: String::new(),
             yunx_tab: 0,
             pan_login: yunx::load_login(),
-            pan_edit_platform: "quark".into(),
+            pan_edit_platform: String::new(),
             pan_cookie_edit: String::new(),
             pan_verify_rx: None,
             pan_verify_busy: false,
+            pan_web: None,
             shot_path: None,
             shot_delay_ms: 3000,
             shot_at: None,
@@ -874,6 +878,18 @@ impl App {
                     app.yunx_tab = 1;
                     app.pan_edit_platform = "quark".into();
                     app.pan_cookie_edit = app.pan_login.get("quark");
+                }
+                "--pan-accounts" => {
+                    app.view = View::Yunx;
+                    app.yunx_tab = 1;
+                }
+                "--demo-web-login" => {
+                    // 截图/冒烟测试用：直接打开夸克网页登录窗口
+                    app.view = View::Yunx;
+                    app.yunx_tab = 1;
+                    if let Some(spec) = weblogin::spec_for("quark") {
+                        app.pan_web = Some(weblogin::start(&cc.egui_ctx, spec));
+                    }
                 }
                 "--demo-yunx-fav" => {
                     // 仅用于截图验证收藏区排版：内存里放两条示例收藏，不写入磁盘
@@ -2504,6 +2520,9 @@ impl App {
             let cols = (((avail + gap) / (min_w + gap)).floor() as usize).clamp(1, 4);
             let cell_w = ((avail - gap * (cols - 1) as f32) / cols as f32).floor();
             for row in entries.chunks(cols) {
+                // 同一网格行内的卡片统一操作行数：按该行最多的按钮行数占位，
+                // 按钮较少的卡片把按钮对齐到最末一行，保证一行卡片底边齐平且不留多余空行。
+                let btn_rows = row.iter().map(|e| self.card_btn_rows(e)).max().unwrap_or(0);
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = gap;
                     for e in row {
@@ -2512,7 +2531,7 @@ impl App {
                             Layout::top_down(Align::Min),
                             |ui| {
                                 ui.set_width(cell_w);
-                                self.card(ui, pal, e);
+                                self.card(ui, pal, e, btn_rows);
                             },
                         );
                     }
@@ -2535,7 +2554,84 @@ impl App {
         }
     }
 
-fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
+/// 本机软件卡片上的操作按钮列表（按显示顺序，每行 3 个）
+    fn card_actions(&self, e: &Entry) -> Vec<(String, Btn, u8, Option<String>)> {
+        let snap = self.snap_of(e);
+        let updatable = snap.updatable();
+        let has_env = self.base.env_items.iter().any(|x| x.tool == e.id);
+        let is_override = e.custom && self.base.entries.iter().any(|b| b.id == e.id);
+        let mut acts: Vec<(String, Btn, u8, Option<String>)> = Vec::new();
+        let mut gh_primary = false;
+        if updatable {
+            if !e.winget.is_empty() {
+                acts.push(("更新".into(), Btn::Primary, 0, None));
+            } else if !e.github.is_empty() && !e.gh_asset.is_empty() {
+                acts.push(("多线程下载".into(), Btn::Primary, 3, None));
+                gh_primary = true;
+            }
+        } else if !snap.installed {
+            if !e.winget.is_empty()
+                || !e.install_cmd.is_empty()
+                || (!e.github.is_empty() && !e.gh_asset.is_empty())
+                || !e.download.is_empty()
+            {
+                let lbl = if e.winget.is_empty() && e.install_cmd.is_empty() && !e.github.is_empty() && !e.gh_asset.is_empty() {
+                    "下载安装"
+                } else if e.winget.is_empty() && e.install_cmd.is_empty() {
+                    "打开发布页"
+                } else {
+                    "安装"
+                };
+                acts.push((lbl.into(), Btn::Primary, 2, None));
+            }
+        }
+        if snap.installed && !e.winget.is_empty() && !updatable {
+            acts.push((
+                "修复安装".into(),
+                Btn::Soft,
+                1,
+                Some("winget install --force 重新写入安装文件".into()),
+            ));
+        }
+        if !e.github.is_empty() && !e.gh_asset.is_empty() && (snap.installed || !e.winget.is_empty()) && !gh_primary {
+            let tip = if self.settings.mirror_enabled {
+                format!("GitHub 多线程下载最新 Release，走镜像加速（{}）", self.settings.threads)
+            } else {
+                "GitHub 多线程下载最新 Release（镜像加速已关闭）".into()
+            };
+            acts.push(("加速下载".into(), Btn::Ghost, 3, Some(tip)));
+        }
+        if !e.download.is_empty() || !e.github.is_empty() {
+            acts.push(("主页 ↗".into(), Btn::Ghost, 8, None));
+        }
+        if has_env {
+            acts.push(("环境变量".into(), Btn::Ghost, 6, None));
+        }
+        if is_override {
+            acts.push((
+                "还原".into(),
+                Btn::Danger,
+                7,
+                Some("移除本地修改，恢复内置条目的默认设置".into()),
+            ));
+        } else if e.custom {
+            acts.push(("删除".into(), Btn::Danger, 7, None));
+        }
+        acts
+    }
+
+    /// 卡片操作区需要的按钮行数（每行 3 个，最多 2 行）
+    fn card_btn_rows(&self, e: &Entry) -> usize {
+        let n = self.card_actions(e).len();
+        if n == 0 {
+            0
+        } else {
+            ((n + 2) / 3).min(2)
+        }
+    }
+
+fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry, btn_rows: usize) {
+        let btn_rows = btn_rows.min(2);
         let snap = self.snap_of(e);
         let cat_name = self
             .categories
@@ -2673,92 +2769,40 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                         }
                     });
                 });
-                ui.add_space(6.0);
-
-                // ---- 操作区：统一 3 列 × 2 行固定尺寸插槽（每格等宽等高） ----
-                let col_w = ((w - CARD_BTN_GAP * 2.0) / 3.0).floor().max(60.0);
-                let mut acts: Vec<(String, Btn, u8, Option<String>)> = Vec::new();
-                let mut gh_primary = false;
-                if updatable {
-                    if !e.winget.is_empty() {
-                        acts.push(("更新".into(), Btn::Primary, 0, None));
-                    } else if !e.github.is_empty() && !e.gh_asset.is_empty() {
-                        acts.push(("多线程下载".into(), Btn::Primary, 3, None));
-                        gh_primary = true;
-                    }
-                } else if !snap.installed {
-                    if !e.winget.is_empty()
-                        || !e.install_cmd.is_empty()
-                        || (!e.github.is_empty() && !e.gh_asset.is_empty())
-                        || !e.download.is_empty()
-                    {
-                        let lbl = if e.winget.is_empty() && e.install_cmd.is_empty() && !e.github.is_empty() && !e.gh_asset.is_empty() {
-                            "下载安装"
-                        } else if e.winget.is_empty() && e.install_cmd.is_empty() {
-                            "打开发布页"
-                        } else {
-                            "安装"
-                        };
-                        acts.push((lbl.into(), Btn::Primary, 2, None));
-                    }
-                }
-                if snap.installed && !e.winget.is_empty() && !updatable {
-                    acts.push((
-                        "修复安装".into(),
-                        Btn::Soft,
-                        1,
-                        Some("winget install --force 重新写入安装文件".into()),
-                    ));
-                }
-                if !e.github.is_empty() && !e.gh_asset.is_empty() && (snap.installed || !e.winget.is_empty()) && !gh_primary {
-                    let tip = if self.settings.mirror_enabled {
-                        format!("GitHub 多线程下载最新 Release，走镜像加速（{}）", self.settings.threads)
-                    } else {
-                        "GitHub 多线程下载最新 Release（镜像加速已关闭）".into()
-                    };
-                    acts.push(("加速下载".into(), Btn::Ghost, 3, Some(tip)));
-                }
-                if !e.download.is_empty() || !e.github.is_empty() {
-                    acts.push(("主页 ↗".into(), Btn::Ghost, 8, None));
-                }
-                if has_env {
-                    acts.push(("环境变量".into(), Btn::Ghost, 6, None));
-                }
-                if is_override {
-                    acts.push((
-                        "还原".into(),
-                        Btn::Danger,
-                        7,
-                        Some("移除本地修改，恢复内置条目的默认设置".into()),
-                    ));
-                } else if e.custom {
-                    acts.push(("删除".into(), Btn::Danger, 7, None));
-                }
-
-                ui.spacing_mut().button_padding = Vec2::new(4.0, 4.0);
-                for row in 0..2 {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = CARD_BTN_GAP;
-                        for c in 0..3 {
-                            let idx = row * 3 + c;
-                            match acts.get(idx) {
-                                Some((label, kind, code, tip)) => {
-                                    let mut r = card_button(ui, pal, label, *kind, col_w);
-                                    if let Some(t) = tip {
-                                        r = r.on_hover_text(t);
+                // ---- 操作区：3 列等宽插槽，行数按实际按钮数自适应（同一网格行内由列表传入统一的 btn_rows） ----
+                let acts = self.card_actions(e);
+                let own_rows = if acts.is_empty() { 0 } else { ((acts.len() + 2) / 3).min(2) };
+                let btn_rows = btn_rows.max(own_rows).min(2);
+                if btn_rows > 0 {
+                    ui.add_space(6.0);
+                    let col_w = ((w - CARD_BTN_GAP * 2.0) / 3.0).floor().max(60.0);
+                    ui.spacing_mut().button_padding = Vec2::new(4.0, 4.0);
+                    // 按钮比本行其他卡片少时，空行留在上方，按钮落在卡片最后一行（底边对齐）
+                    let lead_empty = btn_rows - own_rows;
+                    for row in 0..btn_rows {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = CARD_BTN_GAP;
+                            for c in 0..3 {
+                                let slot = if row < lead_empty { None } else { Some((row - lead_empty) * 3 + c) };
+                                match slot.and_then(|i| acts.get(i)) {
+                                    Some((label, kind, code, tip)) => {
+                                        let mut r = card_button(ui, pal, label, *kind, col_w);
+                                        if let Some(t) = tip {
+                                            r = r.on_hover_text(t);
+                                        }
+                                        if r.clicked() {
+                                            chosen = Some(*code);
+                                        }
                                     }
-                                    if r.clicked() {
-                                        chosen = Some(*code);
+                                    None => {
+                                        ui.allocate_exact_size(Vec2::new(col_w, CARD_BTN_H), Sense::hover());
                                     }
-                                }
-                                None => {
-                                    ui.allocate_exact_size(Vec2::new(col_w, CARD_BTN_H), Sense::hover());
                                 }
                             }
+                        });
+                        if row + 1 < btn_rows {
+                            ui.add_space(CARD_BTN_GAP);
                         }
-                    });
-                    if row == 0 {
-                        ui.add_space(CARD_BTN_GAP);
                     }
                 }
 
@@ -5566,21 +5610,32 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                 pal.accent_bg,
                 pal.accent,
             );
+            ui.label(reg(
+                "推荐「网页登录」：弹出内置浏览器完成登录后自动获取并保存登录态，无需手动找 Cookie",
+                11.5,
+                pal.muted,
+            ));
         });
         ui.add_space(4.0);
         let mut toggle: Option<String> = None;
         let mut open_web: Option<&'static str> = None;
         let mut clear_p: Option<String> = None;
         let mut save_p: Option<(String, bool, String)> = None;
+        let mut web_start: Option<String> = None;
+        let mut web_cancel = false;
         let mut cancel = false;
+        let active_key = self.pan_web.as_ref().map(|s| s.key.to_string());
         for p in plats {
             let logged = self.pan_login.logged_in(p.key);
             let editing = self.pan_edit_platform == p.key;
+            let web_supported = weblogin::spec_for(p.key).is_some();
+            let web_active = active_key.as_deref() == Some(p.key);
+            let other_web_active = active_key.is_some() && !web_active;
             egui::Frame::new()
                 .fill(pal.panel)
                 .stroke(Stroke::new(
-                    if editing { 1.5 } else { 1.0 },
-                    if editing { pal.accent } else { pal.border },
+                    if editing || web_active { 1.5 } else { 1.0 },
+                    if editing || web_active { pal.accent } else { pal.border },
                 ))
                 .corner_radius(CornerRadius::same(8))
                 .inner_margin(Margin::same(12))
@@ -5604,36 +5659,73 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                                     pill(ui, "仅保存 Cookie", pal.panel_hover, pal.muted);
                                 }
                             });
-                            ui.label(reg(
-                                if p.embed {
-                                    "登录后可解析该网盘分享的下载直链，支持在线校验 Cookie 是否有效"
-                                } else {
-                                    "该平台暂未内嵌解析，Cookie 先保存备用；请求该平台时会自动附带"
-                                },
-                                11.5,
-                                pal.muted,
-                            ));
+                            let desc = match (web_supported, p.embed) {
+                                (true, true) => "点「网页登录」在内嵌浏览器中登录，自动保存登录态并接入解析；也可手动填 Cookie 兜底",
+                                (true, false) => "点「网页登录」自动读取登录凭据并保存备用（该平台暂未内嵌解析）；也可手动填 Cookie 兜底",
+                                (false, true) => "登录后可解析该网盘分享的下载直链，支持在线校验 Cookie 是否有效",
+                                (false, false) => "该平台暂不支持网页登录：Cookie 先保存备用；请求该平台时会自动附带",
+                            };
+                            ui.label(reg(desc, 11.5, pal.muted));
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let btn = if editing {
-                                "收起"
-                            } else if logged {
-                                "修改"
+                            if web_active {
+                                if button_w(ui, pal, "取消登录", Btn::Ghost, 84.0).clicked() {
+                                    web_cancel = true;
+                                }
+                                pill(ui, "等待网页登录…", pal.accent_bg, pal.accent);
                             } else {
-                                "设置 Cookie"
-                            };
-                            let kind = if editing || logged { Btn::Ghost } else { Btn::Soft };
-                            if button_w(ui, pal, btn, kind, 96.0).clicked() {
-                                toggle = Some(p.key.to_string());
-                            }
-                            if button_w(ui, pal, "打开网页 ↗", Btn::Ghost, 92.0).clicked() {
-                                open_web = Some(p.web);
-                            }
-                            if logged && button_w(ui, pal, "清除", Btn::Ghost, 60.0).clicked() {
-                                clear_p = Some(p.key.to_string());
+                                if web_supported {
+                                    let (lbl, kind) = if logged {
+                                        ("重新登录", Btn::Ghost)
+                                    } else {
+                                        ("网页登录", Btn::Primary)
+                                    };
+                                    if button_w(ui, pal, lbl, kind, 96.0).clicked() {
+                                        web_start = Some(if other_web_active { "__busy__".into() } else { p.key.to_string() });
+                                    }
+                                    let mlbl = if editing {
+                                        "收起"
+                                    } else if logged {
+                                        "修改 Cookie"
+                                    } else {
+                                        "手动 Cookie"
+                                    };
+                                    if button_w(ui, pal, mlbl, Btn::Ghost, 100.0).clicked() {
+                                        toggle = Some(p.key.to_string());
+                                    }
+                                } else {
+                                    let kind = if logged { Btn::Ghost } else { Btn::Soft };
+                                    if button_w(ui, pal, "手动 Cookie", kind, 100.0).clicked() {
+                                        toggle = Some(p.key.to_string());
+                                    }
+                                }
+                                if button_w(ui, pal, "打开网页 ↗", Btn::Ghost, 92.0).clicked() {
+                                    open_web = Some(p.web);
+                                }
+                                if logged && button_w(ui, pal, "清除", Btn::Ghost, 60.0).clicked() {
+                                    clear_p = Some(p.key.to_string());
+                                }
                             }
                         });
                     });
+                    if web_active {
+                        ui.add_space(6.0);
+                        egui::Frame::new()
+                            .fill(pal.accent_bg)
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(Margin::same(8))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(reg(
+                                    format!(
+                                        "已在独立窗口打开 {} 登录页：扫码 / 验证码登录成功后会自动获取并保存登录信息并关闭窗口；关闭窗口或点「取消登录」可放弃。",
+                                        p.label
+                                    ),
+                                    11.5,
+                                    pal.accent,
+                                ));
+                            });
+                    }
                     if editing {
                         ui.add_space(8.0);
                         egui::Frame::new()
@@ -5642,7 +5734,7 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                             .inner_margin(Margin::same(10))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                ui.label(bold("如何获取 Cookie", 12.5, pal.text));
+                                ui.label(bold("如何获取 Cookie（手动兜底）", 12.5, pal.text));
                                 ui.add(egui::Label::new(reg(p.hint, 11.5, pal.text2)).wrap());
                             });
                         ui.add_space(6.0);
@@ -5687,10 +5779,24 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
         if cancel {
             self.pan_edit_platform.clear();
         }
+        if let Some(k) = web_start {
+            if k == "__busy__" {
+                self.toast("当前已有登录窗口，请先完成或取消", ToastKind::Warn);
+            } else if let Some(spec) = weblogin::spec_for(&k) {
+                self.pan_web = Some(weblogin::start(ctx, spec));
+                self.toast(format!("已打开 {} 登录窗口，请在弹窗中完成登录", spec.label), ToastKind::Info);
+            }
+        }
+        if web_cancel {
+            if let Some(s) = &self.pan_web {
+                s.cancel.store(true, Ordering::Relaxed);
+            }
+        }
         if let Some(k) = clear_p {
             let label = plats.iter().find(|p| p.key == k).map(|p| p.label).unwrap_or("");
             self.pan_login.clear(&k);
             yunx::save_login(&self.pan_login);
+            weblogin::clear_profile(&k);
             if self.pan_edit_platform == k {
                 self.pan_cookie_edit.clear();
             }
@@ -5704,17 +5810,7 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                 self.pan_login.set(&k, &ck);
                 yunx::save_login(&self.pan_login);
                 if embed {
-                    self.pan_verify_busy = true;
-                    let (tx, rx) = channel();
-                    self.pan_verify_rx = Some(rx);
-                    let ui_c = ctx.clone();
-                    std::thread::spawn(move || {
-                        let ag = yunx::browser_agent();
-                        let res = yunx::verify_quark_login(&ag);
-                        let _ = tx.send(res);
-                        ui_c.request_repaint();
-                    });
-                    self.toast(format!("已保存 {} Cookie，正在校验…", label), ToastKind::Info);
+                    self.start_pan_verify_quark(ctx, &label);
                 } else {
                     self.toast(
                         format!("已保存 {} Cookie（该平台暂不支持在线校验，解析时会附带发送）", label),
@@ -5723,6 +5819,21 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                 }
             }
         }
+    }
+
+    /// 保存夸克 Cookie 后异步调用账号接口校验（显示昵称/手机号掩码）
+    fn start_pan_verify_quark(&mut self, ctx: &egui::Context, label: &str) {
+        self.pan_verify_busy = true;
+        let (tx, rx) = channel();
+        self.pan_verify_rx = Some(rx);
+        let ui_c = ctx.clone();
+        std::thread::spawn(move || {
+            let ag = yunx::browser_agent();
+            let res = yunx::verify_quark_login(&ag);
+            let _ = tx.send(res);
+            ui_c.request_repaint();
+        });
+        self.toast(format!("已保存 {} Cookie，正在校验…", label), ToastKind::Info);
     }
 
     // ------------------------------------------------------------------ 提示条
@@ -7294,6 +7405,40 @@ impl eframe::App for App {
                 Err(e) => self.toast(format!("云盘 Cookie 校验未通过：{}", e), ToastKind::Err),
             }
         }
+        // 云盘「网页登录」窗口结果（内嵌 WebView2 自动获取 Cookie）
+        let web_ev = self.pan_web.as_ref().and_then(|s| match s.rx.try_recv() {
+            Ok(ev) => Some(ev),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(weblogin::WebLoginEvent::Cancelled),
+        });
+        if let Some(ev) = web_ev {
+            let key = self.pan_web.take().map(|s| s.key).unwrap_or("");
+            let label = yunx::account_platforms()
+                .iter()
+                .find(|p| p.key == key)
+                .map(|p| p.label)
+                .unwrap_or("云盘");
+            match ev {
+                weblogin::WebLoginEvent::Captured(cred) => {
+                    self.pan_login.set(key, &cred);
+                    yunx::save_login(&self.pan_login);
+                    if self.pan_edit_platform == key {
+                        self.pan_cookie_edit = cred;
+                    }
+                    if key == "quark" {
+                        self.start_pan_verify_quark(ctx, label);
+                    } else {
+                        self.toast(format!("已通过网页登录获取 {} 登录信息并保存", label), ToastKind::Ok);
+                    }
+                }
+                weblogin::WebLoginEvent::Cancelled => {
+                    self.toast(format!("已取消 {} 网页登录", label), ToastKind::Info);
+                }
+                weblogin::WebLoginEvent::Failed(e) => {
+                    self.toast(format!("{} 网页登录失败：{}", label, e), ToastKind::Err);
+                }
+            }
+        }
         let q_res = self.yunx_rx.as_ref().and_then(|rx| rx.try_recv().ok());
         if let Some(res) = q_res {
             self.yunx_rx = None;
@@ -7388,7 +7533,8 @@ impl eframe::App for App {
             || matches!(self.komi_detail, Some((_, KomiDetailState::Loading)))
             || matches!(self.yunx_state, YunxUi::Parsing(_))
             || self.yunx_resolving.is_some()
-            || self.pan_verify_busy;
+            || self.pan_verify_busy
+            || self.pan_web.is_some();
         ctx.request_repaint_after(Duration::from_millis(if busy { 200 } else { 500 }));
     }
 }

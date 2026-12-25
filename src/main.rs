@@ -9,6 +9,7 @@ mod state;
 mod theme;
 mod ui;
 mod util;
+mod weblogin;
 mod yunx;
 #[cfg(windows)]
 mod winmenu;
