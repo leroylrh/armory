@@ -31,7 +31,7 @@ const PLAT_ICON_WINDOWS: &[u8] = include_bytes!("../assets/plat_windows.rgba");
 const PLAT_ICON_MACOS: &[u8] = include_bytes!("../assets/plat_macos.rgba");
 const PLAT_ICON_LINUX: &[u8] = include_bytes!("../assets/plat_linux.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.19.1";
+pub const VERSION: &str = "1.19.2";
 /// 自动检测更新的间隔（秒）：启动约 2 秒后首次检查，之后每 6 小时
 const AUTO_UPDATE_CHECK_SECS: u64 = 6 * 3600;
 
@@ -1176,6 +1176,21 @@ impl App {
                         selected: Default::default(),
                         error: String::new(),
                     });
+                    if std::env::args().any(|x| x == "--demo-drive-many") {
+                        // 截图验证：长列表滚动时顶部工具区保持不动
+                        if let YunxUi::Drive(d) = &mut app.yunx_state {
+                            for i in 1..=28u64 {
+                                d.files.push(drive::Entry {
+                                    id: format!("f-more-{}", i),
+                                    parent: "d-root".into(),
+                                    name: format!("示例安装包-{:02}.exe", i),
+                                    size: 12_000_000 * i,
+                                    is_dir: i % 5 == 0,
+                                    token: String::new(),
+                                });
+                            }
+                        }
+                    }
                 }
                 "--open-settings" => {
                     app.settings_open = true;
@@ -3790,14 +3805,11 @@ impl App {
         let plats = yunx::account_platforms();
         if self.yunx_tab == 1 {
             if let YunxUi::Drive(d) = self.yunx_state.clone() {
-                ScrollArea::vertical().auto_shrink([false; 2]).id_salt("yunx_drive_scroll").show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 8.0;
-                    self.yunx_drive_view(ctx, ui, &pal, d);
-                });
+                // 顶部工具区固定、仅文件列表滚动，由 yunx_drive_view 自己拆分布局
+                self.yunx_drive_view(ctx, ui, &pal, d);
             } else {
-                ScrollArea::vertical().auto_shrink([false; 2]).id_salt("yunx_acc_scroll").show(ui, |ui| {
-                    self.yunx_accounts_view(ctx, ui, &pal, &plats);
-                });
+                // 顶部「云盘账号」标题与刷新栏固定、仅平台卡片列表滚动，由 yunx_accounts_view 自己拆分布局
+                self.yunx_accounts_view(ctx, ui, &pal, &plats);
             }
             return;
         }
@@ -6354,6 +6366,8 @@ impl App {
         let mut del_confirm = false;
         let mut del_cancel = false;
         let mut back_accounts = false;
+        ui.spacing_mut().item_spacing.y = 8.0;
+        // 顶部（路径导航 / 批量操作 / 新建与删除确认）固定在滚动区外，不随文件列表滚动
         settings_card(ui, &pal, |ui| {
             ui.horizontal(|ui| {
                 let (bg, fg) = pal.chip[0];
@@ -6484,73 +6498,97 @@ impl App {
                         ui.add(egui::Label::new(reg(d.error.clone(), 11.5, pal.danger)).wrap());
                     });
             }
-            ui.add_space(2.0);
-            if d.files.is_empty() {
-                ui.label(reg(
-                    if self.drive_busy { "正在读取目录…" } else { "这个目录是空的" },
-                    12.5,
-                    pal.muted,
-                ));
-            }
-            for f in &d.files {
-                let editing_id = self.drive_edit.as_ref().map(|x| x.0.clone());
-                if editing_id.as_deref() == Some(f.id.as_str()) {
-                    ui.horizontal(|ui| {
-                        if f.is_dir {
-                            pill(ui, "文件夹", pal.panel_hover, pal.muted);
-                        }
-                        let mut txt = self.drive_edit.as_ref().map(|x| x.1.clone()).unwrap_or_default();
-                        let resp = ui.add(egui::TextEdit::singleline(&mut txt).desired_width(300.0));
-                        if resp.changed() {
-                            if let Some(x) = &mut self.drive_edit {
-                                x.1 = txt;
-                            }
-                        }
-                        if button(ui, &pal, "保存", Btn::Primary).clicked() {
-                            rename_ok = true;
-                        }
-                        if button(ui, &pal, "取消", Btn::Ghost).clicked() {
-                            rename_cancel = true;
-                        }
-                    });
-                    ui.separator();
-                    continue;
-                }
-                let mut checked = d.selected.contains(&f.id);
-                ui.horizontal(|ui| {
-                    if ui.checkbox(&mut checked, "").changed() {
-                        sel_change = Some((f.id.clone(), checked));
+        });
+        // 只有文件列表区域滚动：列表外框固定不动，行在框内滚动；每个目录独立滚动记忆，进子目录 / 返回上级从顶部开始
+        ui.add_space(8.0);
+        let list_size = Vec2::new(ui.available_width(), ui.available_height().max(0.0));
+        fixed_region(ui, list_size, Layout::top_down(Align::Min), |ui| {
+            egui::Frame::new()
+                .fill(pal.panel)
+                .stroke(Stroke::new(1.0, pal.border))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::same(14))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.set_min_height(ui.available_height());
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    let mut sa = ScrollArea::vertical().auto_shrink([false; 2]).id_salt((
+                        "yunx_drive_scroll",
+                        d.platform.label(),
+                        d.trail.iter().map(|t| t.0.clone()).collect::<Vec<_>>(),
+                    ));
+                    if self.demo_scroll > 0.0 {
+                        sa = sa.vertical_scroll_offset(self.demo_scroll);
                     }
-                    if f.is_dir {
-                        let r = ui.add(egui::Label::new(reg(shorten(&f.name, 38), 12.5, pal.text)).sense(egui::Sense::click()));
-                        if r.clicked() {
-                            enter = Some((f.id.clone(), f.name.clone()));
+                    sa.show(ui, |ui| {
+                        if d.files.is_empty() {
+                            ui.label(reg(
+                                if self.drive_busy { "正在读取目录…" } else { "这个目录是空的" },
+                                12.5,
+                                pal.muted,
+                            ));
                         }
-                        pill(ui, "文件夹", pal.panel_hover, pal.muted);
-                    } else {
-                        ui.add(egui::Label::new(reg(shorten(&f.name, 42), 12.5, pal.text)).truncate());
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if button_w(ui, &pal, "删除", Btn::Ghost, 56.0).clicked() {
-                            del_single = Some(f.clone());
-                        }
-                        if button_w(ui, &pal, "重命名", Btn::Ghost, 72.0).clicked() {
-                            start_rename = Some(f.clone());
-                        }
-                        if f.is_dir {
-                            if button_w(ui, &pal, "进入", Btn::Soft, 64.0).clicked() {
-                                enter = Some((f.id.clone(), f.name.clone()));
+                        for f in &d.files {
+                            let editing_id = self.drive_edit.as_ref().map(|x| x.0.clone());
+                            if editing_id.as_deref() == Some(f.id.as_str()) {
+                                ui.horizontal(|ui| {
+                                    if f.is_dir {
+                                        pill(ui, "文件夹", pal.panel_hover, pal.muted);
+                                    }
+                                    let mut txt = self.drive_edit.as_ref().map(|x| x.1.clone()).unwrap_or_default();
+                                    let resp = ui.add(egui::TextEdit::singleline(&mut txt).desired_width(300.0));
+                                    if resp.changed() {
+                                        if let Some(x) = &mut self.drive_edit {
+                                            x.1 = txt;
+                                        }
+                                    }
+                                    if button(ui, &pal, "保存", Btn::Primary).clicked() {
+                                        rename_ok = true;
+                                    }
+                                    if button(ui, &pal, "取消", Btn::Ghost).clicked() {
+                                        rename_cancel = true;
+                                    }
+                                });
+                                ui.separator();
+                                continue;
                             }
-                        } else {
-                            if button_w(ui, &pal, "下载", Btn::Soft, 64.0).clicked() {
-                                dl = vec![f.clone()];
-                            }
-                            ui.label(reg(yunx::human_size(f.size), 11.5, pal.muted));
+                            let mut checked = d.selected.contains(&f.id);
+                            ui.horizontal(|ui| {
+                                if ui.checkbox(&mut checked, "").changed() {
+                                    sel_change = Some((f.id.clone(), checked));
+                                }
+                                if f.is_dir {
+                                    let r = ui.add(egui::Label::new(reg(shorten(&f.name, 38), 12.5, pal.text)).sense(egui::Sense::click()));
+                                    if r.clicked() {
+                                        enter = Some((f.id.clone(), f.name.clone()));
+                                    }
+                                    pill(ui, "文件夹", pal.panel_hover, pal.muted);
+                                } else {
+                                    ui.add(egui::Label::new(reg(shorten(&f.name, 42), 12.5, pal.text)).truncate());
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if button_w(ui, &pal, "删除", Btn::Ghost, 56.0).clicked() {
+                                        del_single = Some(f.clone());
+                                    }
+                                    if button_w(ui, &pal, "重命名", Btn::Ghost, 72.0).clicked() {
+                                        start_rename = Some(f.clone());
+                                    }
+                                    if f.is_dir {
+                                        if button_w(ui, &pal, "进入", Btn::Soft, 64.0).clicked() {
+                                            enter = Some((f.id.clone(), f.name.clone()));
+                                        }
+                                    } else {
+                                        if button_w(ui, &pal, "下载", Btn::Soft, 64.0).clicked() {
+                                            dl = vec![f.clone()];
+                                        }
+                                        ui.label(reg(yunx::human_size(f.size), 11.5, pal.muted));
+                                    }
+                                });
+                            });
+                            ui.separator();
                         }
                     });
                 });
-                ui.separator();
-            }
         });
         if let Some((id, name)) = enter {
             let mut trail = d.trail.clone();
@@ -6666,225 +6704,232 @@ impl App {
         let mut web_cancel = false;
         let mut cancel = false;
         let active_key = self.pan_web.as_ref().map(|s| s.key.to_string());
-        for p in plats {
-            let logged = self.pan_login.logged_in(p.key);
-            let editing = self.pan_edit_platform == p.key;
-            let web_supported = weblogin::spec_for(p.key).is_some();
-            let can_drive = drive::platform_of_key(p.key).map(drive::is_drive_platform).unwrap_or(false);
-            let pwd_supported = drive::platform_of_key(p.key).map(drive::supports_password_login).unwrap_or(false);
-            let web_active = active_key.as_deref() == Some(p.key);
-            let other_web_active = active_key.is_some() && !web_active;
-            let accounts = self.pan_login.accounts_of(p.key);
-            let primary = accounts.first().cloned();
-            let info = primary.as_ref().and_then(|a| self.pan_infos.get(&a.id).cloned());
-            let invalid = info.as_ref().and_then(|i| i.valid) == Some(false);
-            egui::Frame::new()
-                .fill(pal.panel)
-                .stroke(Stroke::new(
-                    if editing || web_active { 1.5 } else { 1.0 },
-                    if editing || web_active {
-                        pal.accent
-                    } else if invalid {
-                        pal.warn
-                    } else {
-                        pal.border
-                    },
-                ))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::same(12))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        let (c0, c1) = if logged { (pal.accent, pal.accent_text) } else { pal.chip[2] };
-                        cat_chip(ui, &cat_char(p.label), c0, c1, 34.0);
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 3.0;
-                            ui.horizontal(|ui| {
-                                ui.label(bold(p.label, 14.0, pal.text));
-                                if logged {
-                                    pill(ui, "已登录", pal.ok_bg, pal.ok);
-                                    if accounts.len() > 1 {
-                                        pill(ui, &format!("{} 个账号", accounts.len()), pal.accent_bg, pal.accent);
+        // 平台卡片列表独立滚动：上方「云盘账号」标题与刷新栏固定，不随卡片滚动
+        let mut sa = ScrollArea::vertical().auto_shrink([false; 2]).id_salt("yunx_acc_scroll");
+        if self.demo_scroll > 0.0 {
+            sa = sa.vertical_scroll_offset(self.demo_scroll);
+        }
+        sa.show(ui, |ui| {
+            for p in plats {
+                let logged = self.pan_login.logged_in(p.key);
+                let editing = self.pan_edit_platform == p.key;
+                let web_supported = weblogin::spec_for(p.key).is_some();
+                let can_drive = drive::platform_of_key(p.key).map(drive::is_drive_platform).unwrap_or(false);
+                let pwd_supported = drive::platform_of_key(p.key).map(drive::supports_password_login).unwrap_or(false);
+                let web_active = active_key.as_deref() == Some(p.key);
+                let other_web_active = active_key.is_some() && !web_active;
+                let accounts = self.pan_login.accounts_of(p.key);
+                let primary = accounts.first().cloned();
+                let info = primary.as_ref().and_then(|a| self.pan_infos.get(&a.id).cloned());
+                let invalid = info.as_ref().and_then(|i| i.valid) == Some(false);
+                egui::Frame::new()
+                    .fill(pal.panel)
+                    .stroke(Stroke::new(
+                        if editing || web_active { 1.5 } else { 1.0 },
+                        if editing || web_active {
+                            pal.accent
+                        } else if invalid {
+                            pal.warn
+                        } else {
+                            pal.border
+                        },
+                    ))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            let (c0, c1) = if logged { (pal.accent, pal.accent_text) } else { pal.chip[2] };
+                            cat_chip(ui, &cat_char(p.label), c0, c1, 34.0);
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 3.0;
+                                ui.horizontal(|ui| {
+                                    ui.label(bold(p.label, 14.0, pal.text));
+                                    if logged {
+                                        pill(ui, "已登录", pal.ok_bg, pal.ok);
+                                        if accounts.len() > 1 {
+                                            pill(ui, &format!("{} 个账号", accounts.len()), pal.accent_bg, pal.accent);
+                                        }
+                                    } else {
+                                        pill(ui, "未登录", pal.panel_hover, pal.muted);
                                     }
-                                } else {
-                                    pill(ui, "未登录", pal.panel_hover, pal.muted);
-                                }
-                                if p.embed {
-                                    pill(ui, "解析 + 网盘", pal.accent_bg, pal.accent);
-                                } else if can_drive {
-                                    pill(ui, "网盘浏览", pal.accent_bg, pal.accent);
-                                } else if web_supported {
-                                    pill(ui, "仅保存 Cookie", pal.panel_hover, pal.muted);
-                                }
-                            });
-                            if logged {
-                                if let Some(a) = &primary {
-                                    // 显示名：备注 > 昵称 > 脱敏后的登录账号
-                                    let name = {
-                                        let n = a.display_name();
-                                        if n.is_empty() {
-                                            "已登录账号".to_string()
-                                        } else if a.remark.trim().is_empty() && a.nickname.trim().is_empty() {
-                                            drive::mask_account(&n)
-                                        } else {
-                                            n
-                                        }
-                                    };
-                                    let acct_txt = {
-                                        let acc = info
-                                            .as_ref()
-                                            .map(|i| i.account.clone())
-                                            .filter(|s| !s.is_empty())
-                                            .unwrap_or_else(|| a.account.clone());
-                                        if acc.trim().is_empty() {
-                                            String::new()
-                                        } else {
-                                            format!(" · {}", drive::mask_account(&acc))
-                                        }
-                                    };
-                                    ui.horizontal(|ui| {
-                                        ui.label(bold(name, 13.0, pal.text));
-                                        if !acct_txt.is_empty() {
-                                            ui.label(reg(acct_txt, 11.5, pal.muted));
+                                    if p.embed {
+                                        pill(ui, "解析 + 网盘", pal.accent_bg, pal.accent);
+                                    } else if can_drive {
+                                        pill(ui, "网盘浏览", pal.accent_bg, pal.accent);
+                                    } else if web_supported {
+                                        pill(ui, "仅保存 Cookie", pal.panel_hover, pal.muted);
+                                    }
+                                });
+                                if logged {
+                                    if let Some(a) = &primary {
+                                        // 显示名：备注 > 昵称 > 脱敏后的登录账号
+                                        let name = {
+                                            let n = a.display_name();
+                                            if n.is_empty() {
+                                                "已登录账号".to_string()
+                                            } else if a.remark.trim().is_empty() && a.nickname.trim().is_empty() {
+                                                drive::mask_account(&n)
+                                            } else {
+                                                n
+                                            }
+                                        };
+                                        let acct_txt = {
+                                            let acc = info
+                                                .as_ref()
+                                                .map(|i| i.account.clone())
+                                                .filter(|s| !s.is_empty())
+                                                .unwrap_or_else(|| a.account.clone());
+                                            if acc.trim().is_empty() {
+                                                String::new()
+                                            } else {
+                                                format!(" · {}", drive::mask_account(&acc))
+                                            }
+                                        };
+                                        ui.horizontal(|ui| {
+                                            ui.label(bold(name, 13.0, pal.text));
+                                            if !acct_txt.is_empty() {
+                                                ui.label(reg(acct_txt, 11.5, pal.muted));
+                                            }
+                                            if invalid {
+                                                pill(ui, "登录态失效", pal.warn_bg, pal.warn);
+                                            }
+                                        });
+                                        // 空间容量条（有配额数据时展示：已用 / 总量 + 进度条）
+                                        if let Some(inf) = &info {
+                                            if let (Some(used), Some(total)) = (inf.used, inf.total) {
+                                                if total > 0 {
+                                                    let frac = (used as f64 / total as f64).clamp(0.0, 1.0) as f32;
+                                                    ui.horizontal(|ui| {
+                                                        progress_bar(ui, pal, frac, 190.0);
+                                                        ui.label(reg(
+                                                            format!(
+                                                                "已用 {} / {}（{:.0}%）",
+                                                                util::fmt_bytes(used),
+                                                                util::fmt_bytes(total),
+                                                                frac * 100.0
+                                                            ),
+                                                            11.0,
+                                                            pal.muted,
+                                                        ));
+                                                    });
+                                                }
+                                            }
                                         }
                                         if invalid {
-                                            pill(ui, "登录态失效", pal.warn_bg, pal.warn);
-                                        }
-                                    });
-                                    // 空间容量条（有配额数据时展示：已用 / 总量 + 进度条）
-                                    if let Some(inf) = &info {
-                                        if let (Some(used), Some(total)) = (inf.used, inf.total) {
-                                            if total > 0 {
-                                                let frac = (used as f64 / total as f64).clamp(0.0, 1.0) as f32;
-                                                ui.horizontal(|ui| {
-                                                    progress_bar(ui, pal, frac, 190.0);
-                                                    ui.label(reg(
-                                                        format!(
-                                                            "已用 {} / {}（{:.0}%）",
-                                                            util::fmt_bytes(used),
-                                                            util::fmt_bytes(total),
-                                                            frac * 100.0
-                                                        ),
-                                                        11.0,
-                                                        pal.muted,
-                                                    ));
-                                                });
+                                            let e = info.as_ref().map(|i| i.err.clone()).unwrap_or_default();
+                                            if !e.is_empty() {
+                                                ui.label(reg(format!("{}（点「更多」重新登录或退出）", e), 11.0, pal.warn));
                                             }
                                         }
                                     }
-                                    if invalid {
-                                        let e = info.as_ref().map(|i| i.err.clone()).unwrap_or_default();
-                                        if !e.is_empty() {
-                                            ui.label(reg(format!("{}（点「更多」重新登录或退出）", e), 11.0, pal.warn));
+                                } else {
+                                    let desc = if pwd_supported && web_supported {
+                                        "点「去登录」：支持账号密码登录（自动换取登录凭据），也可网页登录 / 手动粘贴 Cookie"
+                                    } else if web_supported {
+                                        "点「去登录」弹出内置浏览器，登录后自动获取登录态；登录后可进入网盘浏览、下载、编辑文件"
+                                    } else if p.embed {
+                                        "该平台暂不支持网页登录：可手动粘贴 Cookie 后解析分享直链"
+                                    } else {
+                                        "该平台暂不支持网页登录：Cookie 先保存备用；请求该平台时会自动附带"
+                                    };
+                                    ui.label(reg(desc, 11.5, pal.muted));
+                                    if editing && self.pan_add_new {
+                                        pill(ui, "将保存为「添加账号」的新账号（不影响主账号）", pal.accent_bg, pal.accent);
+                                    }
+                                }
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if web_active {
+                                    if button_w(ui, pal, "取消登录", Btn::Ghost, 84.0).clicked() {
+                                        web_cancel = true;
+                                    }
+                                    pill(ui, "等待网页登录…", pal.accent_bg, pal.accent);
+                                } else if logged {
+                                    if button_w(ui, pal, "更多", Btn::Ghost, 60.0)
+                                        .on_hover_text("账号详情：登录信息、多账号、退出登录")
+                                        .clicked()
+                                    {
+                                        modal_open = Some(p.key.to_string());
+                                    }
+                                    if can_drive {
+                                        if button_w(ui, pal, "进入网盘", Btn::Primary, 92.0).clicked() {
+                                            drive_open = Some(p.key.to_string());
+                                        }
+                                    } else if button_w(ui, pal, "账号信息", Btn::Soft, 92.0).clicked() {
+                                        modal_open = Some(p.key.to_string());
+                                    }
+                                } else {
+                                    if web_supported || pwd_supported {
+                                        if button_w(ui, pal, "去登录", Btn::Primary, 88.0).clicked() {
+                                            web_start = Some(if other_web_active { "__busy__".into() } else { p.key.to_string() });
                                         }
                                     }
-                                }
-                            } else {
-                                let desc = if pwd_supported && web_supported {
-                                    "点「去登录」：支持账号密码登录（自动换取登录凭据），也可网页登录 / 手动粘贴 Cookie"
-                                } else if web_supported {
-                                    "点「去登录」弹出内置浏览器，登录后自动获取登录态；登录后可进入网盘浏览、下载、编辑文件"
-                                } else if p.embed {
-                                    "该平台暂不支持网页登录：可手动粘贴 Cookie 后解析分享直链"
-                                } else {
-                                    "该平台暂不支持网页登录：Cookie 先保存备用；请求该平台时会自动附带"
-                                };
-                                ui.label(reg(desc, 11.5, pal.muted));
-                                if editing && self.pan_add_new {
-                                    pill(ui, "将保存为「添加账号」的新账号（不影响主账号）", pal.accent_bg, pal.accent);
-                                }
-                            }
-                        });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if web_active {
-                                if button_w(ui, pal, "取消登录", Btn::Ghost, 84.0).clicked() {
-                                    web_cancel = true;
-                                }
-                                pill(ui, "等待网页登录…", pal.accent_bg, pal.accent);
-                            } else if logged {
-                                if button_w(ui, pal, "更多", Btn::Ghost, 60.0)
-                                    .on_hover_text("账号详情：登录信息、多账号、退出登录")
-                                    .clicked()
-                                {
-                                    modal_open = Some(p.key.to_string());
-                                }
-                                if can_drive {
-                                    if button_w(ui, pal, "进入网盘", Btn::Primary, 92.0).clicked() {
-                                        drive_open = Some(p.key.to_string());
+                                    let mlbl = if editing { "收起" } else { "手动 Cookie" };
+                                    if web_supported && button_w(ui, pal, mlbl, Btn::Ghost, 96.0).clicked() {
+                                        toggle = Some(p.key.to_string());
                                     }
-                                } else if button_w(ui, pal, "账号信息", Btn::Soft, 92.0).clicked() {
-                                    modal_open = Some(p.key.to_string());
-                                }
-                            } else {
-                                if web_supported || pwd_supported {
-                                    if button_w(ui, pal, "去登录", Btn::Primary, 88.0).clicked() {
-                                        web_start = Some(if other_web_active { "__busy__".into() } else { p.key.to_string() });
+                                    if button_w(ui, pal, "打开网页 ↗", Btn::Ghost, 92.0).clicked() {
+                                        open_web = Some(p.web);
                                     }
                                 }
-                                let mlbl = if editing { "收起" } else { "手动 Cookie" };
-                                if web_supported && button_w(ui, pal, mlbl, Btn::Ghost, 96.0).clicked() {
-                                    toggle = Some(p.key.to_string());
-                                }
-                                if button_w(ui, pal, "打开网页 ↗", Btn::Ghost, 92.0).clicked() {
-                                    open_web = Some(p.web);
-                                }
-                            }
+                            });
                         });
+                        if web_active {
+                            ui.add_space(6.0);
+                            egui::Frame::new()
+                                .fill(pal.accent_bg)
+                                .corner_radius(CornerRadius::same(6))
+                                .inner_margin(Margin::same(8))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.label(reg(
+                                        format!(
+                                            "已在独立窗口打开 {} 登录页：扫码 / 验证码登录成功后会自动获取并保存登录信息并关闭窗口；关闭窗口或点「取消登录」可放弃。",
+                                            p.label
+                                        ),
+                                        11.5,
+                                        pal.accent,
+                                    ));
+                                });
+                        }
+                        if editing {
+                            ui.add_space(8.0);
+                            egui::Frame::new()
+                                .fill(pal.panel_hover)
+                                .corner_radius(CornerRadius::same(6))
+                                .inner_margin(Margin::same(10))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.label(bold(
+                                        if self.pan_add_new { "如何获取 Cookie（手动兜底，保存为新账号）" } else { "如何获取 Cookie（手动兜底）" },
+                                        12.5,
+                                        pal.text,
+                                    ));
+                                    ui.add(egui::Label::new(reg(p.hint, 11.5, pal.text2)).wrap());
+                                });
+                            ui.add_space(6.0);
+                            ui.add(
+                                egui::TextEdit::multiline(&mut self.pan_cookie_edit)
+                                    .desired_rows(3)
+                                    .hint_text(hint(format!("粘贴{} Cookie…", p.label), &pal))
+                                    .desired_width(f32::INFINITY),
+                            );
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                let save_label = if p.embed || can_drive { "保存并校验" } else { "保存 Cookie" };
+                                if button(ui, pal, save_label, Btn::Primary).clicked() {
+                                    save_p = Some((p.key.to_string(), p.label.to_string()));
+                                }
+                                if button(ui, pal, "取消", Btn::Ghost).clicked() {
+                                    cancel = true;
+                                }
+                            });
+                        }
                     });
-                    if web_active {
-                        ui.add_space(6.0);
-                        egui::Frame::new()
-                            .fill(pal.accent_bg)
-                            .corner_radius(CornerRadius::same(6))
-                            .inner_margin(Margin::same(8))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.label(reg(
-                                    format!(
-                                        "已在独立窗口打开 {} 登录页：扫码 / 验证码登录成功后会自动获取并保存登录信息并关闭窗口；关闭窗口或点「取消登录」可放弃。",
-                                        p.label
-                                    ),
-                                    11.5,
-                                    pal.accent,
-                                ));
-                            });
-                    }
-                    if editing {
-                        ui.add_space(8.0);
-                        egui::Frame::new()
-                            .fill(pal.panel_hover)
-                            .corner_radius(CornerRadius::same(6))
-                            .inner_margin(Margin::same(10))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.label(bold(
-                                    if self.pan_add_new { "如何获取 Cookie（手动兜底，保存为新账号）" } else { "如何获取 Cookie（手动兜底）" },
-                                    12.5,
-                                    pal.text,
-                                ));
-                                ui.add(egui::Label::new(reg(p.hint, 11.5, pal.text2)).wrap());
-                            });
-                        ui.add_space(6.0);
-                        ui.add(
-                            egui::TextEdit::multiline(&mut self.pan_cookie_edit)
-                                .desired_rows(3)
-                                .hint_text(hint(format!("粘贴{} Cookie…", p.label), &pal))
-                                .desired_width(f32::INFINITY),
-                        );
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            let save_label = if p.embed || can_drive { "保存并校验" } else { "保存 Cookie" };
-                            if button(ui, pal, save_label, Btn::Primary).clicked() {
-                                save_p = Some((p.key.to_string(), p.label.to_string()));
-                            }
-                            if button(ui, pal, "取消", Btn::Ghost).clicked() {
-                                cancel = true;
-                            }
-                        });
-                    }
-                });
             ui.add_space(6.0);
-        }
+            }
+        });
         if let Some(k) = drive_open {
             if let Some(pl) = drive::platform_of_key(&k) {
                 if drive::is_logged(pl) {

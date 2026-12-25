@@ -414,9 +414,10 @@ fn show_tray_menu(hwnd: HWND) {
 }
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> isize {
-    // 消除启动白闪：窗口首次显示前先用主题底色填满客户区，之后背景擦除也保持该底色
+    // 背景擦除：直接返回 1（声称已擦除但不画任何东西）。
+    // 不要在这里用 GDI 填底色——窗口客户区由 OpenGL 交换链绘制，每次重绘前用 GDI 填一遍纯色
+    // 会在相邻两帧 GL 画面之间闪出一帧底色（快速移动鼠标触发高频重绘时最明显，表现为界面闪烁）。
     if msg == WM_ERASEBKGND {
-        fill_client_bg(hwnd, wparam as HDC);
         return 1;
     }
     // 启动显示闸门：首帧画面尚未提交到屏幕前，压住 eframe 提前发起的显示请求（见 startup_tick 注释）
@@ -424,11 +425,6 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: usize, lparam: 
         const SW_HIDE: i32 = 0;
         ShowWindow(hwnd, SW_HIDE);
         return 0;
-    }
-    // 背景擦除时填主题底色（而不是系统白底），避免恢复/缩放瞬间露出白底
-    if msg == WM_ERASEBKGND {
-        fill_client_bg(hwnd, wparam as HDC);
-        return 1;
     }
     // 自定义系统菜单项（标题栏菜单 / 任务栏按钮右键菜单）
     if msg == WM_SYSCOMMAND && (wparam & 0xFFF0) == (IDM_EXIT & 0xFFF0) {
