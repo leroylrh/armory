@@ -9,6 +9,7 @@ use crate::yunx;
 use crate::state::{self, EnvStatus, ScanData};
 use crate::theme::{self, Palette};
 use crate::util;
+use crate::video;
 use crate::weblogin;
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, Rect, RichText, ScrollArea,
@@ -31,7 +32,7 @@ const PLAT_ICON_WINDOWS: &[u8] = include_bytes!("../assets/plat_windows.rgba");
 const PLAT_ICON_MACOS: &[u8] = include_bytes!("../assets/plat_macos.rgba");
 const PLAT_ICON_LINUX: &[u8] = include_bytes!("../assets/plat_linux.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.19.2";
+pub const VERSION: &str = "1.20.0";
 /// 自动检测更新的间隔（秒）：启动约 2 秒后首次检查，之后每 6 小时
 const AUTO_UPDATE_CHECK_SECS: u64 = 6 * 3600;
 
@@ -65,6 +66,17 @@ struct Toast {
     text: String,
     kind: ToastKind,
     born: Instant,
+}
+
+/// 任务日志卡片上的操作
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JobAct {
+    Pause,
+    Resume,
+    Cancel,
+    Remove,
+    Open,
+    OpenDir,
 }
 
 #[derive(Clone)]
@@ -233,6 +245,8 @@ enum YunxUi {
     Direct {
         url: String,
     },
+    /// 视频平台解析结果（B 站 / 抖音 / 快手 / 微博 / AcFun / 小红书 / Pixiv）
+    Video(video::VideoResult),
     Error(String),
 }
 
@@ -305,6 +319,8 @@ pub struct App {
 
     jobs: Arc<Jobs>,
     jobs_open: bool,
+    /// 任务日志里点「删除」且任务带下载文件时，等待确认的弹窗对象
+    jobs_del_confirm: Option<Arc<Job>>,
 
     toasts: Vec<Toast>,
 
@@ -420,6 +436,13 @@ pub struct App {
     yunx_state: YunxUi,
     yunx_ctx: Option<yunx::QuarkCtx>,
     yunx_rx: Option<Receiver<Result<(yunx::QuarkCtx, Vec<yunx::PanFile>), String>>>,
+    /// 视频平台后台解析
+    video_rx: Option<Receiver<Result<video::VideoResult, String>>>,
+    /// 视频平台 Cookie 管理弹窗
+    video_login_open: bool,
+    video_cookie_bilibili: String,
+    video_cookie_xhs: String,
+    video_cookie_pixiv: String,
     yunx_dl_rx: Option<Receiver<Result<(String, String), String>>>,
     yunx_filename: String,
     yunx_resolving: Option<String>,
@@ -473,6 +496,12 @@ pub struct App {
     /// 上次检测到的剪贴板文本（去重，避免重复弹提示）
     last_clipboard: String,
     last_clipboard_poll: Instant,
+    /// 解析页上方的剪贴板建议条文本（对应 YunX ResolveScreen 的 ClipboardSuggestCard）
+    clipboard_suggest: Option<String>,
+    /// 被用户点「忽略」的剪贴板文本：同一链接不再反复建议
+    clipboard_ignored: String,
+    /// 启动参数 `--no-clipboard`：演示 / 截图时关闭剪贴板检测（不写入设置）
+    clipboard_disabled: bool,
 
     ui_ctx: egui::Context,
 }
@@ -525,19 +554,24 @@ fn button(ui: &mut Ui, pal: &Palette, label: &str, kind: Btn) -> egui::Response 
 
 /// 固定宽度的按钮（侧栏底部「项目仓库 / 检查新版」两枚并排用）
 fn button_w(ui: &mut Ui, pal: &Palette, label: &str, kind: Btn, width: f32) -> egui::Response {
-    let (fill, stroke, fg) = match kind {
-        Btn::Primary => (pal.accent, Color32::TRANSPARENT, pal.accent_text),
-        Btn::Soft => (pal.panel_hover, pal.border, pal.text),
-        Btn::Ghost => (Color32::TRANSPARENT, pal.border, pal.text2),
-        Btn::Warn => (pal.warn_bg, Color32::TRANSPARENT, pal.warn),
-        Btn::Danger => (pal.danger_bg, Color32::TRANSPARENT, pal.danger),
-    };
+    let (fill, stroke, fg) = btn_palette(pal, kind);
     let b = egui::Button::new(reg(label, 12.5, fg))
         .fill(fill)
         .stroke(Stroke::new(1.0, stroke))
         .corner_radius(CornerRadius::same(6))
         .min_size(Vec2::new(width, 30.0));
     ui.add(b)
+}
+
+/// 任务日志里的紧凑按钮（可置灰）：暂停 / 开始 / 删除 / 打开 / 打开所在目录 等
+fn job_btn(ui: &mut Ui, pal: &Palette, label: &str, kind: Btn, enabled: bool) -> egui::Response {
+    let (fill, stroke, fg) = btn_palette(pal, kind);
+    let b = egui::Button::new(reg(label, 11.5, fg))
+        .fill(fill)
+        .stroke(Stroke::new(1.0, stroke))
+        .corner_radius(CornerRadius::same(6))
+        .min_size(Vec2::new(0.0, 24.0));
+    ui.add_enabled(enabled, b)
 }
 
 fn pill(ui: &mut Ui, text: &str, bg: Color32, fg: Color32) {
@@ -715,8 +749,6 @@ impl App {
         let sys_light = theme::system_is_light();
         let (dark, pal) = theme::resolve(&settings.theme, sys_light);
         theme::apply_style(&cc.egui_ctx, &pal);
-        #[cfg(windows)]
-        crate::winmenu::set_bg(pal.bg);
 
         let rescan_flag = Arc::new(AtomicBool::new(false));
         let jobs = Jobs::new(settings.concurrency, rescan_flag.clone());
@@ -781,6 +813,7 @@ impl App {
             rescan_flag,
             jobs,
             jobs_open: false,
+            jobs_del_confirm: None,
             toasts: Vec::new(),
             add_open: false,
             add: AddForm::default(),
@@ -858,6 +891,11 @@ impl App {
             yunx_state: YunxUi::Idle,
             yunx_ctx: None,
             yunx_rx: None,
+            video_rx: None,
+            video_login_open: false,
+            video_cookie_bilibili: String::new(),
+            video_cookie_xhs: String::new(),
+            video_cookie_pixiv: String::new(),
             yunx_dl_rx: None,
             yunx_filename: String::new(),
             yunx_resolving: None,
@@ -892,11 +930,19 @@ impl App {
             shot_delay_ms: 3000,
             shot_at: None,
             shot_requested: false,
-            last_clipboard: String::new(),
+            last_clipboard: crate::clipboard::read_text(),
             last_clipboard_poll: Instant::now(),
+            clipboard_suggest: None,
+            clipboard_ignored: String::new(),
+            clipboard_disabled: std::env::args().any(|a| a == "--no-clipboard"),
             ui_ctx: cc.egui_ctx.clone(),
         };
         app.rebuild_entries();
+        // 剪贴板提示浮窗需要 egui 上下文：点击浮窗「打开」后唤醒界面线程
+        crate::clipboard::popup_init(cc.egui_ctx.clone());
+        crate::clipboard::monitor_start();
+        crate::clipboard::monitor_set_enabled(app.settings.clipboard_detect && !app.clipboard_disabled);
+        crate::clipboard::monitor_set_dark(app.dark);
         // Windows：系统菜单追加「退出藏器」+ 常驻托盘图标（关闭最小化后仍有退出入口）
         #[cfg(windows)]
         {
@@ -913,6 +959,7 @@ impl App {
         // 调试/演示参数（不写入设置文件）
         let mut demo_cycle: Option<String> = None;
         let mut demo_report: Option<String> = None;
+        let mut demo_video: Option<String> = None;
         for a in std::env::args().skip(1) {
             match a.as_str() {
                 "--view-env" => {
@@ -1224,6 +1271,10 @@ impl App {
                 "--open-add" => app.open_add(),
                 _ if a.starts_with("--demo-edit-cycle=") => demo_cycle = Some(a["--demo-edit-cycle=".len()..].to_string()),
                 _ if a.starts_with("--demo-report=") => demo_report = Some(a["--demo-report=".len()..].to_string()),
+                _ if a.starts_with("--demo-video=") => {
+                    app.view = View::Yunx;
+                    demo_video = Some(a["--demo-video=".len()..].to_string());
+                }
                 _ if a.starts_with("--shot=") => app.shot_path = Some(a["--shot=".len()..].to_string()),
                 _ if a.starts_with("--demo-scroll=") => {
                     // 仅用于截图验证「滚动后固定栏不动」：指定滚动区初始偏移（像素）
@@ -1248,6 +1299,17 @@ impl App {
                     }
                 }
                 "--open-jobs" => app.jobs_open = true,
+                "--demo-jobs" => {
+                    // 仅用于截图验证任务日志的新按钮：伪造运行中 / 暂停 / 已完成 / 失败等状态的任务，不执行、不联网
+                    let dir = std::env::temp_dir().join("softwarehub_demo");
+                    let _ = std::fs::create_dir_all(&dir);
+                    let done_file = dir.join("藏器-Setup-1.19.4.exe");
+                    let partial_file = dir.join("电影级调色预设包.zip");
+                    let _ = std::fs::write(&done_file, vec![0u8; 1024]);
+                    let _ = std::fs::write(&partial_file, vec![0u8; 1024]);
+                    app.jobs.demo_seed(done_file, partial_file);
+                    app.jobs_open = true;
+                }
                 "--open-update" => {
                     app.start_update_check(&cc.egui_ctx);
                 }
@@ -1310,11 +1372,10 @@ impl App {
             let _ = std::fs::write(&rep, lines.join("\n"));
             std::process::exit(0);
         }
-        // 启动时检测剪贴板里的网盘 / GitHub 链接（设置可关闭；截图演示时可加 --no-clipboard）
-        let no_clipboard = std::env::args().any(|a| a == "--no-clipboard");
-        if app.settings.clipboard_detect && !no_clipboard {
-            let ctx2 = cc.egui_ctx.clone();
-            app.poll_clipboard(&ctx2, true);
+        if let Some(url) = demo_video {
+            app.yunx_input = url;
+            let c = cc.egui_ctx.clone();
+            app.yunx_start(&c);
         }
         app.trigger_scan();
         app
@@ -1421,29 +1482,49 @@ impl App {
         out
     }
 
-    /// 读取剪贴板并识别网盘 / GitHub 链接；发现后切到 YunX 解析页并填入文本。
-    /// `from_startup=true` 时即使剪贴板没变也检查一次（启动首次）。
-    fn poll_clipboard(&mut self, ctx: &egui::Context, from_startup: bool) {
-        if !self.settings.clipboard_detect {
+    /// 前台且停在 YunX「解析下载」页时，读取剪贴板并在输入框上方给出建议条（对应 YunX 的
+    /// ResolveScreen ClipboardSuggestCard）；后台右下角浮窗由 `clipboard::monitor_start()` 的独立线程负责，
+    /// 这样主窗口隐藏到托盘时也能持续检测。
+    fn poll_clipboard(&mut self, _ctx: &egui::Context) {
+        if !self.settings.clipboard_detect || self.clipboard_disabled {
+            self.clipboard_suggest = None;
             return;
         }
+        self.clipboard_ignored = crate::clipboard::ignored_text();
         let text = crate::clipboard::read_text();
         let trimmed = text.trim();
         if trimmed.is_empty() {
-            return;
-        }
-        if !from_startup && text == self.last_clipboard {
+            self.last_clipboard = text;
+            self.clipboard_suggest = None;
             return;
         }
         self.last_clipboard = text.clone();
-        let Some(p) = yunx::clipboard_candidate(trimmed) else {
-            return;
-        };
-        self.view = View::Yunx;
-        self.yunx_tab = 0;
-        self.yunx_input = trimmed.to_string();
-        self.yunx_start(ctx);
-        self.toast(format!("检测到剪贴板里的 {} 链接，已填入解析页", p.platform.label()), ToastKind::Ok);
+        let candidate = yunx::clipboard_candidate(trimmed);
+        // 解析页建议条：只在与输入框内容不同、且未被忽略时出现
+        if self.view == View::Yunx
+            && self.yunx_tab == 0
+            && !self.settings_open
+            && !self.add_open
+        {
+            match candidate.as_ref() {
+                Some(p)
+                    if trimmed != self.clipboard_ignored
+                        && !self.yunx_input.contains(&p.url)
+                        && self.yunx_input.trim() != trimmed =>
+                {
+                    self.clipboard_suggest = Some(trimmed.to_string());
+                }
+                _ => {
+                    self.clipboard_suggest = None;
+                }
+            }
+        } else if self
+            .clipboard_suggest
+            .as_deref()
+            .map_or(false, |t| t.trim() != trimmed)
+        {
+            self.clipboard_suggest = None;
+        }
     }
 
     fn rebuild_entries(&mut self) {
@@ -1552,8 +1633,6 @@ impl App {
         self.dark = dark;
         self.pal = pal;
         theme::apply_style(ctx, &self.pal);
-        #[cfg(windows)]
-        crate::winmenu::set_bg(self.pal.bg);
     }
 
     fn toast(&mut self, text: impl Into<String>, kind: ToastKind) {
@@ -2138,6 +2217,26 @@ impl App {
             self.toast("先粘贴分享链接或直链", ToastKind::Warn);
             return;
         }
+        // 网站视频（B 站 / 抖音 / 快手 / 微博 / AcFun / 小红书 / Pixiv）
+        if let Some(link) = video::detect_link(&text) {
+            let pl = link.platform;
+            self.yunx_last_url = link.url.clone();
+            self.yunx_ctx = None;
+            self.yunx_state = YunxUi::Parsing(format!("正在解析{}视频…", pl.label()));
+            let cookie = pl
+                .cookie_key()
+                .map(|k| self.pan_login.get(k))
+                .unwrap_or_default();
+            let (tx, rx) = channel();
+            self.video_rx = Some(rx);
+            let ui = ctx.clone();
+            std::thread::spawn(move || {
+                let res = video::parse_with_cookie(&link, cookie.trim());
+                let _ = tx.send(res);
+                ui.request_repaint();
+            });
+            return;
+        }
         let parsed = yunx::detect(&text);
         match parsed.platform {
             yunx::Platform::Direct | yunx::Platform::GitHub => {
@@ -2211,6 +2310,139 @@ impl App {
 
     fn yunx_submit_spec(&mut self, name: &str, spec: &drive::DlSpec) {
         self.yunx_submit_with_headers(name, &spec.url, spec.headers.clone());
+    }
+
+    /// 提交一个视频平台解析出的媒体（普通直链走多线程分片，HLS 走分片合并）
+    fn video_submit_media(&mut self, m: &video::VideoMedia) {
+        if m.url.trim().is_empty() {
+            self.toast("没有可下载的地址", ToastKind::Warn);
+            return;
+        }
+        if m.is_hls {
+            let prog = DlProgress::new();
+            let fname = if m.file_name.trim().is_empty() {
+                "video.ts".to_string()
+            } else {
+                m.file_name.clone()
+            };
+            self.jobs.submit(
+                format!("YunX 视频 {}", fname),
+                format!("HLS 分片合并 · {}", m.quality),
+                Payload::HlsDownload {
+                    name: fname,
+                    url: m.url.clone(),
+                    headers: m.headers.clone(),
+                    opts: self.settings.download_opts(),
+                },
+                Some(prog),
+            );
+            self.jobs_open = true;
+            return;
+        }
+        let title = format!("YunX 视频 {}", m.file_name);
+        let prog = DlProgress::new();
+        let mirrors = self.settings.active_mirrors();
+        self.jobs.submit(
+            title,
+            format!("视频解析下载 · {}", m.quality),
+            Payload::YunxDownload {
+                name: m.file_name.clone(),
+                url: m.url.clone(),
+                threads: self.settings.threads,
+                mirrors,
+                auto_mirror: self.settings.auto_mirror,
+                headers: m.headers.clone(),
+                opts: self.settings.download_opts(),
+            },
+            Some(prog),
+        );
+        self.jobs_open = true;
+    }
+
+    fn video_open_login(&mut self) {
+        self.video_cookie_bilibili = self.pan_login.get(video::COOKIE_BILIBILI);
+        self.video_cookie_xhs = self.pan_login.get(video::COOKIE_XHS);
+        self.video_cookie_pixiv = self.pan_login.get(video::COOKIE_PIXIV);
+        self.video_login_open = true;
+    }
+
+    fn video_cookie_modal(&mut self, ctx: &egui::Context) {
+        if !self.video_login_open {
+            return;
+        }
+        let pal = self.pal.clone();
+        let mut save = false;
+        let mut cancel = false;
+        let mframe = egui::Frame::new()
+            .fill(pal.panel)
+            .stroke(Stroke::new(1.0, pal.border))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::same(18));
+        let _ = egui::Modal::new(egui::Id::new("video_cookie_modal"))
+            .frame(mframe)
+            .show(ctx, |ui| {
+                ui.set_width(520.0);
+                ui.horizontal(|ui| {
+                    ui.label(bold("视频平台账号（可选）", 17.0, pal.text));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let b = egui::Button::new(bold("×", 18.0, pal.muted))
+                            .fill(Color32::TRANSPARENT)
+                            .stroke(Stroke::NONE)
+                            .corner_radius(CornerRadius::same(6))
+                            .min_size(Vec2::splat(30.0));
+                        if ui.add(b).on_hover_text("关闭").clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                ui.add(
+                    egui::Label::new(reg(
+                        "不登录也能解析 B 站（最高 720P）等公开内容；小红书需要网页 Cookie，B 站登录后可尝试 1080P，Pixiv 登录后可看受限作品。\n获取方式：浏览器登录对应网站 → F12 → 网络请求里复制 Cookie 请求头，粘贴到这里。凭证只保存在本机。",
+                        11.5,
+                        pal.muted,
+                    ))
+                    .wrap(),
+                );
+                ui.add_space(10.0);
+                for (label, hint_txt, val) in [
+                    ("哔哩哔哩 Cookie", "SESSDATA=...; bili_jct=...", &mut self.video_cookie_bilibili),
+                    ("小红书 Cookie", "web_session=...; a1=...", &mut self.video_cookie_xhs),
+                    ("Pixiv Cookie", "PHPSESSID=...", &mut self.video_cookie_pixiv),
+                ] {
+                    ui.label(reg(label, 12.0, pal.text2));
+                    ui.add(
+                        egui::TextEdit::multiline(val)
+                            .desired_rows(2)
+                            .hint_text(hint(hint_txt, &pal))
+                            .desired_width(f32::INFINITY),
+                    );
+                    ui.add_space(6.0);
+                }
+                ui.horizontal(|ui| {
+                    if button(ui, &pal, "保存", Btn::Primary).clicked() {
+                        save = true;
+                    }
+                    if button(ui, &pal, "取消", Btn::Ghost).clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if cancel {
+            self.video_login_open = false;
+            return;
+        }
+        if save {
+            let b = self.video_cookie_bilibili.trim().to_string();
+            let x = self.video_cookie_xhs.trim().to_string();
+            let p = self.video_cookie_pixiv.trim().to_string();
+            self.pan_login.set(video::COOKIE_BILIBILI, &b);
+            self.pan_login.set(video::COOKIE_XHS, &x);
+            self.pan_login.set(video::COOKIE_PIXIV, &p);
+            yunx::save_login(&self.pan_login);
+            self.video_login_open = false;
+            self.toast("视频平台账号已保存", ToastKind::Ok);
+        }
     }
 
     /// 打开已登录平台的个人网盘（根目录）
@@ -3815,12 +4047,63 @@ impl App {
         }
         ScrollArea::vertical().auto_shrink([false; 2]).id_salt("yunx_scroll").show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
+            // 剪贴板建议条（移植 YunX ResolveScreen 的 ClipboardSuggestCard）
+            let mut suggest_paste = false;
+            let mut suggest_ignore = false;
+            if let Some(t) = self.clipboard_suggest.clone() {
+                let p = yunx::detect(&t);
+                let vlink = video::detect_link(&t);
+                let title = match &vlink {
+                    Some(vl) => video::suggest_title(vl),
+                    None => yunx::clipboard_suggest_title(&p.platform),
+                };
+                let mut sub = vlink
+                    .as_ref()
+                    .map(|v| v.url.clone())
+                    .unwrap_or_else(|| p.url.clone());
+                if !p.passcode.is_empty() {
+                    sub.push_str(" · 提取码 ");
+                    sub.push_str(&p.passcode);
+                }
+                settings_card(ui, &pal, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.label(bold(title, 13.5, pal.text));
+                            ui.label(reg("是否粘贴到解析框并开始解析？", 12.0, pal.text2));
+                            if !sub.is_empty() {
+                                ui.label(mono(shorten(&sub, 64), 11.0, pal.muted));
+                            }
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if button(ui, &pal, "粘贴并解析", Btn::Primary).clicked() {
+                                suggest_paste = true;
+                            }
+                            if button(ui, &pal, "忽略", Btn::Ghost).clicked() {
+                                suggest_ignore = true;
+                            }
+                        });
+                    });
+                });
+            }
+            if suggest_paste {
+                if let Some(t) = self.clipboard_suggest.take() {
+                    self.yunx_input = t;
+                    self.yunx_start(ctx);
+                }
+            }
+            if suggest_ignore {
+                if let Some(t) = self.clipboard_suggest.take() {
+                    crate::clipboard::set_ignored(&t);
+                    self.clipboard_ignored = t;
+                }
+            }
             section_title(ui, &pal, "粘贴分享文本或直链");
             settings_card(ui, &pal, |ui| {
                 ui.add(
                     egui::TextEdit::multiline(&mut self.yunx_input)
                         .desired_rows(3)
-                        .hint_text(hint("例如：https://pan.quark.cn/s/xxxx 提取码：abcd\n或：https://github.com/xxx/releases/download/v1.0/app-x64.exe", &pal))
+                        .hint_text(hint("例如：https://pan.quark.cn/s/xxxx 提取码：abcd\n或：https://www.bilibili.com/video/BV... / 抖音 / 快手 / 小红书 / 微博 / AcFun / Pixiv 分享链接", &pal))
                         .desired_width(f32::INFINITY),
                 );
                 ui.add_space(4.0);
@@ -3832,6 +4115,7 @@ impl App {
                         self.yunx_input.clear();
                         self.yunx_state = YunxUi::Idle;
                         self.yunx_ctx = None;
+                        self.video_rx = None;
                     }
                     {
                         let faved = self.yunx_is_fav(&self.yunx_input);
@@ -3842,6 +4126,7 @@ impl App {
                         }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        pill(ui, "7 平台视频", pal.ok_bg, pal.ok);
                         pill(ui, "8 平台网盘", pal.ok_bg, pal.ok);
                         pill(ui, "分享可进文件夹 / 下载 / 转存", pal.ok_bg, pal.ok);
                         pill(ui, "GitHub", pal.ok_bg, pal.ok);
@@ -3857,6 +4142,12 @@ impl App {
                         .clicked()
                         {
                             self.yunx_tab = 1;
+                        }
+                        if button_w(ui, &pal, "视频账号", Btn::Ghost, 92.0)
+                            .on_hover_text("配置 B 站 / 小红书 / Pixiv 网页 Cookie（可选）")
+                            .clicked()
+                        {
+                            self.video_open_login();
                         }
                     });
                 });
@@ -3914,6 +4205,113 @@ impl App {
                             ui.label(reg(format!("保存到 {}", util::short_path(&self.settings.yunx_root(), 48)), 11.5, pal.muted));
                         });
                     });
+                }
+                YunxUi::Video(v) => {
+                    let mut dl_idx: Option<usize> = None;
+                    let mut dl_all = false;
+                    let mut open_u = false;
+                    settings_card(ui, &pal, |ui| {
+                        ui.horizontal(|ui| {
+                            let (bg, fg) = pal.chip[4];
+                            pill(ui, v.platform.label(), bg, fg);
+                            pill(
+                                ui,
+                                if v.medias.iter().all(|m| m.kind == video::MediaKind::Image) { "图文" } else { "视频" },
+                                pal.accent_bg,
+                                pal.accent,
+                            );
+                            ui.add(egui::Label::new(bold(v.title.clone(), 15.0, pal.text)).wrap());
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if !v.author.is_empty() {
+                                ui.label(reg(format!("作者：{}", v.author), 12.0, pal.text2));
+                            }
+                            ui.label(reg(format!("共 {} 项", v.medias.len()), 12.0, pal.muted));
+                            ui.label(reg(
+                                format!("保存到 {}", util::short_path(&self.settings.yunx_root(), 44)),
+                                11.5,
+                                pal.muted,
+                            ));
+                        });
+                        if !v.text.is_empty() && v.text != v.title {
+                            ui.add(
+                                egui::Label::new(reg(shorten(&v.text, 180), 12.0, pal.text2)).wrap(),
+                            );
+                        }
+                        if !v.notice.is_empty() {
+                            ui.add_space(2.0);
+                            ui.label(reg(v.notice.clone(), 11.5, pal.warn));
+                        }
+                        ui.add_space(6.0);
+                        for (i, m) in v.medias.iter().enumerate() {
+                            egui::Frame::new()
+                                .fill(pal.panel_hover)
+                                .corner_radius(CornerRadius::same(6))
+                                .inner_margin(Margin::symmetric(10, 8))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        let is_img = m.kind == video::MediaKind::Image;
+                                        pill(
+                                            ui,
+                                            if is_img { "图片" } else if m.is_hls { "HLS" } else { "视频" },
+                                            if is_img { pal.sky_bg } else { pal.accent_bg },
+                                            if is_img { pal.sky } else { pal.accent },
+                                        );
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = 2.0;
+                                            ui.add(
+                                                egui::Label::new(bold(shorten(&m.file_name, 56), 13.0, pal.text))
+                                                    .truncate(),
+                                            );
+                                            let mut meta = m.quality.clone();
+                                            if m.size > 0 {
+                                                meta.push_str(&format!(" · {}", util::fmt_bytes(m.size as u64)));
+                                            }
+                                            ui.label(reg(meta, 11.5, pal.muted));
+                                        });
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if button_w(ui, &pal, "下载", Btn::Primary, 64.0).clicked() {
+                                                dl_idx = Some(i);
+                                            }
+                                        });
+                                    });
+                                });
+                            ui.add_space(4.0);
+                        }
+                        ui.horizontal(|ui| {
+                            if v.medias.len() > 1 && button(ui, &pal, "全部下载", Btn::Primary).clicked() {
+                                dl_all = true;
+                            }
+                            if button(ui, &pal, "打开原链接 ↗", Btn::Ghost).clicked() {
+                                open_u = true;
+                            }
+                            if v.platform.cookie_key().is_some()
+                                && button(ui, &pal, "视频账号", Btn::Ghost).clicked()
+                            {
+                                self.video_open_login();
+                            }
+                            ui.label(reg(
+                                "下载任务可在右侧任务队列查看进度 / 暂停 / 取消",
+                                11.0,
+                                pal.muted,
+                            ));
+                        });
+                    });
+                    if open_u {
+                        util::open_url(&v.url);
+                    }
+                    if let Some(i) = dl_idx {
+                        if let Some(m) = v.medias.get(i) {
+                            self.video_submit_media(m);
+                        }
+                    }
+                    if dl_all {
+                        for m in &v.medias {
+                            self.video_submit_media(m);
+                        }
+                    }
                 }
                 YunxUi::Share(s) => {
                     self.yunx_share_view(ctx, ui, &pal, s);
@@ -4147,7 +4545,13 @@ impl App {
             l.iter().rev().cloned().collect()
         };
         let running = self.jobs.running_count();
-        let mut cancel_id: Option<Arc<Job>> = None;
+        let paused = self.jobs.paused_count();
+        let any_finished = jobs.iter().any(|j| j.status().is_finished());
+        let mut acts: Vec<(Arc<Job>, JobAct)> = Vec::new();
+        let mut open_dl_dir = false;
+        let mut do_pause_all = false;
+        let mut do_resume_all = false;
+        let mut do_clear_done = false;
         egui::SidePanel::right("jobs_panel")
             .resizable(true)
             .default_width(410.0)
@@ -4164,17 +4568,46 @@ impl App {
                     if running > 0 {
                         pill(ui, &format!("{} 进行中", running), pal.accent_bg, pal.accent);
                     }
+                    if paused > 0 {
+                        pill(ui, &format!("{} 已暂停", paused), pal.warn_bg, pal.warn);
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.add(egui::Button::new(reg("收起", 12.0, pal.muted)).frame(false)).clicked() {
                             self.jobs_open = false;
                         }
-                        if ui.add(egui::Button::new(reg("清空已完成", 12.0, pal.muted)).frame(false)).clicked() {
-                            self.jobs.clear_finished();
-                        }
                     });
                 });
                 ui.label(reg(format!("并发上限 {} · 下载线程 {}", self.settings.concurrency, self.settings.threads), 11.5, pal.muted));
+                // 全局操作条：打开下载目录 / 全部暂停 / 全部开始 / 清空已完成
                 ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                    if job_btn(ui, &pal, "打开下载目录", Btn::Soft, true)
+                        .on_hover_text("在资源管理器中打开下载存放目录")
+                        .clicked()
+                    {
+                        open_dl_dir = true;
+                    }
+                    if job_btn(ui, &pal, "全部暂停", Btn::Warn, running > 0)
+                        .on_hover_text("暂停所有排队中 / 进行中的任务（下载进度会保留）")
+                        .clicked()
+                    {
+                        do_pause_all = true;
+                    }
+                    if job_btn(ui, &pal, "全部开始", Btn::Primary, paused > 0)
+                        .on_hover_text("继续所有已暂停的任务（下载从断点续传）")
+                        .clicked()
+                    {
+                        do_resume_all = true;
+                    }
+                    if job_btn(ui, &pal, "清空已完成", Btn::Ghost, any_finished)
+                        .on_hover_text("只移除已完成 / 失败 / 已取消的任务记录，不删除已下载的文件")
+                        .clicked()
+                    {
+                        do_clear_done = true;
+                    }
+                });
+                ui.add_space(6.0);
                 if jobs.is_empty() {
                     ui.add_space(20.0);
                     ui.label(reg("暂无任务", 12.5, pal.muted));
@@ -4183,13 +4616,16 @@ impl App {
                 ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
                     for job in &jobs {
                         let st = job.status();
+                        let pausing = st == JobStatus::Running && job.pause_requested();
                         let (dot, st_bg, st_fg) = match st {
                             JobStatus::Queued => (pal.muted, pal.panel_hover, pal.muted),
                             JobStatus::Running => (pal.accent, pal.accent_bg, pal.accent),
+                            JobStatus::Paused => (pal.warn, pal.warn_bg, pal.warn),
                             JobStatus::Done => (pal.ok, pal.ok_bg, pal.ok),
                             JobStatus::Failed => (pal.danger, pal.danger_bg, pal.danger),
                             JobStatus::Cancelled => (pal.muted, pal.panel_hover, pal.muted),
                         };
+                        let out_path = job.out_path();
                         egui::Frame::new()
                             .fill(pal.panel)
                             .stroke(Stroke::new(1.0, pal.border))
@@ -4201,25 +4637,21 @@ impl App {
                                     let (r, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
                                     ui.painter().circle_filled(r.center(), 4.5, dot);
                                     ui.label(bold(job.title.clone(), 14.0, pal.text));
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if !st.is_finished() {
-                                            if ui.add(egui::Button::new(reg("取消", 12.0, pal.danger)).frame(false)).clicked() {
-                                                cancel_id = Some(job.clone());
-                                            }
-                                        }
-                                    });
                                 });
                                 ui.label(reg(job.subtitle.clone(), 11.5, pal.muted));
+                                if let Some(p) = &out_path {
+                                    ui.label(reg(format!("保存到：{}", util::short_path(p, 46)), 11.0, pal.muted));
+                                }
                                 ui.horizontal(|ui| {
-                                    pill(ui, st.label(), st_bg, st_fg);
+                                    pill(ui, if pausing { "暂停中…" } else { st.label() }, st_bg, st_fg);
                                     ui.label(reg(format!("创建 {}", job.created), 11.0, pal.muted));
                                     if let Some(f) = job.finished.lock().unwrap().clone() {
                                         ui.label(reg(format!("· 结束 {}", f), 11.0, pal.muted));
                                     }
                                 });
-                                // 进度条
+                                // 进度条（暂停时保留已下载进度可见）
                                 if let Some(p) = &job.progress {
-                                    if matches!(st, JobStatus::Running | JobStatus::Done) {
+                                    if matches!(st, JobStatus::Running | JobStatus::Paused | JobStatus::Done) {
                                         ui.add_space(2.0);
                                         let w = ui.available_width();
                                         progress_bar(ui, &pal, p.fraction(), w);
@@ -4231,9 +4663,74 @@ impl App {
                                     }
                                 }
                                 let summ = job.summary.lock().unwrap().clone();
-                                if !summ.is_empty() && st.is_finished() {
-                                    ui.label(reg(summ, 12.0, if st == JobStatus::Failed { pal.danger } else { pal.text2 }));
+                                if !summ.is_empty() && (st.is_finished() || st == JobStatus::Paused) {
+                                    ui.label(reg(
+                                        summ,
+                                        12.0,
+                                        match st {
+                                            JobStatus::Failed => pal.danger,
+                                            JobStatus::Paused => pal.warn,
+                                            _ => pal.text2,
+                                        },
+                                    ));
                                 }
+                                // 操作按钮：暂停 / 取消 · 开始 / 重试 · 打开 / 打开所在目录 · 删除
+                                ui.add_space(4.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                                    match st {
+                                        JobStatus::Queued | JobStatus::Running => {
+                                            if job_btn(ui, &pal, if pausing { "暂停中…" } else { "暂停" }, Btn::Warn, !pausing).clicked() {
+                                                acts.push((job.clone(), JobAct::Pause));
+                                            }
+                                            if job_btn(ui, &pal, "取消", Btn::Danger, true).clicked() {
+                                                acts.push((job.clone(), JobAct::Cancel));
+                                            }
+                                        }
+                                        JobStatus::Paused => {
+                                            if job_btn(ui, &pal, "开始", Btn::Primary, true).clicked() {
+                                                acts.push((job.clone(), JobAct::Resume));
+                                            }
+                                            if job_btn(ui, &pal, "删除", Btn::Danger, true).clicked() {
+                                                acts.push((job.clone(), JobAct::Remove));
+                                            }
+                                        }
+                                        JobStatus::Done => {
+                                            if let Some(p) = &out_path {
+                                                if p.is_file() {
+                                                    if job_btn(ui, &pal, "打开", Btn::Primary, true)
+                                                        .on_hover_text("用默认程序打开下载好的文件")
+                                                        .clicked()
+                                                    {
+                                                        acts.push((job.clone(), JobAct::Open));
+                                                    }
+                                                }
+                                                if p.parent().map(|d| d.exists()).unwrap_or(false) {
+                                                    if job_btn(ui, &pal, "打开所在目录", Btn::Soft, true)
+                                                        .on_hover_text("在资源管理器中定位该文件")
+                                                        .clicked()
+                                                    {
+                                                        acts.push((job.clone(), JobAct::OpenDir));
+                                                    }
+                                                }
+                                            }
+                                            if job_btn(ui, &pal, "删除", Btn::Danger, true).clicked() {
+                                                acts.push((job.clone(), JobAct::Remove));
+                                            }
+                                        }
+                                        JobStatus::Failed | JobStatus::Cancelled => {
+                                            if job_btn(ui, &pal, "重试", Btn::Primary, true)
+                                                .on_hover_text("重新执行（下载类任务从断点续传）")
+                                                .clicked()
+                                            {
+                                                acts.push((job.clone(), JobAct::Resume));
+                                            }
+                                            if job_btn(ui, &pal, "删除", Btn::Danger, true).clicked() {
+                                                acts.push((job.clone(), JobAct::Remove));
+                                            }
+                                        }
+                                    }
+                                });
                                 let log_vec: Vec<String> = job.logs.lock().unwrap().iter().cloned().collect();
                                 let default_open = st == JobStatus::Running || st == JobStatus::Failed;
                                 egui::CollapsingHeader::new(reg(format!("日志 ({})", log_vec.len()), 11.5, pal.muted))
@@ -4262,8 +4759,127 @@ impl App {
                     }
                 });
             });
-        if let Some(j) = cancel_id {
-            self.jobs.cancel(&j);
+        if open_dl_dir {
+            if let Err(e) = util::open_download_dir() {
+                self.toast(e, ToastKind::Err);
+            }
+        }
+        if do_pause_all {
+            let n = self.jobs.pause_all();
+            self.toast(format!("已暂停 {} 个任务", n), ToastKind::Info);
+        }
+        if do_resume_all {
+            let n = self.jobs.resume_all();
+            self.toast(format!("已开始 {} 个任务", n), ToastKind::Info);
+        }
+        if do_clear_done {
+            self.jobs.clear_finished();
+        }
+        for (job, act) in acts {
+            let title = job.title.clone();
+            match act {
+                JobAct::Pause => {
+                    if self.jobs.pause(&job) {
+                        self.toast(format!("已暂停：{}", title), ToastKind::Info);
+                    }
+                }
+                JobAct::Resume => {
+                    if self.jobs.resume(&job) {
+                        self.toast(format!("已开始：{}", title), ToastKind::Info);
+                    } else {
+                        self.toast("任务正在收尾，请稍后再试", ToastKind::Warn);
+                    }
+                }
+                JobAct::Cancel => {
+                    self.jobs.cancel(&job);
+                }
+                JobAct::Open => match job.out_path() {
+                    Some(p) => {
+                        if let Err(e) = open::that(&p) {
+                            self.toast(format!("无法打开文件：{}", e), ToastKind::Err);
+                        }
+                    }
+                    None => self.toast("找不到该任务对应的文件", ToastKind::Warn),
+                },
+                JobAct::OpenDir => match job.out_path() {
+                    Some(p) => {
+                        if !util::reveal_in_explorer(&p) {
+                            self.toast("无法打开所在目录", ToastKind::Err);
+                        }
+                    }
+                    None => self.toast("找不到该任务对应的文件位置", ToastKind::Warn),
+                },
+                JobAct::Remove => {
+                    let has_file = job.out_path().map(|p| p.exists()).unwrap_or(false);
+                    if has_file {
+                        // 有对应文件：弹确认框让用户选「仅移除记录 / 删除记录和文件」
+                        self.jobs_del_confirm = Some(job);
+                    } else {
+                        self.jobs.remove(&job, false);
+                        self.toast(format!("已删除任务记录：{}", title), ToastKind::Info);
+                    }
+                }
+            }
+        }
+    }
+
+    /// 删除任务的确认弹窗：带下载文件的任务可选仅移除记录或连同文件一起删除
+    fn job_delete_modal(&mut self, ctx: &egui::Context) {
+        let Some(job) = self.jobs_del_confirm.clone() else {
+            return;
+        };
+        let pal = self.pal.clone();
+        let path = job.out_path();
+        let file_exists = path.as_ref().map(|p| p.is_file()).unwrap_or(false);
+        let mut action = 0u8; // 1 = 仅移除记录，2 = 连同文件一起删除，3 = 取消
+        egui::Modal::new(egui::Id::new("job_delete_confirm")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.label(bold("删除任务", 16.0, pal.text));
+            ui.add_space(6.0);
+            ui.label(reg(format!("任务：{}", job.title), 12.5, pal.text2));
+            if let Some(p) = &path {
+                ui.label(reg(format!("文件：{}", util::short_path(p, 54)), 11.5, pal.muted));
+                if file_exists {
+                    ui.add_space(2.0);
+                    ui.label(reg("是否同时删除已下载的文件？未下载完的文件删掉后无法断点续传。", 12.0, pal.muted));
+                }
+            }
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if file_exists {
+                    if button_w(ui, &pal, "删除记录和文件", Btn::Danger, 132.0).clicked() {
+                        action = 2;
+                    }
+                }
+                if button_w(ui, &pal, if file_exists { "仅移除记录" } else { "删除" }, Btn::Soft, 110.0).clicked() {
+                    action = 1;
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if button_w(ui, &pal, "取消", Btn::Ghost, 76.0).clicked() {
+                        action = 3;
+                    }
+                });
+            });
+        });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            action = 3;
+        }
+        match action {
+            1 => {
+                self.jobs.remove(&job, false);
+                self.toast(format!("已删除任务记录：{}", job.title), ToastKind::Info);
+                self.jobs_del_confirm = None;
+            }
+            2 => {
+                self.jobs.remove(&job, true);
+                self.toast(format!("已删除任务及文件：{}", job.title), ToastKind::Info);
+                self.jobs_del_confirm = None;
+            }
+            3 => {
+                self.jobs_del_confirm = None;
+            }
+            _ => {}
         }
     }
 
@@ -5046,10 +5662,13 @@ impl App {
                 ui,
                 pal,
                 "剪贴板分享链接检测",
-                "启动时及窗口不在前台时检测剪贴板，发现网盘 / GitHub 链接自动填入解析页",
+                "主窗口不在前台时检测剪贴板，发现网盘 / GitHub 分享链接在右下角弹窗提示，点「打开」自动解析",
                 |ui| toggle_switch(ui, pal, &mut self.settings.clipboard_detect),
             ) {
                 self.settings.dirty = true;
+                if !self.settings.clipboard_detect {
+                    self.clipboard_suggest = None;
+                }
             }
         });
 
@@ -5684,6 +6303,8 @@ impl App {
         ui.set_width(ui.available_width());
         let mut do_install: Option<(String, String, String, komi::Asset)> = None;
         let mut do_download: Option<(String, String, komi::Asset)> = None;
+        // 「复制链接」：待复制的 (资产文件名, 下载直链)
+        let mut do_copy: Option<(String, String)> = None;
         let cur_plat = komi::current_platform();
 
         // 设置里开启「自动翻译」后：自动翻译简介与 README（幂等；缓存命中优先回填，暂停/已失败会跳过）
@@ -5888,6 +6509,14 @@ impl App {
                                     if button_w(ui, pal, "下载", Btn::Soft, 72.0).clicked() && !busy {
                                         do_download = Some((repo.name.clone(), rel.display_ver(), a.clone()));
                                     }
+                                    let copy_resp = button_w(ui, pal, "复制链接", Btn::Ghost, 80.0);
+                                    if copy_resp.on_hover_text("复制该安装包的下载直链到剪贴板").clicked() {
+                                        if a.url.trim().is_empty() {
+                                            self.toast("该资产没有可复制的下载链接", ToastKind::Warn);
+                                        } else {
+                                            do_copy = Some((a.name.clone(), a.url.clone()));
+                                        }
+                                    }
                                     if a.size > 0 {
                                         ui.label(reg(util::fmt_bytes(a.size), 11.0, pal.muted));
                                     }
@@ -5928,6 +6557,14 @@ impl App {
                                     }
                                     if button_w(ui, pal, "下载", Btn::Soft, 64.0).clicked() && !busy {
                                         do_download = Some((repo.name.clone(), rel.display_ver(), a.clone()));
+                                    }
+                                    let copy_resp = button_w(ui, pal, "复制链接", Btn::Ghost, 72.0);
+                                    if copy_resp.on_hover_text("复制该安装包的下载直链到剪贴板").clicked() {
+                                        if a.url.trim().is_empty() {
+                                            self.toast("该资产没有可复制的下载链接", ToastKind::Warn);
+                                        } else {
+                                            do_copy = Some((a.name.clone(), a.url.clone()));
+                                        }
                                     }
                                     if a.size > 0 {
                                         ui.label(reg(util::fmt_bytes(a.size), 11.0, pal.muted));
@@ -6124,6 +6761,10 @@ impl App {
         }
         if let Some((name, ver, asset)) = do_download {
             self.komi_submit_asset(&repo.full_name, &name, &ver, &asset, true);
+        }
+        if let Some((aname, url)) = do_copy {
+            ctx.copy_text(url);
+            self.toast(format!("已复制下载链接：{}", shorten(&aname, 36)), ToastKind::Ok);
         }
     }
 
@@ -6741,7 +7382,23 @@ impl App {
                         ui.horizontal(|ui| {
                             let (c0, c1) = if logged { (pal.accent, pal.accent_text) } else { pal.chip[2] };
                             cat_chip(ui, &cat_char(p.label), c0, c1, 34.0);
+                            // 右侧按钮组会占用固定宽度（外加与左侧文字列的 1 个间隔）：先预留出来，
+                            // 左侧文字列限制在该宽度内自动换行，避免长描述 / 进度行一直延伸到按钮下面造成重叠。
+                            let gap = ui.spacing().item_spacing.x;
+                            let (reserve, n_btn) = if web_active {
+                                (84.0 + 112.0, 2)
+                            } else if logged {
+                                (60.0 + 92.0, 2)
+                            } else {
+                                let mut w = 92.0;
+                                let mut n = 1;
+                                if web_supported || pwd_supported { w += 88.0; n += 1; }
+                                if web_supported { w += 96.0; n += 1; }
+                                (w, n)
+                            };
+                            let text_w = (ui.available_width() - reserve - gap * n_btn as f32).max(140.0);
                             ui.vertical(|ui| {
+                                ui.set_max_width(text_w);
                                 ui.spacing_mut().item_spacing.y = 3.0;
                                 ui.horizontal(|ui| {
                                     ui.label(bold(p.label, 14.0, pal.text));
@@ -8935,7 +9592,7 @@ impl eframe::App for App {
             if crate::winmenu::take_hide() {
                 hide_to_tray(ctx);
             }
-            // 0.0) 首帧呈现前压住窗口显示，呈现后再显示（消除启动白屏闪烁）
+            // 0.0) 启动显示闸门：前两帧窗口保持隐藏、先让画面交换上屏，第 3 帧再显示（消除启动白屏闪烁）
             if crate::winmenu::startup_tick() {
                 ctx.request_repaint();
             }
@@ -8943,6 +9600,17 @@ impl eframe::App for App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+            // 剪贴板提示浮窗：点了「打开」→ 切到 YunX 解析页、填入链接并自动解析
+            if let Some(t) = crate::clipboard::popup_take_open() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                self.clipboard_suggest = None;
+                self.view = View::Yunx;
+                self.yunx_tab = 0;
+                self.yunx_input = t;
+                self.yunx_start(ctx);
             }
             if crate::winmenu::take_exit() {
                 self.allow_close = true;
@@ -8974,17 +9642,16 @@ impl eframe::App for App {
                 self.refresh_theme(ctx);
             }
         }
-        // 1.5) 后台剪贴板链接检测（主窗口不在前台时，发现网盘 / GitHub 链接自动切到解析页）
+        // 1.5) 后台剪贴板检测：独立线程每 1s 轮询（主窗口隐藏到托盘也生效），
+        // 这里同步开关 / 主题，并在前台停在解析页时更新建议条
+        crate::clipboard::monitor_set_enabled(self.settings.clipboard_detect && !self.clipboard_disabled);
+        crate::clipboard::monitor_set_dark(self.dark);
         if self.settings.clipboard_detect
-            && self.last_clipboard_poll.elapsed() > Duration::from_millis(900)
-            && !self.settings_open
-            && !self.add_open
+            && !self.clipboard_disabled
+            && self.last_clipboard_poll.elapsed() > Duration::from_millis(1000)
         {
             self.last_clipboard_poll = Instant::now();
-            let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
-            if !focused {
-                self.poll_clipboard(ctx, false);
-            }
+            self.poll_clipboard(ctx);
         }
         // 2) 扫描结果
         while let Ok(data) = self.scan_rx.try_recv() {
@@ -9377,6 +10044,31 @@ impl eframe::App for App {
                 }
             }
         }
+        // 视频平台后台解析结果
+        let vres = self.video_rx.as_ref().and_then(|rx| match rx.try_recv() {
+            Ok(v) => Some(Some(v)),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(None),
+        });
+        if let Some(res) = vres {
+            self.video_rx = None;
+            match res {
+                Some(Ok(r)) => {
+                    let n = r.medias.len();
+                    self.yunx_state = YunxUi::Video(r);
+                    self.toast(format!("视频解析成功，共 {} 项可下载", n), ToastKind::Ok);
+                }
+                Some(Err(e)) => {
+                    let label = video::detect_link(&self.yunx_input)
+                        .map(|l| l.platform.label())
+                        .unwrap_or("视频");
+                    self.yunx_state = YunxUi::Error(format!("{} 解析失败：{}", label, e));
+                }
+                None => {
+                    self.yunx_state = YunxUi::Error("视频解析线程意外结束，请重试".into());
+                }
+            }
+        }
         // 网盘 / 分享后台消息
         let mut dmsgs: Vec<DriveMsg> = Vec::new();
         let mut ddisc = false;
@@ -9480,29 +10172,38 @@ impl eframe::App for App {
                 },
             }
         }
-        // 4) 任务完成事件 → toast
-        let events: Vec<(u64, bool)> = {
+        // 4) 任务完成 / 暂停事件 → toast
+        let events: Vec<crate::jobs::JobEvent> = {
             let mut ev = self.jobs.events.lock().unwrap();
             ev.drain(..).collect()
         };
-        for (id, ok) in events {
+        for evt in events {
+            let id = evt.id;
             let title = {
                 let l = self.jobs.list.lock().unwrap();
-                l.iter().find(|j| j.id == id).map(|j| j.title.clone()).unwrap_or_else(|| "任务".into())
+                l.iter().find(|j| j.id == id).map(|j| j.title.clone())
             };
-            if ok {
-                self.toast(format!("完成：{}", title), ToastKind::Ok);
-                if let Some(pos) = self.komi_pending.iter().position(|(jid, _)| *jid == id) {
-                    let (_, item) = self.komi_pending.remove(pos);
-                    self.komi_file
-                        .installed
-                        .retain(|x| !x.full_name.eq_ignore_ascii_case(&item.full_name));
-                    self.komi_file.installed.push(item);
-                    komi::save(&self.komi_file);
+            // 任务已被用户删除：不再提示
+            let Some(title) = title else { continue };
+            match evt.outcome {
+                crate::jobs::JobOutcome::Done => {
+                    self.toast(format!("完成：{}", title), ToastKind::Ok);
+                    if let Some(pos) = self.komi_pending.iter().position(|(jid, _)| *jid == id) {
+                        let (_, item) = self.komi_pending.remove(pos);
+                        self.komi_file
+                            .installed
+                            .retain(|x| !x.full_name.eq_ignore_ascii_case(&item.full_name));
+                        self.komi_file.installed.push(item);
+                        komi::save(&self.komi_file);
+                    }
                 }
-            } else {
-                self.komi_pending.retain(|(jid, _)| *jid != id);
-                self.toast(format!("未成功：{}（详见任务日志）", title), ToastKind::Err);
+                crate::jobs::JobOutcome::Paused => {
+                    self.toast(format!("已暂停：{}", title), ToastKind::Info);
+                }
+                crate::jobs::JobOutcome::Failed => {
+                    self.komi_pending.retain(|(jid, _)| *jid != id);
+                    self.toast(format!("未成功：{}（详见任务日志）", title), ToastKind::Err);
+                }
             }
         }
         // 5) 清理过期 toast
@@ -9513,6 +10214,10 @@ impl eframe::App for App {
         self.sidebar(ctx);
         self.topbar(ctx);
         self.jobs_panel(ctx);
+        self.job_delete_modal(ctx);
+        if self.video_login_open {
+            self.video_cookie_modal(ctx);
+        }
         self.central(ctx);
         if self.add_open {
             self.add_modal(ctx);
@@ -9525,10 +10230,6 @@ impl eframe::App for App {
         }
         close_confirm(self, ctx);
         self.toasts_ui(ctx);
-
-        // 启动显示闸门：第 2 帧 UI 构建完毕、即将绘制前显示窗口（消除启动白屏闪烁）
-        #[cfg(windows)]
-        crate::winmenu::startup_before_paint();
 
         let busy = self.scanning
             || self.jobs.running_count() > 0

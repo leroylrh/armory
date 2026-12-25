@@ -132,11 +132,14 @@ pub fn detect(text: &str) -> Parsed {
         Platform::Guangya
     } else if host.contains("bilibili.com")
         || host.contains("b23.tv")
+        || host.contains("bili2233.cn")
         || host.contains("douyin.com")
         || host.contains("iesdouyin.com")
         || host.contains("xiaohongshu.com")
         || host.contains("xhslink.com")
+        || host.contains("xhslink.cn")
         || host.contains("weibo.com")
+        || host.contains("weibo.cn")
         || host.contains("kuaishou.com")
         || host.contains("acfun.cn")
         || host.contains("pixiv.net")
@@ -937,11 +940,64 @@ pub fn clipboard_candidate(text: &str) -> Option<Parsed> {
             | Platform::Xunlei
             | Platform::Guangya
             | Platform::GitHub
+            | Platform::Video
     );
     if hit && !p.url.is_empty() {
         Some(p)
     } else {
         None
+    }
+}
+
+/// 剪贴板提示浮窗用的平台简称（对齐 YunX 的「发现「夸克」网盘分享链接」文案）
+pub fn clipboard_short_name(p: &Platform) -> &'static str {
+    use Platform::*;
+    match p {
+        Quark => "夸克",
+        Uc => "UC",
+        Lanzou => "蓝奏云",
+        Baidu => "百度",
+        Pan115 => "115",
+        Pan123 => "123",
+        Pan139 => "139",
+        Xunlei => "迅雷",
+        Guangya => "光鸭",
+        GitHub => "GitHub",
+        Video => "视频",
+        other => other.label(),
+    }
+}
+
+pub fn clipboard_popup_title(p: &Platform) -> String {
+    match p {
+        Platform::GitHub => "发现 GitHub 分享链接".to_string(),
+        _ => format!("发现「{}」网盘分享链接", clipboard_short_name(p)),
+    }
+}
+
+pub fn clipboard_suggest_title(p: &Platform) -> String {
+    match p {
+        Platform::GitHub => "检测到 GitHub 分享链接".to_string(),
+        _ => format!("检测到「{}」分享链接", clipboard_short_name(p)),
+    }
+}
+
+/// 浮窗左侧徽标字（1–3 个字符，保证在 36px 方块内完整显示）
+pub fn clipboard_badge(p: &Platform) -> &'static str {
+    use Platform::*;
+    match p {
+        Quark => "夸",
+        Uc => "UC",
+        Lanzou => "蓝",
+        Baidu => "百",
+        Pan115 => "115",
+        Pan123 => "123",
+        Pan139 => "139",
+        Xunlei => "迅",
+        Guangya => "光",
+        GitHub => "GH",
+        Video => "视",
+        _ => "链",
     }
 }
 
@@ -1214,6 +1270,9 @@ pub fn download_resume_opts(
                             loop {
                                 if stop.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
                                     good = false;
+                                    break;
+                                }
+                                if pos > end {
                                     break;
                                 }
                                 let want = ((end - pos + 1) as usize).min(buf.len());

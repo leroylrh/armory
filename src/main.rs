@@ -12,6 +12,7 @@ mod state;
 mod theme;
 mod ui;
 mod util;
+mod video;
 mod weblogin;
 mod yunx;
 #[cfg(windows)]
@@ -25,6 +26,84 @@ fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--selftest") {
         run_selftest(&args);
+        return Ok(());
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--video-test") {
+        // 调试 / 自检：不打开界面，直接解析一个视频分享链接并输出结果
+        let input = args.get(pos + 1).cloned().unwrap_or_default();
+        match video::parse_text(&input) {
+            Ok(r) => {
+                println!("OK platform={} title={}", r.platform.label(), r.title);
+                println!("author={} cover={}", r.author, r.cover);
+                println!("url={}", r.url);
+                println!("notice={}", r.notice);
+                for (i, m) in r.medias.iter().enumerate() {
+                    let u: String = m.url.chars().take(140).collect();
+                    println!(
+                        "media[{}] kind={:?} quality={} file={} size={} hls={} url={}",
+                        i, m.kind, m.quality, m.file_name, m.size, m.is_hls, u
+                    );
+                }
+                if let Ok(dir) = std::env::var("VIDEO_TEST_OUT") {
+                    let mut out = format!("title={}\nauthor={}\nurl={}\ncover={}\n", r.title, r.author, r.url, r.cover);
+                    for m in &r.medias {
+                        out.push_str(&format!("{}\n{}\n{}\n", m.file_name, m.quality, m.url));
+                    }
+                    let _ = std::fs::write(dir, out);
+                }
+            }
+            Err(e) => {
+                println!("ERR {}", e);
+                if let Ok(dir) = std::env::var("VIDEO_TEST_OUT") {
+                    let _ = std::fs::write(dir, format!("ERR {}", e));
+                }
+            }
+        }
+        return Ok(());
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--video-download-test") {
+        // 调试 / 自检：解析并实际下载第一个媒体（仅用于验证下载链路）
+        let input = args.get(pos + 1).cloned().unwrap_or_default();
+        let out_dir = args
+            .iter()
+            .position(|a| a == "--out-dir")
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("video_dl_test"));
+        let _ = std::fs::create_dir_all(&out_dir);
+        let res = (|| -> Result<String, String> {
+            let r = video::parse_text(&input)?;
+            let m = r.medias.first().ok_or_else(|| "没有可下载媒体".to_string())?;
+            let dest = out_dir.join(&m.file_name);
+            let _ = std::fs::remove_file(&dest);
+            let prog = download::DlProgress::new();
+            let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let opts = model::DownloadOpts::default();
+            if m.is_hls {
+                video::download_hls(&m.url, &m.headers, &dest, &prog, &cancel, &opts)?;
+            } else {
+                let agent = download::new_agent();
+                let cands = download::candidates_for(&m.url, &[]);
+                yunx::download_resume_opts(&agent, &cands, &dest, 4, &prog, &cancel, &m.headers, &opts)?;
+            }
+            let size = std::fs::metadata(&dest).map(|x| x.len()).unwrap_or(0);
+            let mut head = [0u8; 16];
+            let mut f = std::fs::File::open(&dest).map_err(|e| e.to_string())?;
+            use std::io::Read;
+            let n = f.read(&mut head).unwrap_or(0);
+            let hex: String = head[..n].iter().map(|b| format!("{:02x}", b)).collect();
+            Ok(format!(
+                "OK file={} size={} head={}",
+                dest.display(),
+                size,
+                hex
+            ))
+        })();
+        match res {
+            Ok(s) => println!("{}", s),
+            Err(e) => println!("ERR {}", e),
+        }
         return Ok(());
     }
     if args.iter().any(|a| a == "--check-update") {
@@ -351,6 +430,38 @@ fn run_selftest(args: &[String]) {
         }
         let _ = std::fs::remove_file(&dest);
         let _ = std::fs::remove_file(&mpath);
+
+        // 任务队列「暂停 / 全部暂停 / 全部开始 / 删除」状态机自检（用 ping 模拟耗时任务，不涉及下载）
+        {
+            let rescan = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let js = jobs::Jobs::new(2, rescan);
+            let line = "ping -n 12 127.0.0.1 >nul".to_string();
+            let j1 = js.submit("selftest-job-1", "cmd", jobs::Payload::Cmd { line: line.clone() }, None);
+            let j2 = js.submit("selftest-job-2", "cmd", jobs::Payload::Cmd { line }, None);
+            let tw = std::time::Instant::now();
+            while !(j1.status() == jobs::JobStatus::Running && j2.status() == jobs::JobStatus::Running) && tw.elapsed().as_secs() < 5 {
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+            let before = (j1.status(), j2.status());
+            let np = js.pause_all();
+            let tw = std::time::Instant::now();
+            while !(j1.status() == jobs::JobStatus::Paused && j2.status() == jobs::JobStatus::Paused) && tw.elapsed().as_secs() < 6 {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            let paused = (j1.status(), j2.status(), j1.summary.lock().unwrap().clone());
+            let nr = js.resume_all();
+            let tw = std::time::Instant::now();
+            while !(j1.status().is_finished() && j2.status().is_finished()) && tw.elapsed().as_secs() < 20 {
+                std::thread::sleep(std::time::Duration::from_millis(80));
+            }
+            let done = (j1.status(), j2.status());
+            let removed = js.remove(&j1, false);
+            let left = js.list.lock().unwrap().len();
+            log(format!(
+                "jobs pause/resume: before={:?} pause_all={} paused={:?} resume_all={} after={:?} remove={} left={}",
+                before, np, paused, nr, done, removed, left
+            ));
+        }
     }
 
     // 5) 主题

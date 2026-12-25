@@ -5,6 +5,7 @@ use crate::util::{fmt_bytes, fmt_speed, now_hm, strip_ansi, CREATE_NO_WINDOW};
 use std::collections::{HashSet, VecDeque};
 use std::io::Read;
 use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -15,6 +16,7 @@ use std::time::Duration;
 pub enum JobStatus {
     Queued,
     Running,
+    Paused,
     Done,
     Failed,
     Cancelled,
@@ -25,6 +27,7 @@ impl JobStatus {
         match self {
             JobStatus::Queued => "排队中",
             JobStatus::Running => "进行中",
+            JobStatus::Paused => "已暂停",
             JobStatus::Done => "已完成",
             JobStatus::Failed => "失败",
             JobStatus::Cancelled => "已取消",
@@ -35,6 +38,7 @@ impl JobStatus {
     }
 }
 
+#[derive(Clone)]
 pub enum Payload {
     Winget { args: Vec<String> },
     Cmd { line: String },
@@ -70,6 +74,39 @@ pub enum Payload {
         headers: Vec<(String, String)>,
         opts: DownloadOpts,
     },
+    /// 视频平台 HLS（m3u8）分片合并下载，保存为 .ts
+    HlsDownload {
+        name: String,
+        url: String,
+        headers: Vec<(String, String)>,
+        opts: DownloadOpts,
+    },
+}
+
+impl Payload {
+    pub fn is_download(&self) -> bool {
+        matches!(
+            self,
+            Payload::GhDownload { .. }
+                | Payload::UrlDownload { .. }
+                | Payload::YunxDownload { .. }
+                | Payload::HlsDownload { .. }
+        )
+    }
+}
+
+/// 任务结束事件（由 UI 取走做 toast / 刷新）
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum JobOutcome {
+    Done,
+    Failed,
+    Paused,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct JobEvent {
+    pub id: u64,
+    pub outcome: JobOutcome,
 }
 
 pub struct Job {
@@ -79,11 +116,18 @@ pub struct Job {
     pub status: Mutex<JobStatus>,
     pub logs: Mutex<VecDeque<String>>,
     pub progress: Option<Arc<DlProgress>>,
+    /// 取消 / 暂停信号（下载器轮询此标志；暂停时同时置 cancel + paused）
     pub cancel: Arc<AtomicBool>,
+    /// 用户点了「暂停」：worker 收尾后任务记为 Paused（可继续），而不是 Cancelled / Failed
+    pub paused: AtomicBool,
+    /// 是否有 worker 正在执行该任务（防止暂停收尾期间被立即重新入队造成两个 worker 同时跑）
+    exec: AtomicBool,
     payload: Mutex<Option<Payload>>,
     pub created: String,
     pub finished: Mutex<Option<String>>,
     pub summary: Mutex<String>,
+    /// 下载类任务的保存路径（下载地址解析出文件名后写入）
+    out_path: Mutex<Option<PathBuf>>,
 }
 
 impl Job {
@@ -104,6 +148,33 @@ impl Job {
     pub fn status(&self) -> JobStatus {
         *self.status.lock().unwrap()
     }
+    /// 正在执行且已请求暂停（收尾中）
+    pub fn pause_requested(&self) -> bool {
+        self.paused.load(Ordering::Relaxed)
+    }
+    pub fn set_out_path(&self, p: &Path) {
+        if let Ok(mut g) = self.out_path.lock() {
+            *g = Some(p.to_path_buf());
+        }
+    }
+    pub fn out_path(&self) -> Option<PathBuf> {
+        self.out_path.lock().ok().and_then(|g| g.clone())
+    }
+    fn is_download(&self) -> bool {
+        self.payload
+            .lock()
+            .ok()
+            .and_then(|p| p.as_ref().map(|x| x.is_download()))
+            .unwrap_or(false)
+    }
+}
+
+/// worker 执行权守卫：离开作用域时释放
+struct ExecGuard<'a>(&'a AtomicBool);
+impl Drop for ExecGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 pub struct Jobs {
@@ -113,8 +184,8 @@ pub struct Jobs {
     pub concurrency: AtomicUsize,
     active: AtomicUsize,
     next_id: AtomicU64,
-    /// 已结束任务事件（job id, 是否成功），由 UI 取走做 toast/刷新
-    pub events: Mutex<VecDeque<(u64, bool)>>,
+    /// 已结束 / 已暂停任务事件，由 UI 取走做 toast/刷新
+    pub events: Mutex<VecDeque<JobEvent>>,
     pub rescan: Arc<AtomicBool>,
 }
 
@@ -150,10 +221,13 @@ impl Jobs {
             logs: Mutex::new(VecDeque::new()),
             progress,
             cancel: Arc::new(AtomicBool::new(false)),
+            paused: AtomicBool::new(false),
+            exec: AtomicBool::new(false),
             payload: Mutex::new(Some(payload)),
             created: now_hm(),
             finished: Mutex::new(None),
             summary: Mutex::new(String::new()),
+            out_path: Mutex::new(None),
         });
         job.log(format!("任务已创建: {}", job.title));
         self.list.lock().unwrap().push(job.clone());
@@ -163,7 +237,9 @@ impl Jobs {
     }
 
     pub fn cancel(&self, job: &Arc<Job>) {
-        job.cancel.store(true, Ordering::Relaxed);
+        job.cancel.store(true, Ordering::SeqCst);
+        // 取消优先于暂停：清掉暂停标记，worker 收尾时按「已取消」处理
+        job.paused.store(false, Ordering::SeqCst);
         let st = job.status();
         if st == JobStatus::Queued {
             if let Ok(mut q) = self.queue.lock() {
@@ -172,11 +248,119 @@ impl Jobs {
             *job.status.lock().unwrap() = JobStatus::Cancelled;
             *job.finished.lock().unwrap() = Some(now_hm());
             job.log("已取消（尚未开始）");
-            if let Ok(mut ev) = self.events.lock() {
-                ev.push_back((job.id, false));
-            }
+            self.push_event(job.id, JobOutcome::Failed);
+        } else if st == JobStatus::Paused {
+            // 暂停中的任务没有 worker 在跑，直接落状态
+            *job.status.lock().unwrap() = JobStatus::Cancelled;
+            *job.finished.lock().unwrap() = Some(now_hm());
+            job.log("已取消（已暂停的任务不再继续）");
+            self.push_event(job.id, JobOutcome::Failed);
         } else if st == JobStatus::Running {
             job.log("正在取消…");
+        }
+    }
+
+    /// 暂停任务：排队中 → 直接移出队列记为已暂停；进行中 → 通知 worker 收尾（保留下载进度）
+    pub fn pause(&self, job: &Arc<Job>) -> bool {
+        let st = job.status();
+        match st {
+            JobStatus::Queued => {
+                if job.paused.swap(true, Ordering::SeqCst) {
+                    return false;
+                }
+                // 同时置 cancel：防止 worker 刚把任务从队列取出还没开跑时漏判
+                job.cancel.store(true, Ordering::SeqCst);
+                if let Ok(mut q) = self.queue.lock() {
+                    q.retain(|j| j.id != job.id);
+                }
+                *job.status.lock().unwrap() = JobStatus::Paused;
+                job.log("已暂停（尚未开始，点击「开始」继续）");
+                self.push_event(job.id, JobOutcome::Paused);
+                true
+            }
+            JobStatus::Running => {
+                if job.paused.swap(true, Ordering::SeqCst) {
+                    return false;
+                }
+                job.cancel.store(true, Ordering::SeqCst);
+                job.log(if job.is_download() { "正在暂停…（已下载部分会保留，可断点续传）" } else { "正在暂停…" });
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// 开始 / 继续任务：已暂停、已取消、已失败的任务重新入队；下载类任务自动从断点续传
+    pub fn resume(&self, job: &Arc<Job>) -> bool {
+        // 上一轮 worker 还在收尾时不能重复入队
+        if job.exec.load(Ordering::SeqCst) {
+            return false;
+        }
+        let prev = job.status();
+        if !matches!(prev, JobStatus::Paused | JobStatus::Cancelled | JobStatus::Failed) {
+            return false;
+        }
+        {
+            let mut g = job.status.lock().unwrap();
+            if !matches!(*g, JobStatus::Paused | JobStatus::Cancelled | JobStatus::Failed) {
+                return false;
+            }
+            *g = JobStatus::Queued;
+        }
+        job.cancel.store(false, Ordering::SeqCst);
+        job.paused.store(false, Ordering::SeqCst);
+        if let Some(p) = &job.progress {
+            p.reset();
+        }
+        *job.finished.lock().unwrap() = None;
+        *job.summary.lock().unwrap() = String::new();
+        job.log(match prev {
+            JobStatus::Paused if job.is_download() => "继续执行（从断点接着下）",
+            JobStatus::Paused => "继续执行",
+            _ => "重新开始执行",
+        });
+        self.queue.lock().unwrap().push_back(job.clone());
+        self.cv.notify_all();
+        true
+    }
+
+    /// 全部暂停：所有排队中 / 进行中的任务
+    pub fn pause_all(&self) -> usize {
+        let jobs: Vec<Arc<Job>> = self.list.lock().unwrap().clone();
+        jobs.iter().filter(|j| self.pause(j)).count()
+    }
+
+    /// 全部开始：所有已暂停的任务
+    pub fn resume_all(&self) -> usize {
+        let jobs: Vec<Arc<Job>> = self.list.lock().unwrap().clone();
+        jobs.iter()
+            .filter(|j| j.status() == JobStatus::Paused && self.resume(j))
+            .count()
+    }
+
+    /// 删除任务记录；`delete_file=true` 时同时删除已下载的文件（含 .shxmeta 断点信息）
+    pub fn remove(&self, job: &Arc<Job>, delete_file: bool) -> bool {
+        let st = job.status();
+        if st == JobStatus::Queued || st == JobStatus::Running {
+            self.cancel(job);
+        } else if st == JobStatus::Paused {
+            job.cancel.store(true, Ordering::SeqCst);
+        }
+        if delete_file {
+            if let Some(p) = job.out_path() {
+                let _ = std::fs::remove_file(&p);
+                let _ = std::fs::remove_file(meta_path_of(&p));
+            }
+        }
+        let mut l = self.list.lock().unwrap();
+        let before = l.len();
+        l.retain(|j| j.id != job.id);
+        l.len() != before
+    }
+
+    fn push_event(&self, id: u64, outcome: JobOutcome) {
+        if let Ok(mut ev) = self.events.lock() {
+            ev.push_back(JobEvent { id, outcome });
         }
     }
 
@@ -196,6 +380,97 @@ impl Jobs {
             .iter()
             .filter(|j| matches!(j.status(), JobStatus::Running | JobStatus::Queued))
             .count()
+    }
+
+    pub fn paused_count(&self) -> usize {
+        self.list.lock().unwrap().iter().filter(|j| j.status() == JobStatus::Paused).count()
+    }
+
+    /// 仅用于 `--demo-jobs` 截图验证：塞入几条不同状态的演示任务（不会真正执行、不联网）
+    pub fn demo_seed(&self, done_file: PathBuf, partial_file: PathBuf) {
+        let mk = |title: &str,
+                  subtitle: &str,
+                  st: JobStatus,
+                  summary: &str,
+                  out: Option<PathBuf>,
+                  logs: &[&str],
+                  prog: Option<Arc<DlProgress>>|
+         -> Arc<Job> {
+            let job = Arc::new(Job {
+                id: self.next_id.fetch_add(1, Ordering::Relaxed),
+                title: title.into(),
+                subtitle: subtitle.into(),
+                status: Mutex::new(st),
+                logs: Mutex::new(VecDeque::new()),
+                progress: prog,
+                cancel: Arc::new(AtomicBool::new(false)),
+                paused: AtomicBool::new(false),
+                exec: AtomicBool::new(false),
+                payload: Mutex::new(Some(Payload::Cmd { line: "demo".into() })),
+                created: "10:00:00".into(),
+                finished: Mutex::new(if st.is_finished() { Some("10:01:00".into()) } else { None }),
+                summary: Mutex::new(summary.into()),
+                out_path: Mutex::new(out),
+            });
+            for l in logs {
+                job.log(*l);
+            }
+            job
+        };
+        let prog = |done: u64, total: u64, msg: &str| -> Option<Arc<DlProgress>> {
+            let p = DlProgress::new();
+            p.total.store(total, Ordering::Relaxed);
+            p.done.store(done, Ordering::Relaxed);
+            p.set_msg(msg);
+            Some(p)
+        };
+        let mut l = self.list.lock().unwrap();
+        // 列表在 UI 里倒序展示，这里按「最想看到的状态放最后」
+        l.push(mk(
+            "修复 Maven",
+            "env-maven",
+            JobStatus::Done,
+            "已修复 2 处",
+            None,
+            &["MAVEN_HOME 已写入", "PATH 已写入"],
+            None,
+        ));
+        l.push(mk(
+            "安装 OBS Studio",
+            "winget install --id OBSProject.OBSStudio -e",
+            JobStatus::Failed,
+            "winget 退出码 -1978335189（未找到匹配的包）",
+            None,
+            &["winget install --id OBSProject.OBSStudio -e", "未找到与输入条件匹配的程序包"],
+            None,
+        ));
+        l.push(mk(
+            "YunX 下载 电影级调色预设包.zip",
+            "分片并发 + 断点续传 · 8 线程 · 2 个镜像",
+            JobStatus::Paused,
+            "已暂停（进度已保留，点击「开始」可断点续传）",
+            Some(partial_file.clone()),
+            &["下载地址: https://example.invalid/pack.zip", "开始下载", "正在暂停…（已下载部分会保留，可断点续传）", "[已暂停] 已暂停（进度已保留，点击「开始」可断点续传）"],
+            prog(60_000_000, 100_000_000, "总大小 95.4 MB · 8 线程 · Range 分片（可断点续传） · 2 候选通道"),
+        ));
+        l.push(mk(
+            "下载 LocalSend-2.1.0-windows-x86-64.exe",
+            "GitHub 多线程下载 · 8 线程 · 3 个镜像",
+            JobStatus::Running,
+            "",
+            Some(partial_file.clone()),
+            &["查询最新 release: localsend/localsend", "找到资产: LocalSend-2.1.0-windows-x86-64.exe (48.2 MB)", "保存到: 下载目录", "开始下载"],
+            prog(21_000_000, 48_200_000, "总大小 46.0 MB · 8 线程 · Range 分片（可断点续传） · 3 候选通道"),
+        ));
+        l.push(mk(
+            "更新 藏器 v1.19.4",
+            "Gitee Release 多线程下载 · 8 线程 · 藏器-Setup-1.19.4.exe",
+            JobStatus::Done,
+            "下载完成并已启动安装: 藏器-Setup-1.19.4.exe",
+            Some(done_file),
+            &["下载地址: https://gitee.com/...", "下载完成: 5.4 MB · 用时 1.2s", "启动安装程序"],
+            prog(5_640_000, 5_640_000, "总大小 5.4 MB · 8 线程 · Range 分片（可断点续传）"),
+        ));
     }
 
     fn worker_loop(&self) {
@@ -234,12 +509,18 @@ impl Jobs {
     }
 
     fn run_job(&self, job: &Arc<Job>) {
-        if job.cancel.load(Ordering::Relaxed) {
+        // 同一任务同一时间只允许一个 worker 执行
+        if job.exec.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let _exec_guard = ExecGuard(&job.exec);
+        if job.cancel.load(Ordering::SeqCst) {
             return;
         }
         *job.status.lock().unwrap() = JobStatus::Running;
         job.log("开始执行");
-        let payload = job.payload.lock().unwrap().take();
+        // 克隆而不是 take：保留任务内容，暂停 / 失败 / 取消后可再次「开始」
+        let payload = job.payload.lock().unwrap().clone();
         let result: Result<String, String> = match payload {
             Some(Payload::Winget { args }) => run_winget(job, &args),
             Some(Payload::Cmd { line }) => run_cmd(job, &line),
@@ -272,22 +553,48 @@ impl Jobs {
             Some(Payload::YunxDownload { name, url, threads, mirrors, auto_mirror, headers, opts }) => {
                 run_yunx_download(job, &name, &url, threads, &mirrors, auto_mirror, &headers, &opts)
             }
+            Some(Payload::HlsDownload { name, url, headers, opts }) => {
+                run_hls_download(job, &name, &url, &headers, &opts)
+            }
             None => Err("任务内容为空".into()),
         };
-        let was_cancelled = job.cancel.load(Ordering::Relaxed);
-        let (st, summ) = match result {
-            Ok(s) => (if was_cancelled { JobStatus::Cancelled } else { JobStatus::Done }, s),
-            Err(e) => (if was_cancelled { JobStatus::Cancelled } else { JobStatus::Failed }, e),
+        let was_paused = job.paused.load(Ordering::SeqCst);
+        let was_cancelled = job.cancel.load(Ordering::SeqCst) || was_paused;
+        let (st, summ) = if was_paused {
+            // 暂停：保留已下载的进度（.shxmeta），点击「开始」继续
+            let s = if job.is_download() {
+                "已暂停（进度已保留，点击「开始」可断点续传）".to_string()
+            } else {
+                "已暂停（点击「开始」继续）".to_string()
+            };
+            (JobStatus::Paused, s)
+        } else {
+            match result {
+                Ok(s) => (if was_cancelled { JobStatus::Cancelled } else { JobStatus::Done }, s),
+                Err(e) => (if was_cancelled { JobStatus::Cancelled } else { JobStatus::Failed }, e),
+            }
         };
         *job.summary.lock().unwrap() = summ.clone();
         *job.status.lock().unwrap() = st;
-        *job.finished.lock().unwrap() = Some(now_hm());
-        job.log(format!("[{}] {}", st.label(), summ));
-        self.rescan.store(true, Ordering::Relaxed);
-        if let Ok(mut ev) = self.events.lock() {
-            ev.push_back((job.id, st == JobStatus::Done));
+        if st != JobStatus::Paused {
+            *job.finished.lock().unwrap() = Some(now_hm());
         }
+        job.log(format!("[{}] {}", st.label(), summ));
+        if st != JobStatus::Paused {
+            self.rescan.store(true, Ordering::Relaxed);
+        }
+        let outcome = match st {
+            JobStatus::Done => JobOutcome::Done,
+            JobStatus::Paused => JobOutcome::Paused,
+            _ => JobOutcome::Failed,
+        };
+        self.push_event(job.id, outcome);
     }
+}
+
+/// 断点续传的进度文件路径（与 yunx::meta_path 保持一致）
+fn meta_path_of(dest: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.shxmeta", dest.display()))
 }
 
 /// 读取子进程输出并逐行写入任务日志，同时支持取消
@@ -443,6 +750,7 @@ fn run_gh_download(
     };
     let dir = crate::util::download_root();
     let dest = dir.join(&asset.name);
+    job.set_out_path(&dest);
     job.log(format!(
         "保存到: {} · {} 线程 · 失败重试 {} 次{}",
         dest.display(),
@@ -458,7 +766,7 @@ fn run_gh_download(
         prog.total.store(asset.size, Ordering::Relaxed);
     }
     crate::yunx::download_resume_opts(&agent, &ordered, &dest, threads.clamp(1, 32), &prog, &job.cancel, &[], opts)?;
-    let el = prog.start.elapsed().as_secs_f64().max(0.001);
+    let el = prog.elapsed().as_secs_f64().max(0.001);
     let size = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(asset.size);
     let avg = size as f64 / el;
     job.log(format!(
@@ -517,6 +825,7 @@ fn run_url_download(
     };
     let dir = crate::util::download_root();
     let dest = dir.join(&fname);
+    job.set_out_path(&dest);
     job.log(format!(
         "保存到: {} · {} 线程 · 失败重试 {} 次{}",
         dest.display(),
@@ -539,7 +848,7 @@ fn run_url_download(
     job.log(format!("候选通道 {} 个: {}", ordered.len(), ordered.join(", ")));
     let prog = job.progress.clone().unwrap_or_else(DlProgress::new);
     crate::yunx::download_resume_opts(&agent, &ordered, &dest, threads.clamp(1, 32), &prog, &job.cancel, &[], opts)?;
-    let el = prog.start.elapsed().as_secs_f64().max(0.001);
+    let el = prog.elapsed().as_secs_f64().max(0.001);
     let size = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
     job.log(format!("下载完成: {} · 用时 {:.1}s · 平均 {}", fmt_bytes(size), el, fmt_speed(size as f64 / el)));
     if download_only {
@@ -594,6 +903,7 @@ fn run_yunx_download(
     };
     let dir = crate::yunx::yunx_dir();
     let dest = dir.join(&fname);
+    job.set_out_path(&dest);
     job.log(format!(
         "保存到: {} · {} 线程 · 失败重试 {} 次{}",
         dest.display(),
@@ -614,10 +924,41 @@ fn run_yunx_download(
     };
     let prog = job.progress.clone().unwrap_or_else(DlProgress::new);
     crate::yunx::download_resume_opts(&agent, &ordered, &dest, threads.clamp(1, 32), &prog, &job.cancel, headers, opts)?;
-    let el = prog.start.elapsed().as_secs_f64().max(0.001);
+    let el = prog.elapsed().as_secs_f64().max(0.001);
     let size = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
     job.log(format!(
         "下载完成: {} · 用时 {:.1}s · 平均 {}（支持断点续传）",
+        fmt_bytes(size),
+        el,
+        fmt_speed(size as f64 / el)
+    ));
+    let _ = open::that(&dir);
+    Ok(format!("下载完成: {}（{}）", fname, dest.display()))
+}
+
+fn run_hls_download(
+    job: &Arc<Job>,
+    name: &str,
+    url: &str,
+    headers: &[(String, String)],
+    opts: &DownloadOpts,
+) -> Result<String, String> {
+    let fname = if name.trim().is_empty() {
+        "video.ts".to_string()
+    } else {
+        name.trim().to_string()
+    };
+    let dir = crate::yunx::yunx_dir();
+    let dest = dir.join(&fname);
+    job.set_out_path(&dest);
+    job.log(format!("HLS 播放列表: {}", url));
+    job.log(format!("保存到: {}", dest.display()));
+    let prog = job.progress.clone().unwrap_or_else(DlProgress::new);
+    crate::video::download_hls(url, headers, &dest, &prog, &job.cancel, opts)?;
+    let el = prog.elapsed().as_secs_f64().max(0.001);
+    let size = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+    job.log(format!(
+        "HLS 合并完成: {} · 用时 {:.1}s · 平均 {}",
         fmt_bytes(size),
         el,
         fmt_speed(size as f64 / el)

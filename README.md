@@ -19,9 +19,10 @@
 | 一键操作 | 「一键更新 (N)」「一键安装缺失 (N)」按任务队列批量下发；单卡片支持 安装 / 更新 / 修复安装（`--force`）/ 官网 / GitHub / 加速下载 / 环境变量 / 删除（自定义条目） |
 | GitHub 链接 + 加速 | 42 个条目附 GitHub 仓库链接（卡片上的 `GitHub` 按钮）；其中 14 个带 Release 资产正则，点「加速下载 / 多线程下载新版」→ 查最新 Release → 候选通道并发测速 → **多线程分块下载** → 自动启动安装器或打开下载目录 |
 | 多线程下载器（参考 YunX） | `Range` 预探测大小 → 分块（块大小 = 总大小 / (线程数×8)，下限 256 KB，上限 64 块）→ 每块独立写入（`seek_write` 偏移写）→ 失败自动**换下一个镜像通道重试**（每块最多 4 次）→ 写入进度原子累加并支持**取消** → 服务器忽略 Range 时**回退整文件流式下载** → 完成校验大小；分片进度写入 `<文件>.shxmeta`，取消 / 失败后再次下载自动断点续传 |
+| 网站视频解析与下载（移植 YunX） | 在「YunX 下载 → 解析下载」粘贴 B 站 / 抖音 / 快手 / 微博 / AcFun / 小红书 / Pixiv 分享链接（支持整段分享文案与短链自动展开）→ 展示标题、作者、封面、视频/图集媒体列表 → 单项或「全部下载」；普通视频直链走 Range 分片断点续传，AcFun HLS 分片自动选最高码率合并保存为 `.ts`；剪贴板浮窗与解析页建议条同样识别视频链接；「视频账号」可配置 B 站 / 小红书 / Pixiv Cookie 以获取 1080P / 登录内容 |
 | GitHub 镜像加速（参考 YunX） | 预置镜像前缀：`gh-proxy.org`、`v4.gh-proxy.org`、`v6.gh-proxy.org`、`cdn.gh-proxy.org`、`axisnow.gh-proxy.org`、`ghproxy.net`、`gh-proxy.com`、`mirror.ghproxy.com`、`ghfast.top`；下载前并发探测（最多等 4.5 s，按速度排序），失败通道自动降级，直连兜底；设置页可增删镜像并「测速」查看每个镜像的延迟/速度 |
 | Release 查询兜底 | 优先 GitHub API（`/releases/latest`），若被限流（HTTP 403）或失败 → 解析 `releases/latest` 跳转 + `released/expanded_assets` HTML 页面获取资产链接，不依赖 API |
-| 任务队列 | 8 个常驻 worker 线程 + 可配置并发上限（1~8，默认 2）；实时日志（winget / cmd 输出逐行流式、可取消）、进度条、速度/剩余量、失败原因提示；任务完成后自动重新扫描环境 |
+| 任务队列 | 8 个常驻 worker 线程 + 可配置并发上限（1~8，默认 2）；实时日志（winget / cmd 输出逐行流式）、进度条、速度/剩余量、失败原因提示；任务完成后自动重新扫描环境。任务日志面板：**打开下载目录**、**全部暂停 / 全部开始**（逐任务也可暂停 / 开始 / 取消 / 重试，下载暂停保留 `.shxmeta` 进度，点「开始」断点续传）、已完成下载可**打开 / 打开所在目录**、**删除**任务（带文件的任务可选「仅移除记录」或「删除记录和文件」） |
 | 环境配置 | 8 个检查项（`JAVA_HOME`/`MAVEN_HOME`/`PYTHON_HOME`/`NODE_HOME`/`ANDROID_SDK_ROOT`/`DOTNET_ROOT`/`GOROOT`/`CARGO_HOME` + PATH 条目），一键修复单项或全部：只写缺失/不一致的变量到 `HKCU\Environment`，PATH 以原样 `%VAR%` 形式追加（`REG_EXPAND_SZ`），不重复、不破坏原有顺序 |
 | 新增条目 | 弹窗填写 名称 / 分类（可选新建分类）/ winget ID / 自定义安装命令 / GitHub 仓库 / 资产正则 / 下载页 / 检测路径 / 简介，可勾选「保存后立即安装」；保存到 `%APPDATA%\SoftwareHub\custom.json`，自动进入清单并参与检测 |
 | 主题 | Swiss Minimal 简洁风：浅色「简洁白」`#F7F7F5 / #171717`，深色「简洁黑」`#0E0E0D / #F5F5F2`；纯黑白灰阶，仅「可更新 / 警告」使用琥珀（浅 `#92400E` / 深 `#FBBF24`）；字体 Segoe UI + 微软雅黑，分类色统一中性；跟随系统每 1.2 s 读取注册表 `AppsUseLightTheme` 自动切换；**同时写入 egui 的 light/dark 两个样式槽**，保证弹窗、输入框、下拉框、滑块样式一致。界面去冗余：统计数字只在侧栏出现一次，批量按钮随筛选上下文显示，设置说明收进悬停提示 |
@@ -99,6 +100,7 @@ software-hub.exe                         # 正常启动 GUI
 software-hub.exe --selftest out.txt      # 无界面自检：清单解析 / winget 解析 / 全量扫描 / 环境检测
 software-hub.exe --selftest out.txt --with-download   # 追加：镜像并发测速 / Release 查询 / 2MB 多线程下载测试
 software-hub.exe --theme-light|--theme-dark|--view-env|--open-settings|--open-add|--open-jobs|--open-update   # 演示直达（不写配置；--open-update 启动即检查 Gitee 新版）
+software-hub.exe --demo-jobs --shot=shots/jobs.png   # 演示任务日志（伪造运行中 / 已暂停 / 已完成 / 失败等任务，不执行、不联网）并截图
 ```
 
 ## 从源码构建
@@ -384,3 +386,43 @@ src/util.rs      时间/字节格式化、路径归一化等小工具
 - **窗口重绘防闪烁**：移除 `WM_ERASEBKGND` 里的 GDI 底色填充（客户区由 OpenGL 交换链绘制，每次擦除再填纯色会在相邻两帧之间闪出一帧底色），快速移动鼠标触发高频重绘时不再闪烁
 - 新增演示参数 `--demo-drive-many`（配已有的 `--demo-scroll` 验证长列表滚动时顶部不动）
 
+## v1.19.3 任务日志增强：打开下载目录 / 打开 / 打开所在目录 / 删除 / 暂停 / 全部暂停 / 全部开始
+
+- **顶部操作条**：任务队列标题下新增 `打开下载目录`（不存在时先创建，再在资源管理器打开 `下载目录\SoftwareHub`）、`全部暂停`、`全部开始`、`清空已完成`（只清记录不删文件）；无对应任务时按钮自动置灰
+- **单任务暂停 / 开始**：排队中或进行中的任务可点 `暂停`（排队中的直接移出队列；进行中的通知下载器停手，已下载分块与 `.shxmeta` 保留，状态记为「已暂停」，进度条保留已下进度）；已暂停的任务点 `开始` 重新入队，下载类任务自动从断点续传（`DlProgress::reset()` 重置本轮速度计时，断点由 `download_resume_opts` 原有逻辑恢复）；失败 / 已取消的任务可点 `重试`
+- **下载内容操作**：下载类任务卡片显示「保存到：…」，已完成的任务可 `打开`（默认程序打开下载好的文件）与 `打开所在目录`（资源管理器定位并选中该文件，文件被移走时退回打开所在目录）；任务结构新增 `Job.out_path`，三种下载任务在解析出保存路径时写入
+- **删除任务**：已暂停 / 已完成 / 失败 / 已取消的任务可 `删除`；任务带对应文件时弹确认框，可选「仅移除记录」（保留下载文件，便于继续续传）或「删除记录和文件」（连同 `.shxmeta` 一起删除）；删除正在运行 / 排队的任务会先取消再移除，被删除任务的结束事件不再弹 toast
+- **任务结构改造**：`Payload` 改为 `Clone`，`run_job` 执行时克隆而非 `take()`，任务可反复「开始」；`JobStatus` 新增 `Paused`；新增 `Jobs::pause / resume / pause_all / resume_all / remove` 与 `JobEvent { Done | Failed | Paused }`；`Job.exec` 执行权原子标记防止暂停收尾期间被重复入队造成双 worker
+- **自检**：`--selftest` 的本地 Range 服务段新增 `jobs pause/resume` 状态机自检（两个 ping 任务 → 全部暂停 2 个 → 全部开始 2 个 → 均完成 → 删除 1 个）；新增演示参数 `--demo-jobs` 配合 `--shot=` 截图回归（`shots/v1193-jobs-light.png` / `v1193-jobs-dark.png`）
+
+
+## v1.19.4 修复：云盘账号卡片按钮与描述文字重叠
+
+- **重叠原因**：卡片头用 `ui.horizontal` 排「图标 + 标题/描述两行 + 右侧按钮组」，右侧按钮组本身是从右往左排的 `with_layout(right_to_left)`；左侧描述文字按整张卡片宽度排成一行，把剩余宽度占满后，右侧按钮组只能从右缘向左溢出，压在「点『去登录』：…」这类长描述文字上面（123 云盘等「账密 + 网页登录」的未登录平台最明显）
+- **修复**：先按当前状态算出右侧按钮组的固定宽度（去登录 88 / 手动 Cookie 96 / 打开网页 92 + 按钮间距 + 与文字列 1 个间隔），用 `ui.set_max_width` 把左侧文字列限制在「卡片可用宽度 − 按钮区宽度」内，长描述 / 容量行到按钮左缘前自动换行；按钮位置、文案与配色不变
+- **验证**：`--demo-pan-accounts --shot=` 在默认 1380 宽与最小 1080 宽两种窗口下截图（`shots/v1194-accounts-light.png` / `v1194-accounts-dark.png`），未登录长描述与已登录容量行均不再与按钮重叠
+
+## v1.19.5 剪贴板自动识别：完整移植 YunX 右下角提示浮窗 + 解析页建议条
+
+- **改造原因**：v1.19.1 的检测跑在 egui 更新循环里，窗口收起到托盘后不再轮询；且命中后直接静默切页并开始解析，和 YunX-Desktop 的交互不一致。本次按 YunX 的 `ClipboardLinkPopup` / `ClipboardLinkDetector` / `ClipboardSuggestCard` 完整移植：
+  - **独立后台检测线程**：`clipboard::monitor_start()` 每 1 秒读取剪贴板（不再依赖主窗口重绘），主窗口隐藏到托盘时同样生效；启动时以现有剪贴板为基线，旧链接不打扰；受「设置 → 下载与网络 → 剪贴板分享链接检测」与 `--no-clipboard` 控制
+  - **右下角提示浮窗**（Win32 原生 GDI 自绘，不引入新依赖；浅 / 深主题跟随应用）：识别夸克 / UC / 蓝奏云 / 百度 / 115 / 123 / 139 / 迅雷 / 光鸭网盘与 GitHub 分享链接；主窗口不在前台时在屏幕工作区右下角（距边缘 20px）弹出不抢焦点、无任务栏按钮的置顶圆角卡片——平台徽标 +「发现「夸克」网盘分享链接」（GitHub 为「发现 GitHub 分享链接」）+ URL 与提取码摘要 +「忽略」「打开」按钮，悬停变手型并高亮，10 秒自动消失；已有浮窗时不叠加新弹窗
+  - **打开 / 忽略**：点「打开」还原并前置主窗口（托盘隐藏状态也能恢复），切到 YunX「解析下载」、填入链接并自动解析；点「忽略」关闭浮窗并把该文本记为已忽略
+  - **解析页建议条**：主窗口在前台且停在「解析下载」页时，在输入框上方显示 YunX 风格建议条「检测到「百度」分享链接 / 是否粘贴到解析框并开始解析？」+ 链接摘要 +「忽略」「粘贴并解析」；已在输入框里或刚被忽略的链接不再提示
+- **验证**：`shots/v1195-clipboard-popup.png`（浅色浮窗）、`v1195-clipboard-popup-dark.png`（深色浮窗）、`v1195-clipboard-suggest.png`（解析页建议条）、`v1195-clipboard-open.png`（点打开后自动解析）、`v1195-clipboard-open-from-tray.png`（托盘隐藏状态下点打开还原并自动解析）；实测 10 秒自动消失、忽略后不再弹出建议条、焦点不被浮窗抢走
+
+## v1.19.5 新增：Komi Store 下载区「复制链接」按钮
+
+- **入口**：Komi Store 仓库详情页「下载」区——★ 推荐资产行与分平台资产列表每一行，在「下载」按钮左侧新增「复制链接」幽灵按钮（带悬停提示「复制该安装包的下载直链到剪贴板」）
+- **行为**：点击把该资产的 `browser_download_url`（GitHub Releases 直链）写入剪贴板，并弹出提示「已复制下载链接：<文件名>」；资产无链接时提示「该资产没有可复制的下载链接」
+- **验证**：`--demo-komi-detail --shot=shots/v1195-komi-copy-link.png` 截图确认推荐行与资产行按钮排布不挤压文件名；实测复制后剪贴板为 `https://github.com/microsoft/PowerToys/releases/download/v0.103.3551/PowerToysSetup-0.103.3551.0-x64.exe`
+
+## v1.20.0 网站视频下载：移植 YunX 7 平台视频 / 图集解析与下载
+
+- **解析入口**：YunX 解析页新增视频分享链接识别（`src/video.rs`），支持 B 站（含 b23.tv / bili2233.cn 短链）、抖音（v.douyin.com 短链 / 视频 / 图集）、快手、微博（`weibo.com/tv/show`、`video.weibo.com`、`m.weibo.cn` 及普通带视频微博）、AcFun、小红书（explore / discovery / xhslink）、Pixiv（插画多图）；粘贴整段分享文案也能提取链接；结果卡片展示平台徽标、标题、作者与媒体清单，支持单项下载与「全部下载」
+- **下载链路**：普通视频 / 图片直链走现有 Range 分片并发 + `.shxmeta` 断点续传（自动携带各平台 Referer / UA / Cookie）；AcFun HLS 自动解析 m3u8、选最高带宽 / 1080P 线路、逐分片重试下载并合并为 `.ts`（本机未装 ffmpeg，可用 VLC / PotPlayer 直接播放）；下载任务接入任务队列，支持进度 / 暂停 / 取消 / 打开与打开所在目录
+- **账号与清晰度**：解析页右上角「视频账号」弹窗可填 B 站 / 小红书 / Pixiv Cookie（保存在本机 `pan_login` 的 `video_bilibili` / `video_xhs` / `video_pixiv`）；B 站未登录默认 720P，填 Cookie 后尝试 1080P；小红书与 Pixiv 受限内容依赖 Cookie
+- **剪贴板联动**：剪贴板浮窗与解析页建议条纳入视频链接，标题按平台显示「发现「抖音」视频链接」等；点「打开 / 粘贴并解析」自动进入解析页并解析
+- **同时修复下载器分块读取边界**：`download.rs` / `yunx.rs` 的 Range 分块循环在恰好读满分块末尾后会再次计算 `end - pos + 1` 发生无符号下溢（debug 构建 panic、release 构建可能越界重读），现读取到分块末尾即正常结束；该问题在验证抖音 51 MB 视频下载时暴露并修复
+- **实测**：B 站 `BV1GJ411x7h7` 解析并下载 51,973,319 字节 MP4（`ftypisom` 头正常）；抖音 `7693171939753331987` 解析（标题 / 作者 / 720P）并下载 51,124,571 字节 MP4；快手 `3xgazs48yvdbytc` 解析成功；微博 `weibo.com/tv/show/1034:5028411803107369` 解析并下载 5,211,175 字节 MP4；AcFun `ac49108785` 解析 1080P 并合并下载 82,172,920 字节 `.ts`（`0x47` 同步字节正常）；小红书无 Cookie 时给出登录 / Cookie 提示；Pixiv 因本机网络 TLS 连接重置未完成在线实测，解析代码已按 YunX 的 `ajax/illust` + `pages` 接口实现
+- **调试参数**：`--video-test <链接>` 无界面解析并打印媒体；`--video-download-test <链接> [--out-dir 目录]` 实际下载首个媒体并校验文件头；`--view-yunx --demo-video=<链接>` 自动解析并截图（`shots/v1200-video-douyin.png`）

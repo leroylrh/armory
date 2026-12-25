@@ -15,8 +15,6 @@ use std::sync::OnceLock;
 type HWND = isize;
 type HMENU = isize;
 type HICON = isize;
-type HDC = isize;
-type HBRUSH = isize;
 
 const WM_NULL: u32 = 0x0000;
 const WM_DESTROY: u32 = 0x0002;
@@ -64,62 +62,41 @@ static SHOW_REQ: AtomicBool = AtomicBool::new(false);
 static HIDE_REQ: AtomicBool = AtomicBool::new(false);
 static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
 static TRAY_ADDED: AtomicBool = AtomicBool::new(false);
-/// 当前主题背景色（0x00RRGGBB），用于背景擦除时预填客户区，避免露出系统白底
-static BG_COLOR: AtomicU32 = AtomicU32::new(0x000E0E0D);
+static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
 /// 启动显示闸门：
 /// eframe 在首帧画面 swap 到屏幕之前就调用 set_visible(true)，此时窗口表面还是系统白底，
 /// 直接显示会先露出一段纯白空窗（实测约 0.1~0.3 秒）→ 用户感知为「打开时屏闪」。
-/// 处理：首帧的提前显示先拦下（WM_SHOWWINDOW → 保持隐藏），让首帧画完并提交；
-/// 下一帧 UI 构建完、即将绘制前再放行显示，窗口一出现就是完整界面。
+/// 处理：提前的显示先拦下（WM_SHOWWINDOW → 保持隐藏），先让前两帧完整画面提交到窗口表面，
+/// 第 3 帧 update 开头再放行显示，窗口一出现就是完整界面。
+/// 注意：这里绝不往客户区做任何 GDI 绘制（GetDC/FillRect 等）。客户区由 OpenGL 交换链呈现，
+/// 一旦用 GDI 碰过窗口表面，DWM/驱动会把该窗口从翻转呈现降级为 GDI 重定向合成，
+/// 之后每次高频重绘（快速移动鼠标触发 hover 重绘）都会闪。
 static FRAME_TICK: AtomicU32 = AtomicU32::new(0);
-static SHOW_ARMED: AtomicBool = AtomicBool::new(false);
 static REVEALED: AtomicBool = AtomicBool::new(false);
 
-/// 主题切换时同步背景色（App::new / refresh_theme 调用）
-pub fn set_bg(c: eframe::egui::Color32) {
-    let v = ((c.r() as u32) << 16) | ((c.g() as u32) << 8) | c.b() as u32;
-    BG_COLOR.store(v, Ordering::Relaxed);
-}
-
-/// 每帧 update 开头调用：返回 true 表示需要立即再刷一帧
+/// 每帧 update 开头调用：返回 true 表示需要立即再刷一帧；第 3 帧起放行显示
 pub fn startup_tick() -> bool {
     if REVEALED.load(Ordering::Acquire) {
         return false;
     }
     match FRAME_TICK.fetch_add(1, Ordering::Relaxed) {
-        // 第 1 帧：画完让 eframe 去显示（会被闸门拦下），并立刻排下一帧
-        0 => true,
-        // 第 2 帧：首帧已提交，等本帧 UI 构建完（startup_before_paint）就放行显示
-        1 => {
-            SHOW_ARMED.store(true, Ordering::Release);
+        // 第 1、2 帧：窗口保持隐藏，先让完整画面交换上屏，并立刻排下一帧
+        0 | 1 => true,
+        // 第 3 帧：前面提交的画面已在窗口表面里，此时再显示，出现的即是完整界面
+        _ => {
+            REVEALED.store(true, Ordering::Release);
+            MENU_OWNER.with(|m| {
+                if let Some(hwnd) = *m.borrow() {
+                    unsafe {
+                        const SW_SHOW: i32 = 5;
+                        ShowWindow(hwnd, SW_SHOW);
+                        SetForegroundWindow(hwnd);
+                    }
+                }
+            });
             false
         }
-        _ => false,
     }
-}
-
-/// 每帧 UI 构建完、即将绘制前调用：解除显示闸门并显示窗口
-pub fn startup_before_paint() {
-    if !SHOW_ARMED.swap(false, Ordering::AcqRel) {
-        return;
-    }
-    REVEALED.store(true, Ordering::Release);
-    MENU_OWNER.with(|m| {
-        if let Some(hwnd) = *m.borrow() {
-            unsafe {
-                const SW_SHOW: i32 = 5;
-                // 隐藏期间的首帧 GL 画面未必已进入合成表面：显示前先用主题底色填一遍客户区，
-                // 即使随后一帧才上画面，露出的也是与界面一致的底色而不是白底
-                let hdc = GetDC(hwnd);
-                if hdc != 0 {
-                    fill_client_bg(hwnd, hdc);
-                    ReleaseDC(hwnd, hdc);
-                }
-                ShowWindow(hwnd, SW_SHOW);
-                SetForegroundWindow(hwnd);
-            }
-        }
-    });
 }
 
 // 子类化期间不需要跨线程访问的临时状态
@@ -161,13 +138,6 @@ struct NotifyIconDataW {
 }
 
 
-#[repr(C)]
-struct Rect {
-    left: i32,
-    top: i32,
-    right: i32,
-    bottom: i32,
-}
 
 #[link(name = "user32")]
 extern "system" {
@@ -196,38 +166,14 @@ extern "system" {
     fn PostMessageW(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> i32;
     fn RegisterWindowMessageW(name: *const u16) -> u32;
     fn GetClassLongPtrW(hwnd: HWND, index: i32) -> isize;
-    fn GetClientRect(hwnd: HWND, rect: *mut Rect) -> i32;
-    fn GetDC(hwnd: HWND) -> HDC;
-    fn ReleaseDC(hwnd: HWND, hdc: HDC) -> i32;
-    fn FillRect(hdc: HDC, rect: *const Rect, brush: HBRUSH) -> i32;
+    fn IsIconic(hwnd: HWND) -> i32;
+    fn IsWindowVisible(hwnd: HWND) -> i32;
+    fn GetForegroundWindow() -> HWND;
 }
 
 #[link(name = "dwmapi")]
 extern "system" {
     fn DwmSetWindowAttribute(hwnd: HWND, attr: u32, val: *const c_void, size: u32) -> i32;
-}
-
-#[link(name = "gdi32")]
-extern "system" {
-    fn CreateSolidBrush(color: u32) -> HBRUSH;
-    fn DeleteObject(obj: HBRUSH) -> i32;
-}
-
-/// 用当前主题底色填满客户区（COLORREF 为 0x00BBGGRR）
-fn fill_client_bg(hwnd: HWND, hdc: HDC) {
-    unsafe {
-        let mut rc = Rect { left: 0, top: 0, right: 0, bottom: 0 };
-        if GetClientRect(hwnd, &mut rc) == 0 {
-            return;
-        }
-        let rgb = BG_COLOR.load(Ordering::Relaxed);
-        let colorref = ((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF);
-        let brush = CreateSolidBrush(colorref);
-        if brush != 0 {
-            FillRect(hdc, &rc, brush);
-            DeleteObject(brush);
-        }
-    }
 }
 
 #[link(name = "shell32")]
@@ -253,6 +199,7 @@ pub fn init(hwnd: HWND, ctx: eframe::egui::Context) {
         DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &on as *const i32 as *const c_void, 4);
     }
     let _ = CTX.set(ctx);
+    MAIN_HWND.store(hwnd, Ordering::Release);
     MENU_OWNER.with(|m| *m.borrow_mut() = Some(hwnd));
     unsafe {
         // 1) 系统菜单追加「退出藏器」（任务栏按钮右键菜单是系统菜单的镜像）
@@ -315,16 +262,37 @@ fn request_show() {
     if let Some(c) = CTX.get() {
         c.request_repaint();
     }
-    // 立即还原并前置窗口；主循环随后再发 ViewportCommand::Focus
-    MENU_OWNER.with(|m| {
-        if let Some(hwnd) = *m.borrow() {
-            const SW_RESTORE: i32 = 9;
-            unsafe {
+    // 立即还原并前置窗口；主循环随后再发 ViewportCommand::Focus。
+    // 注意：可能由剪贴板提示浮窗线程调用，必须用全局 MAIN_HWND 而不是线程局部 MENU_OWNER。
+    let hwnd = MAIN_HWND.load(Ordering::Acquire);
+    if hwnd != 0 {
+        const SW_SHOW: i32 = 5;
+        const SW_RESTORE: i32 = 9;
+        unsafe {
+            // 隐藏到托盘（ViewportCommand::Visible(false)）用 SW_SHOW 保留最大化状态；
+            // 仅真正最小化（IsIconic）时才 SW_RESTORE
+            if IsIconic(hwnd) != 0 {
                 ShowWindow(hwnd, SW_RESTORE);
-                SetForegroundWindow(hwnd);
+            } else {
+                ShowWindow(hwnd, SW_SHOW);
             }
+            SetForegroundWindow(hwnd);
         }
-    });
+    }
+}
+
+/// 供剪贴板提示浮窗等外部线程还原并前置主窗口。
+pub fn show_main() {
+    request_show();
+}
+
+/// 主窗口此刻是否在前台（可见且是前台窗口）；隐藏到托盘 / 被其他窗口遮挡时返回 false。
+pub fn main_is_foreground() -> bool {
+    let hwnd = MAIN_HWND.load(Ordering::Acquire);
+    if hwnd == 0 {
+        return false;
+    }
+    unsafe { IsWindowVisible(hwnd) != 0 && GetForegroundWindow() == hwnd }
 }
 
 fn tray_icon(hwnd: HWND) -> HICON {

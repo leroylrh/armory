@@ -262,6 +262,39 @@ pub fn open_url(url: &str) -> bool {
     open::that(url).is_ok()
 }
 
+/// 打开下载目录（不存在时先创建）：任务日志的「打开下载目录」按钮用
+pub fn open_download_dir() -> Result<PathBuf, String> {
+    let dir = download_root();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建下载目录：{}", e))?;
+    open::that(&dir).map_err(|e| format!("无法打开下载目录：{}", e))?;
+    Ok(dir)
+}
+
+/// 在资源管理器中定位文件（打开所在目录并选中该文件）；文件不存在时退回打开其所在目录
+pub fn reveal_in_explorer(path: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        if path.is_file() {
+            // raw_arg 原样拼命令行，路径带空格 / 中文也能被 explorer 正确解析
+            let mut cmd = std::process::Command::new("explorer");
+            cmd.raw_arg(format!("/select,\"{}\"", path.display()));
+            if cmd.spawn().is_ok() {
+                return true;
+            }
+        }
+    }
+    let dir = if path.is_dir() {
+        path.to_path_buf()
+    } else {
+        path.parent().map(|p| p.to_path_buf()).unwrap_or_default()
+    };
+    if dir.as_os_str().is_empty() || !dir.exists() {
+        return false;
+    }
+    open::that(&dir).is_ok()
+}
+
 pub fn norm_dir(p: &str) -> String {
     let mut s = p.trim().trim_matches('"').replace('/', "\\");
     while s.ends_with('\\') && s.len() > 3 {

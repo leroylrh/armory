@@ -32,7 +32,8 @@ pub fn new_agent() -> ureq::Agent {
 pub struct DlProgress {
     pub total: AtomicU64,
     pub done: AtomicU64,
-    pub start: Instant,
+    /// 计时起点（Mutex 以便暂停后继续时重置，速度按本次运行时长计算）
+    start: Mutex<Instant>,
     pub msg: Mutex<String>,
 }
 
@@ -41,9 +42,24 @@ impl DlProgress {
         Arc::new(DlProgress {
             total: AtomicU64::new(0),
             done: AtomicU64::new(0),
-            start: Instant::now(),
+            start: Mutex::new(Instant::now()),
             msg: Mutex::new(String::new()),
         })
+    }
+    /// 暂停后继续执行前清空上一轮的进度 / 速度计时（下载器会从断点重新填充 done/total）
+    pub fn reset(&self) {
+        self.total.store(0, Ordering::Relaxed);
+        self.done.store(0, Ordering::Relaxed);
+        if let Ok(mut g) = self.start.lock() {
+            *g = Instant::now();
+        }
+        if let Ok(mut g) = self.msg.lock() {
+            g.clear();
+        }
+    }
+    /// 本轮已用时长
+    pub fn elapsed(&self) -> Duration {
+        self.start.lock().map(|g| g.elapsed()).unwrap_or_default()
     }
     pub fn set_msg(&self, s: &str) {
         if let Ok(mut g) = self.msg.lock() {
@@ -62,7 +78,7 @@ impl DlProgress {
         }
     }
     pub fn speed(&self) -> f64 {
-        let el = self.start.elapsed().as_secs_f64().max(0.05);
+        let el = self.elapsed().as_secs_f64().max(0.05);
         self.done.load(Ordering::Relaxed) as f64 / el
     }
     pub fn line(&self) -> String {
@@ -464,6 +480,9 @@ pub fn download_multithread(
                                 loop {
                                     if stop.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
                                         good = false;
+                                        break;
+                                    }
+                                    if pos > end {
                                         break;
                                     }
                                     let want = ((end - pos + 1) as usize).min(buf.len());

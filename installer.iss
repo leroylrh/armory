@@ -2,7 +2,7 @@
 ; 编译：ISCC.exe installer.iss   （需先执行 cargo build --release）
 
 #define MyAppName "藏器"
-#define MyAppVersion "1.19.2"
+#define MyAppVersion "1.20.0"
 #define MyAppPublisher "JEDI-LEROY"
 #define MyAppExeName "software-hub.exe"
 
@@ -42,7 +42,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 CloseApplications=yes
 RestartApplications=no
-VersionInfoVersion=1.19.2.0
+VersionInfoVersion=1.20.0.0
 VersionInfoProductName={#MyAppName}
 VersionInfoDescription={#MyAppName} - 本地软件环境清单与一键安装/更新
 
