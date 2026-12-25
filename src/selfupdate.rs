@@ -226,6 +226,17 @@ pub fn check_latest(token: &str) -> Result<ReleaseInfo, String> {
         }
     }
 
+    // 1.5) Release 页面 HTML 兜底：Gitee API 匿名访问 403 限流时，公开仓库的 Release 页面仍可直接访问，
+    // 页面里包含更新说明与安装包附件列表（不能因为 API 限流就把它当成「没有上传安装包」）
+    match html_release(&agent, None) {
+        Ok(info) => {
+            if !info.assets.is_empty() || !info.body.is_empty() {
+                return Ok(info);
+            }
+        }
+        Err(e) => notes.push(format!("Release 页面: {}", e)),
+    }
+
     // 2) Tags API
     let tags = with_token(&format!("{}/repos/{}/{}/tags", API_BASE, OWNER, REPO), token);
     if let Ok(v) = get_json(&agent, &tags) {
@@ -240,7 +251,9 @@ pub fn check_latest(token: &str) -> Result<ReleaseInfo, String> {
                 }
             }
             if let Some(((a, b, c), tag)) = best {
-                return Ok(tag_only_release(tag, format!("{}.{}.{}", a, b, c), "Gitee API 标签"));
+                let ver = format!("{}.{}.{}", a, b, c);
+                // 再用该标签的 Release 页面补全更新说明与附件
+                return Ok(html_release(&agent, Some(&tag)).unwrap_or_else(|_| tag_only_release(tag, ver, "Gitee API 标签")));
             }
         }
     }
@@ -249,7 +262,7 @@ pub fn check_latest(token: &str) -> Result<ReleaseInfo, String> {
     match git_latest_tag() {
         Ok(Some(tag)) => {
             let ver = parse_ver(&tag).map(|(a, b, c)| format!("{}.{}.{}", a, b, c)).unwrap_or_else(|| tag.clone());
-            return Ok(tag_only_release(tag, ver, "git 标签（本机凭据）"));
+            return Ok(html_release(&agent, Some(&tag)).unwrap_or_else(|_| tag_only_release(tag, ver, "git 标签（本机凭据）")));
         }
         Ok(None) => notes.push("git 标签：远端暂无版本标签".into()),
         Err(e) => notes.push(format!("git 标签: {}", e)),
@@ -275,4 +288,174 @@ fn tag_only_release(tag: String, version: String, source: &'static str) -> Relea
         tag,
         version,
     }
+}
+
+fn hex_val(c: u8) -> Option<u8> {
+    match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        b'A'..=b'F' => Some(c - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// 百分号解码（URL 里的中文文件名，如 `%E8%97%8F%E5%99%A8-...`）
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(h), Some(l)) = (hex_val(b[i + 1]), hex_val(b[i + 2])) {
+                out.push(h * 16 + l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+/// HTML 实体解码：`&#x000A;`（换行）、`&lt;`、`&gt;`、`&amp;` 等
+fn html_unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0usize;
+    while i < s.len() {
+        let ch = s[i..].chars().next().unwrap();
+        if ch == '&' {
+            if let Some(semi) = s[i..].find(';') {
+                if semi > 0 && semi <= 12 {
+                    let ent = &s[i + 1..i + semi];
+                    let rep: Option<String> = if let Some(hex) = ent.strip_prefix("#x").or_else(|| ent.strip_prefix("#X")) {
+                        u32::from_str_radix(hex, 16).ok().and_then(char::from_u32).map(|c| c.to_string())
+                    } else if let Some(dec) = ent.strip_prefix('#') {
+                        dec.parse::<u32>().ok().and_then(char::from_u32).map(|c| c.to_string())
+                    } else {
+                        match ent {
+                            "amp" => Some("&".into()),
+                            "lt" => Some("<".into()),
+                            "gt" => Some(">".into()),
+                            "quot" => Some("\"".into()),
+                            "apos" => Some("'".into()),
+                            "nbsp" => Some(" ".into()),
+                            _ => None,
+                        }
+                    };
+                    if let Some(r) = rep {
+                        out.push_str(&r);
+                        i += semi + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// 从 Release 页面 URL（如 `.../releases/tag/v1.18.13`）里取出标签
+fn tag_from_release_url(url: &str) -> Option<String> {
+    let idx = url.find("/releases/tag/")?;
+    let rest = &url[idx + "/releases/tag/".len()..];
+    let tag = rest.split(['?', '#', '/']).next().unwrap_or("").trim();
+    if tag.is_empty() {
+        None
+    } else {
+        Some(percent_decode(tag))
+    }
+}
+
+/// 从 Gitee Release 的 HTML 页面解析出版本信息：标签、更新说明、附件下载链接。
+/// 用于 Gitee API 匿名访问被限流（HTTP 403）时的兜底——公开仓库的 Release 页面仍可直接访问。
+fn release_from_html(html: &str, tag_hint: Option<&str>, final_url: &str) -> Option<ReleaseInfo> {
+    let tag = tag_from_release_url(final_url).or_else(|| tag_hint.map(|s| s.to_string()))?;
+    let version = parse_ver(&tag)
+        .map(|(a, b, c)| format!("{}.{}.{}", a, b, c))
+        .unwrap_or_else(|| tag.trim_start_matches(['v', 'V']).to_string());
+
+    // 更新说明：页面富文本渲染器里隐藏的 textarea 保存了原始 Markdown
+    let mut body = String::new();
+    if let Some(i) = html.find("<textarea") {
+        if let Some(gt_rel) = html[i..].find('>') {
+            let start = i + gt_rel + 1;
+            if let Some(end_rel) = html[start..].find("</textarea>") {
+                let raw = &html[start..start + end_rel];
+                let decoded = html_unescape(raw).trim().to_string();
+                if !decoded.contains("<script") {
+                    body = decoded;
+                }
+            }
+        }
+    }
+
+    // 附件：页面「下载」区的 /luoronghui/soft-manager/releases/download/<tag>/<urlencoded name>
+    let mut assets: Vec<Asset> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    if let Ok(re) = regex::Regex::new(r#"releases/download/([^/"'\s<>&]+)/([^"'\s<>&]+)"#) {
+        for caps in re.captures_iter(html) {
+            let tag_part = &caps[1];
+            let name_raw = &caps[2];
+            let name = percent_decode(name_raw);
+            if name.is_empty() || !seen.insert(name.clone()) {
+                continue;
+            }
+            let url = format!("https://gitee.com/{}/{}/releases/download/{}/{}", OWNER, REPO, tag_part, name_raw);
+            assets.push(Asset { name, url, size: 0 });
+        }
+    }
+
+    // 标题：<title>藏器 v1.18.13 · luoronghui/soft-manager - Gitee.com</title> → 取「·」前
+    let mut name = format!("藏器 v{}", version);
+    if let Some(i) = html.find("<title>") {
+        let start = i + "<title>".len();
+        if let Some(end_rel) = html[start..].find("</title>") {
+            let t = html_unescape(&html[start..start + end_rel]);
+            let head = t.split('·').next().unwrap_or("").trim();
+            if !head.is_empty() {
+                name = head.to_string();
+            }
+        }
+    }
+
+    Some(ReleaseInfo {
+        version,
+        tag: tag.clone(),
+        name,
+        body,
+        html_url: release_tag_url(&tag),
+        published_at: String::new(),
+        assets,
+        source: "Gitee Release 页面",
+    })
+}
+
+/// 抓取 Gitee Release 页面（`releases/latest` 会 302 到当前最新标签页）并解析。
+fn html_release(agent: &ureq::Agent, tag_hint: Option<&str>) -> Result<ReleaseInfo, String> {
+    let url = match tag_hint {
+        Some(t) => release_tag_url(t),
+        None => releases_latest_url(),
+    };
+    let resp = agent
+        .get(&url)
+        .set("Accept", "text/html,application/xhtml+xml")
+        .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36")
+        .call()
+        .map_err(|e| match e {
+            ureq::Error::Status(code, _) => format!("HTTP {}", code),
+            other => other.to_string(),
+        })?;
+    let final_url = resp.get_url().to_string();
+    let html = resp.into_string().map_err(|e| e.to_string())?;
+    release_from_html(&html, tag_hint, &final_url)
+        .ok_or_else(|| "页面中未找到 Release 信息（仓库可能为私有，或该版本尚未发布 Release）".to_string())
+}
+
+/// 仅走 Release 页面 HTML 的检查（调试 / 自检用：验证 Gitee API 被限流时的兜底解析）
+pub fn check_latest_via_html() -> Result<ReleaseInfo, String> {
+    let agent = download::new_agent();
+    html_release(&agent, None)
 }

@@ -1,8 +1,8 @@
-; 藏器（Armory）Inno Setup 安装脚本
+﻿; 藏器（Armory）Inno Setup 安装脚本
 ; 编译：ISCC.exe installer.iss   （需先执行 cargo build --release）
 
 #define MyAppName "藏器"
-#define MyAppVersion "1.18.13"
+#define MyAppVersion "1.18.14"
 #define MyAppPublisher "JEDI-LEROY"
 #define MyAppExeName "software-hub.exe"
 
@@ -42,7 +42,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 CloseApplications=yes
 RestartApplications=no
-VersionInfoVersion=1.18.13.0
+VersionInfoVersion=1.18.14.0
 VersionInfoProductName={#MyAppName}
 VersionInfoDescription={#MyAppName} - 本地软件环境清单与一键安装/更新
 

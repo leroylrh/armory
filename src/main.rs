@@ -23,6 +23,47 @@ fn main() -> eframe::Result<()> {
         run_selftest(&args);
         return Ok(());
     }
+    if args.iter().any(|a| a == "--check-update") {
+        // 调试 / 自检用：不开界面，用应用自身的检查更新逻辑查询最新版本并写入文本文件
+        let via_html = args.iter().any(|a| a == "--check-update-html");
+        let checked = if via_html {
+            selfupdate::check_latest_via_html()
+        } else {
+            let token = std::fs::read_to_string(util::appdata_dir().join("settings.json"))
+                .ok()
+                .and_then(|s| serde_json::from_str::<model::Settings>(&s).ok())
+                .map(|s| s.gitee_token)
+                .unwrap_or_default();
+            selfupdate::check_latest(&token)
+        };
+        let text = match checked {
+            Ok(info) => format!(
+                "OK tag={} version={} source={} name={}\nhtml={}\nassets={}\n{}\nbody_len={}\n---body---\n{}",
+                info.tag,
+                info.version,
+                info.source,
+                info.name,
+                info.html_url,
+                info.assets.len(),
+                info.assets
+                    .iter()
+                    .map(|a| format!("- {} | {}", a.name, a.url))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                info.body.chars().count(),
+                info.body
+            ),
+            Err(e) => format!("ERR {}", e),
+        };
+        let out = args
+            .iter()
+            .position(|a| a == "--out")
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+            .unwrap_or_else(|| util::appdata_dir().join("update_check.txt").to_string_lossy().into_owned());
+        let _ = std::fs::write(&out, text);
+        return Ok(());
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("藏器 · Armory")
