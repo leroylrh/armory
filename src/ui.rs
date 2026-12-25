@@ -23,7 +23,7 @@ pub const ICON_RGBA: &[u8] = include_bytes!("../assets/icon_256.rgba");
 const TAB_ICON_KOMI: &[u8] = include_bytes!("../assets/tab_komi.rgba");
 const TAB_ICON_YUNX: &[u8] = include_bytes!("../assets/tab_yunx.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.18.6";
+pub const VERSION: &str = "1.18.7";
 /// 自动检测更新的间隔（秒）：启动约 2 秒后首次检查，之后每 6 小时
 const AUTO_UPDATE_CHECK_SECS: u64 = 6 * 3600;
 
@@ -699,6 +699,11 @@ impl App {
                 }
                 "--view-komi" => app.view = View::Komi,
                 "--view-yunx" => app.view = View::Yunx,
+                "--demo-cat-other" => {
+                    // 仅用于截图验证：打开本机软件的「其他已安装」分类
+                    app.view = View::Local;
+                    app.cat = Some("other".into());
+                }
                 "--demo-komi-detail" => {
                     app.view = View::Komi;
                     let repo = komi::fallback_repos("")
@@ -2248,15 +2253,18 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                 let meta_h = lh115; // 版本 / 来源固定一行
                 let id_h = 22.0; // 标识行固定一行（winget 按钮 / 路径）
                 let info_h = title_h + 4.0 + desc_h + 4.0 + meta_h + 4.0 + id_h;
+                // 点击动作：0-8 为底部操作区按钮，9 为右上角编辑图标
+                let mut chosen: Option<u8> = None;
 
                 fixed_region(ui, Vec2::new(w, info_h), Layout::top_down(Align::Min), |ui| {
                     ui.set_width(w);
                     ui.set_max_width(w);
                     ui.spacing_mut().item_spacing.y = 4.0;
-                    // 第一行：图标 + 名称 + 状态
+                    // 第一行：图标 + 名称 + 状态（最右上角是小编辑图标）
                     fixed_region(ui, Vec2::new(w, title_h), Layout::left_to_right(Align::Min), |ui| {
                         ui.set_width(w);
-                        let name_w = (w - 76.0).max(80.0);
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let name_w = (w - 104.0).max(80.0);
                         ui.allocate_ui_with_layout(
                             Vec2::new(name_w, title_h),
                             Layout::top_down(Align::Min),
@@ -2268,6 +2276,13 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                             },
                         );
                         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                            // 最右上角：小铅笔编辑图标
+                            if edit_icon_button(ui, pal)
+                                .on_hover_text("编辑：修改名称、分类、安装方式与检测规则")
+                                .clicked()
+                            {
+                                chosen = Some(9);
+                            }
                             if updatable {
                                 pill(ui, "可更新", pal.warn_bg, pal.warn);
                             } else if snap.installed {
@@ -2389,12 +2404,6 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                 if has_env {
                     acts.push(("环境变量".into(), Btn::Ghost, 6, None));
                 }
-                acts.push((
-                    "编辑".into(),
-                    Btn::Ghost,
-                    9,
-                    Some("修改名称、分类、安装方式与检测规则".into()),
-                ));
                 if is_override {
                     acts.push((
                         "还原".into(),
@@ -2406,7 +2415,6 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                     acts.push(("删除".into(), Btn::Danger, 7, None));
                 }
 
-                let mut chosen: Option<u8> = None;
                 ui.spacing_mut().button_padding = Vec2::new(4.0, 4.0);
                 for row in 0..2 {
                     ui.horizontal(|ui| {
@@ -5504,6 +5512,42 @@ fn btn_palette(pal: &Palette, kind: Btn) -> (Color32, Color32, Color32) {
 }
 
 /// 卡片内操作按钮：固定 宽 w × 高 CARD_BTN_H，字号一致、不换行（超长截断）
+/// 软件卡片右上角的小编辑按钮：22×22 圆角热区 + 手绘铅笔图标（不依赖字体里的符号字形）
+fn edit_icon_button(ui: &mut Ui, pal: &Palette) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+    let hovered = resp.hovered();
+    let p = ui.painter();
+    if hovered {
+        p.rect_filled(rect, CornerRadius::same(6), pal.panel_hover);
+        p.rect_stroke(
+            rect,
+            CornerRadius::same(6),
+            Stroke::new(1.0, pal.border),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let col = if hovered { pal.accent } else { pal.muted };
+    let c = rect.center();
+    let dir = Vec2::new(0.7071, -0.7071); // 笔尖（左下）→ 笔尾（右上）
+    let n = Vec2::new(0.7071, 0.7071);
+    let half = 2.2;
+    let tip = c - dir * 7.0;
+    let shoulder = c - dir * 3.0;
+    let tail = c + dir * 6.0;
+    let poly = vec![
+        tip,
+        shoulder + n * half,
+        tail + n * half,
+        tail - n * half,
+        shoulder - n * half,
+    ];
+    p.add(egui::Shape::convex_polygon(poly, col, Stroke::new(0.8, col)));
+    // 笔尾橡皮擦分界线（用卡片底色切开）
+    let band = tail - dir * 2.4;
+    p.line_segment([band + n * half, band - n * half], Stroke::new(1.3, pal.panel));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 fn card_button(ui: &mut Ui, pal: &Palette, label: &str, kind: Btn, w: f32) -> egui::Response {
     let (fill, stroke, fg) = btn_palette(pal, kind);
     let b = egui::Button::new(reg(label, 12.0, fg))

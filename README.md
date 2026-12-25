@@ -271,3 +271,10 @@ src/util.rs      时间/字节格式化、路径归一化等小工具
 - **自动翻译扩展到 Komi RELEASE**：设置里开启「自动翻译 Komi 简介、RELEASE 与 README」后，打开 Komi 仓库详情会自动翻译最新 Release 说明（与简介、README 一致的分段中文翻译，结果缓存到 `komi.json` 的 `release_translations`），Release 标题旁有「中文 / 翻译中」标记与「翻译 RELEASE / 显示原文 / 显示译文」按钮，支持随时切换
 - **设置界面重新分类**为 5 个页签：**外观与行为**（主题外观、关闭窗口时）、**下载与网络**（任务并发、下载线程、GitHub 镜像加速）、**Komi 商店**（自动翻译 Komi 简介/RELEASE/README、GitHub 令牌）、**更新与项目**（藏器版本、检查新版、自动检测更新、更新内容预览、Gitee 令牌）、**本机扫描**（自动新增本机额外条目、已发现条目统计、立即重新扫描、恢复全部）
 - 细节：Komi README 预览同样去掉了 Markdown 加粗与链接语法；新增 `--settings-tab-komi` 截图演示参数
+
+## v1.18.7 编辑按钮改为右上角小图标
+
+- 本机软件卡片：「编辑」从底部操作区移出，改成卡片**右上角状态标签旁的小铅笔图标**（手绘矢量图标，22×22 圆角热区，悬停变琥珀色并提示「编辑：修改名称、分类、安装方式与检测规则」）
+- 底部操作区因此少占一格：「更新 / 修复安装 / 加速下载 / 主页 / 环境变量」等按钮排布更宽松，卡片高度保持不变
+- **本机已装但未收录 GitHub 的软件补全仓库与下载规则**：为 TwinDesk（InukaAsith/TwinDesk）、ZedSecure（CluvexStudio/ZedSecure）、Agent HUD（jazzenchen/agent-hud-open）、Argus（Ray-lea/Argus）、NodeLane Island（Wy2926/nodelane-island）、OpenIDEA（l0ng-ai/openidea）、ReArk（lkimuk/ReArk）、云析（tidain/YunX-Desktop）补齐 GitHub 仓库与 Windows x64 安装包匹配规则，卡片上现在有「加速下载」与「主页 ↗」按钮（会指向对应 GitHub 仓库）
+- **去掉注册表条目的版本号硬编码**：TwinDesk / ReArk / 云析 / LibTV / NodeLane Island / oss-browser2 的名称不再带死版本号、检测正则不再精确匹配某一版本，修复了 NodeLane Island 升到 0.4.13 后显示「未安装」的问题（`--selftest` 未检测到从 15 项降到 14 项）
