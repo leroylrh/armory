@@ -32,7 +32,7 @@ const PLAT_ICON_WINDOWS: &[u8] = include_bytes!("../assets/plat_windows.rgba");
 const PLAT_ICON_MACOS: &[u8] = include_bytes!("../assets/plat_macos.rgba");
 const PLAT_ICON_LINUX: &[u8] = include_bytes!("../assets/plat_linux.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.21.0";
+pub const VERSION: &str = "1.21.1";
 /// 自动检测更新的间隔（秒）：启动约 2 秒后首次检查，之后每 6 小时
 const AUTO_UPDATE_CHECK_SECS: u64 = 6 * 3600;
 
@@ -4162,31 +4162,6 @@ impl App {
                             self.yunx_toggle_fav(&inp, "");
                         }
                     }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        pill(ui, "7 平台视频", pal.ok_bg, pal.ok);
-                        pill(ui, "8 平台网盘", pal.ok_bg, pal.ok);
-                        pill(ui, "分享可进文件夹 / 下载 / 转存", pal.ok_bg, pal.ok);
-                        pill(ui, "GitHub", pal.ok_bg, pal.ok);
-                        pill(ui, "直链", pal.ok_bg, pal.ok);
-                        let logged = yunx::is_logged_in();
-                        if button_w(
-                            ui,
-                            &pal,
-                            if logged { "云盘账号" } else { "登录云盘" },
-                            if logged { Btn::Ghost } else { Btn::Soft },
-                            96.0,
-                        )
-                        .clicked()
-                        {
-                            self.yunx_tab = 1;
-                        }
-                        if button_w(ui, &pal, "视频账号", Btn::Ghost, 92.0)
-                            .on_hover_text("配置 B 站 / 小红书 / Pixiv 网页 Cookie（可选）")
-                            .clicked()
-                        {
-                            self.video_open_login();
-                        }
-                    });
                 });
             });
 
@@ -4323,11 +4298,6 @@ impl App {
                             }
                             if button(ui, &pal, "打开原链接 ↗", Btn::Ghost).clicked() {
                                 open_u = true;
-                            }
-                            if v.platform.cookie_key().is_some()
-                                && button(ui, &pal, "视频账号", Btn::Ghost).clicked()
-                            {
-                                self.video_open_login();
                             }
                             ui.label(reg(
                                 "下载任务可在右侧任务队列查看进度 / 暂停 / 取消",
@@ -7745,6 +7715,76 @@ impl App {
                         }
                     });
             ui.add_space(6.0);
+            }
+
+            // 视频账号（放在云盘账号之后）：B 站 / 小红书 / Pixiv 网页 Cookie，可选
+            ui.add_space(10.0);
+            section_title(ui, pal, "视频账号");
+            let video_cookie_items = [
+                (video::VideoPlatform::Bilibili, "公开内容最高 720P；填写网页 Cookie 后可尝试 1080P"),
+                (video::VideoPlatform::Xhs, "小红书解析需要网页 Cookie（web_session / a1）"),
+                (video::VideoPlatform::Pixiv, "登录后可查看受限作品并下载原图"),
+            ];
+            let configured_n = video_cookie_items
+                .iter()
+                .filter(|(vp, _)| {
+                    vp.cookie_key()
+                        .map(|k| !self.pan_login.get(k).trim().is_empty())
+                        .unwrap_or(false)
+                })
+                .count();
+            ui.horizontal(|ui| {
+                pill(
+                    ui,
+                    &format!("已配置 {}/{}", configured_n, video_cookie_items.len()),
+                    pal.accent_bg,
+                    pal.accent,
+                );
+                ui.label(reg("可选 · 不登录也能解析公开视频；凭证只保存在本机", 11.5, pal.muted));
+            });
+            ui.add_space(4.0);
+            for (vp, desc) in video_cookie_items {
+                let configured = vp
+                    .cookie_key()
+                    .map(|k| !self.pan_login.get(k).trim().is_empty())
+                    .unwrap_or(false);
+                egui::Frame::new()
+                    .fill(pal.panel)
+                    .stroke(Stroke::new(1.0, pal.border))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            let (c0, c1) = if configured { (pal.accent, pal.accent_text) } else { pal.chip[2] };
+                            cat_chip(ui, vp.badge(), c0, c1, 34.0);
+                            let gap = ui.spacing().item_spacing.x;
+                            let text_w = (ui.available_width() - 108.0 - gap).max(140.0);
+                            ui.vertical(|ui| {
+                                ui.set_max_width(text_w);
+                                ui.spacing_mut().item_spacing.y = 3.0;
+                                ui.horizontal(|ui| {
+                                    ui.label(bold(vp.label(), 14.0, pal.text));
+                                    if configured {
+                                        pill(ui, "已配置", pal.ok_bg, pal.ok);
+                                    } else {
+                                        pill(ui, "未配置", pal.panel_hover, pal.muted);
+                                    }
+                                });
+                                ui.label(reg(desc, 11.5, pal.muted));
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let lbl = if configured { "修改 Cookie" } else { "设置 Cookie" };
+                                if button_w(ui, pal, lbl, if configured { Btn::Ghost } else { Btn::Soft }, 100.0)
+                                    .on_hover_text("打开视频账号 Cookie 配置弹窗（B 站 / 小红书 / Pixiv）")
+                                    .clicked()
+                                {
+                                    self.video_open_login();
+                                }
+                            });
+                        });
+                    });
+                ui.add_space(6.0);
             }
         });
         if let Some(k) = drive_open {
