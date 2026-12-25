@@ -112,6 +112,9 @@ pub struct Settings {
     pub theme: String,
     pub concurrency: usize,
     pub threads: usize,
+    /// 自定义下载存放根目录（空 = 默认：用户「下载」目录；实际文件保存在其下的 SoftwareHub 子目录）
+    #[serde(default)]
+    pub download_dir: String,
     pub mirror_enabled: bool,
     pub auto_mirror: bool,
     pub mirrors: Vec<String>,
@@ -139,6 +142,7 @@ impl Default for Settings {
             theme: d_theme(),
             concurrency: d_conc(),
             threads: d_threads(),
+            download_dir: String::new(),
             mirror_enabled: d_true(),
             auto_mirror: d_true(),
             mirrors: DEFAULT_MIRRORS.iter().map(|s| s.to_string()).collect(),

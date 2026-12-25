@@ -2,7 +2,9 @@
 //! 1. 窗口系统菜单追加「退出藏器」——Windows 10 的任务栏按钮右键菜单会镜像系统菜单，
 //!    因此右键任务栏图标也能直接退出；
 //! 2. 系统托盘图标（常驻）——左键恢复窗口，右键「打开藏器 / 退出藏器」，
-//!    保证任何 Windows 版本下最小化后都有明确的退出入口。
+//!    保证任何 Windows 版本下最小化后都有明确的退出入口；
+//! 3. 最小化即收起到托盘——标题栏 / 系统菜单的「最小化」被拦截，不落到任务栏
+//!    （任务栏不再保留按钮），而是由主循环隐藏窗口，点托盘图标还原。
 #![cfg(windows)]
 
 use std::cell::RefCell;
@@ -22,6 +24,7 @@ const WM_LBUTTONUP: u32 = 0x0202;
 const WM_LBUTTONDBLCLK: u32 = 0x0203;
 const WM_RBUTTONUP: u32 = 0x0205;
 const WM_CONTEXTMENU: u32 = 0x007B;
+const SC_MINIMIZE: u32 = 0xF020;
 
 const GWLP_WNDPROC: i32 = -4;
 const GCLP_HICON: i32 = -14;
@@ -54,6 +57,7 @@ static CTX: OnceLock<eframe::egui::Context> = OnceLock::new();
 static OLD_PROC: AtomicIsize = AtomicIsize::new(0);
 static EXIT_REQ: AtomicBool = AtomicBool::new(false);
 static SHOW_REQ: AtomicBool = AtomicBool::new(false);
+static HIDE_REQ: AtomicBool = AtomicBool::new(false);
 static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
 static TRAY_ADDED: AtomicBool = AtomicBool::new(false);
 
@@ -178,6 +182,20 @@ pub fn take_show() -> bool {
     SHOW_REQ.swap(false, Ordering::AcqRel)
 }
 
+/// 点了窗口的最小化（标题栏按钮 / 系统菜单 / 任务栏缩略图）：由主循环消费后隐藏窗口到托盘，
+/// 不保留任务栏按钮。走 egui 的 `ViewportCommand::Visible(false)` 而不是在这里直接 ShowWindow，
+/// 是为了让 winit 内部的可见性标记同步，之后从托盘还原时状态一致。
+pub fn take_hide() -> bool {
+    HIDE_REQ.swap(false, Ordering::AcqRel)
+}
+
+fn request_hide() {
+    HIDE_REQ.store(true, Ordering::Release);
+    if let Some(c) = CTX.get() {
+        c.request_repaint();
+    }
+}
+
 fn request_exit() {
     EXIT_REQ.store(true, Ordering::Release);
     if let Some(c) = CTX.get() {
@@ -292,6 +310,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: usize, lparam: 
     // 自定义系统菜单项（标题栏菜单 / 任务栏按钮右键菜单）
     if msg == WM_SYSCOMMAND && (wparam & 0xFFF0) == (IDM_EXIT & 0xFFF0) {
         request_exit();
+        return 0;
+    }
+    // 最小化命令（标题栏「—」按钮、窗口系统菜单、任务栏缩略图右键「最小化」）：
+    // 不交给 DefWindowProc 最小化到任务栏，改为收起到托盘（隐藏窗口，任务栏按钮随之消失）
+    if msg == WM_SYSCOMMAND && (wparam & 0xFFF0) == SC_MINIMIZE as usize {
+        request_hide();
         return 0;
     }
     if msg == TRAY_CB_MSG {

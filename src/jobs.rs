@@ -57,7 +57,7 @@ pub enum Payload {
         auto_mirror: bool,
         download_only: bool,
     },
-    /// 内嵌 YunX 下载：多线程分片 + 断点续传保存到 Downloads\SoftwareHub\YunX
+    /// 内嵌 YunX 下载：多线程分片 + 断点续传保存到 <下载根目录>\SoftwareHub\YunX
     YunxDownload { name: String, url: String, threads: usize, mirrors: Vec<String>, auto_mirror: bool },
 }
 
@@ -429,7 +429,7 @@ fn run_gh_download(
         job.log(format!("使用 {} 个候选通道: {}", cands.len(), cands.join(", ")));
         cands
     };
-    let dir = crate::util::downloads_dir().join("SoftwareHub");
+    let dir = crate::util::download_root();
     let dest = dir.join(&asset.name);
     job.log(format!("保存到: {}", dest.display()));
     let prog = job
@@ -496,7 +496,7 @@ fn run_url_download(
     } else {
         name.trim().to_string()
     };
-    let dir = crate::util::downloads_dir().join("SoftwareHub");
+    let dir = crate::util::download_root();
     let dest = dir.join(&fname);
     job.log(format!("保存到: {}", dest.display()));
     let cands = download::candidates_for(url, mirrors);
@@ -535,7 +535,7 @@ fn run_url_download(
     }
 }
 
-/// 内嵌 YunX 下载：分片并发 + 断点续传（保存到 Downloads\SoftwareHub\YunX）
+/// 内嵌 YunX 下载：分片并发 + 断点续传（保存到 <下载根目录>\SoftwareHub\YunX）
 fn run_yunx_download(
     job: &Arc<Job>,
     name: &str,

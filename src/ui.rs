@@ -22,8 +22,13 @@ pub const ICON_RGBA: &[u8] = include_bytes!("../assets/icon_256.rgba");
 /// 大页签应用图标（32×32 RGBA）：Komi Store / YunX 取自各自 GitHub 仓库
 const TAB_ICON_KOMI: &[u8] = include_bytes!("../assets/tab_komi.rgba");
 const TAB_ICON_YUNX: &[u8] = include_bytes!("../assets/tab_yunx.rgba");
+/// Komi 侧栏「平台」图标（32×32 白色 RGBA 蒙版，tools/make_platform_icons.py 生成）
+const PLAT_ICON_ANDROID: &[u8] = include_bytes!("../assets/plat_android.rgba");
+const PLAT_ICON_WINDOWS: &[u8] = include_bytes!("../assets/plat_windows.rgba");
+const PLAT_ICON_MACOS: &[u8] = include_bytes!("../assets/plat_macos.rgba");
+const PLAT_ICON_LINUX: &[u8] = include_bytes!("../assets/plat_linux.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.18.8";
+pub const VERSION: &str = "1.18.13";
 /// 自动检测更新的间隔（秒）：启动约 2 秒后首次检查，之后每 6 小时
 const AUTO_UPDATE_CHECK_SECS: u64 = 6 * 3600;
 
@@ -149,14 +154,32 @@ enum KomiDetailState {
     Done(Result<Vec<komi::Release>, String>),
 }
 
+/// Komi Store 发现流 / 排行榜的请求标识：子页签 + 关键词 + 平台 + 分类 + 榜单（回包时与当前值比对，丢弃过期结果）
+type KomiKey = (usize, String, komi::FeedPlatform, komi::FeedCategory, Option<komi::RankChart>);
+
+/// Komi Store 页签编号：0 = 发现（平台 + 分类发现流），4 = 已安装，5 = 收藏，6 = 排行榜（复刻 Komi Store Top Charts）
+const KOMI_TAB_RANK: usize = 6;
+
+/// 是否走 GitHub Search 列表流（发现 / 排行榜）
+fn komi_is_feed_tab(tab: usize) -> bool {
+    tab == 0 || tab == KOMI_TAB_RANK
+}
+
+/// 排行榜卡片角标（热门：#名次；新发布：NEW）
+struct KomiBadge {
+    text: String,
+    bg: Color32,
+    fg: Color32,
+}
+
 /// Komi Store 后台线程回传消息
 enum KomiRes {
     Feed {
-        key: (usize, String),
+        key: KomiKey,
         res: Result<(Vec<komi::Repo>, bool), String>,
     },
     More {
-        key: (usize, String),
+        key: KomiKey,
         page: usize,
         res: Result<(Vec<komi::Repo>, bool), String>,
     },
@@ -174,11 +197,15 @@ enum KomiRes {
     },
     ReadmeTr {
         full_name: String,
+        /// 原文（成功后写入文本级翻译缓存）
+        source: String,
         res: Result<String, String>,
     },
     /// Release 说明翻译完成：key = `full_name@tag`
     ReleaseTr {
         key: String,
+        /// 原文（成功后写入文本级翻译缓存）
+        source: String,
         res: Result<String, String>,
     },
     StarStatus {
@@ -256,9 +283,23 @@ pub struct App {
 
     // ---- 内嵌 Komi Store ----
     komi_file: komi::KomiFile,
+    /// 0 = 发现（平台 + 分类发现流），4 = 已安装，5 = 收藏，6 = 排行榜（趋势 / 新发布 / 热门）
     komi_tab: usize,
     komi_query: String,
-    komi_key: (usize, String),
+    /// 侧栏「平台」选中项（单选，默认当前平台）
+    komi_platform: komi::FeedPlatform,
+    /// 侧栏「分类」选中项（单选）
+    komi_category: komi::FeedCategory,
+    /// 排行榜当前榜单（复刻 Komi Store Top Charts：趋势 / 新发布 / 热门）
+    komi_rank: komi::RankChart,
+    /// 切换筛选 / 榜单 / 页签后，下一帧把列表滚动区或详情滚动区重置到顶部
+    komi_list_scroll_top: bool,
+    komi_detail_scroll_top: bool,
+    /// 仅用于截图验证滚动：--demo-scroll=<px> 指定重置到顶时的初始偏移（0 = 顶部）
+    demo_scroll: f32,
+    komi_key: KomiKey,
+    /// 侧栏平台图标（android / windows / macos / linux）
+    plat_icons: std::collections::HashMap<&'static str, egui::TextureHandle>,
     komi_feed: KomiFeed,
     komi_res_tx: Sender<KomiRes>,
     komi_res_rx: Receiver<KomiRes>,
@@ -276,19 +317,34 @@ pub struct App {
     komi_page: usize,
     komi_has_more: bool,
     komi_more_loading: bool,
-    komi_tr_rx: Option<Receiver<(String, Result<String, String>)>>,
+    komi_tr_rx: Option<Receiver<(String, String, Result<String, String>)>>,
     komi_tr_busy: HashSet<String>,
     /// 已翻译但用户切回「原文」显示的仓库
     komi_orig: HashSet<String>,
-    /// 简介翻译队列（自动翻译卡片 / 详情时串行逐条翻译）
-    komi_tr_queue: std::collections::VecDeque<(String, String)>,
+    /// 简介翻译队列（自动翻译卡片 / 详情时串行逐条翻译；bool = 是否自动翻译触发）
+    komi_tr_queue: std::collections::VecDeque<(String, String, bool)>,
     komi_tr_queued: HashSet<String>,
-    /// README 翻译中 / 已翻译但用户切回原文显示的仓库
+    /// 简介自动翻译失败的仓库（本次运行内不再自动重试，手动点「翻译」可重试）
+    komi_tr_failed: HashSet<String>,
+    /// 上一次发起简介翻译的时刻（自动翻译按 1.2s 间隔串行，避免瞬时连发触发 MyMemory 限流）
+    komi_tr_last_at: Option<Instant>,
+    /// 当前进行中的简介翻译是否为自动触发（自动失败静默记入失败集，不弹红条）
+    komi_tr_active_auto: bool,
+    /// README / RELEASE 翻译中 / 已翻译但用户切回原文显示的仓库
     komi_readme_tr_busy: HashSet<String>,
     komi_readme_orig: HashSet<String>,
+    /// README / RELEASE 自动翻译失败标记（避免每帧重试导致提示刷屏；手动按钮仍可重试）
+    komi_readme_tr_failed: HashSet<String>,
+    komi_readme_tr_active_auto: bool,
     /// Release 说明翻译中 / 已翻译但用户切回原文显示的 key（`full_name@tag`）
     komi_rel_tr_busy: HashSet<String>,
     komi_rel_orig: HashSet<String>,
+    komi_rel_tr_failed: HashSet<String>,
+    komi_rel_tr_active_auto: bool,
+    /// 暂停提示是否已弹过（同一暂停周期只提示一次）
+    komi_tr_pause_notified: bool,
+    /// 文本级翻译缓存（translate_cache.json）：scope:原文哈希 → 译文；缓存命中不消耗接口额度
+    tr_cache: komi::TrCache,
     /// 当前详情页仓库是否已 Star（GitHub 账号，需令牌）
     komi_starred: std::collections::HashMap<String, bool>,
     komi_star_busy: bool,
@@ -564,6 +620,8 @@ impl App {
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
+        // 下载存放位置：启动即按设置生效（空 = 默认「下载」目录）
+        util::set_download_root(&settings.download_dir);
 
         let sys_light = theme::system_is_light();
         let (dark, pal) = theme::resolve(&settings.theme, sys_light);
@@ -579,6 +637,17 @@ impl App {
         let tab_icon_local = raw_icon_texture(&cc.egui_ctx, "tab-icon-local", &downsample_rgba(ICON_RGBA, 256, 32));
         let tab_icon_komi = raw_icon_texture(&cc.egui_ctx, "tab-icon-komi", TAB_ICON_KOMI);
         let tab_icon_yunx = raw_icon_texture(&cc.egui_ctx, "tab-icon-yunx", TAB_ICON_YUNX);
+        let mut plat_icons = std::collections::HashMap::new();
+        for (key, raw) in [
+            ("android", PLAT_ICON_ANDROID),
+            ("windows", PLAT_ICON_WINDOWS),
+            ("macos", PLAT_ICON_MACOS),
+            ("linux", PLAT_ICON_LINUX),
+        ] {
+            if let Some(t) = raw_icon_texture(&cc.egui_ctx, &format!("plat-icon-{}", key), raw) {
+                plat_icons.insert(key, t);
+            }
+        }
 
         let mut app = App {
             base,
@@ -618,7 +687,14 @@ impl App {
             komi_file,
             komi_tab: 0,
             komi_query: String::new(),
-            komi_key: (0, String::new()),
+            komi_platform: komi::FeedPlatform::current(),
+            komi_category: komi::FeedCategory::All,
+            komi_rank: komi::RankChart::Trending,
+            komi_list_scroll_top: false,
+            komi_detail_scroll_top: false,
+            demo_scroll: 0.0,
+            komi_key: (0, String::new(), komi::FeedPlatform::current(), komi::FeedCategory::All, None),
+            plat_icons,
             komi_feed: KomiFeed::Idle,
             komi_res_tx,
             komi_res_rx,
@@ -636,10 +712,19 @@ impl App {
             komi_orig: HashSet::new(),
             komi_tr_queue: std::collections::VecDeque::new(),
             komi_tr_queued: HashSet::new(),
+            komi_tr_failed: HashSet::new(),
+            komi_tr_last_at: None,
+            komi_tr_active_auto: false,
             komi_readme_tr_busy: HashSet::new(),
             komi_readme_orig: HashSet::new(),
+            komi_readme_tr_failed: HashSet::new(),
+            komi_readme_tr_active_auto: false,
             komi_rel_tr_busy: HashSet::new(),
             komi_rel_orig: HashSet::new(),
+            komi_rel_tr_failed: HashSet::new(),
+            komi_rel_tr_active_auto: false,
+            komi_tr_pause_notified: false,
+            tr_cache: komi::load_tr_cache(),
             komi_starred: std::collections::HashMap::new(),
             komi_star_busy: false,
             tab_icon_local,
@@ -712,7 +797,7 @@ impl App {
                         .unwrap_or_else(|| komi::fallback_repos("")[0].clone());
                     let ctx2 = cc.egui_ctx.clone();
                     app.komi_open_detail(&ctx2, repo.clone());
-                    app.komi_translate(&ctx2, &repo.full_name, &repo.description);
+                    app.komi_translate(&ctx2, &repo.full_name, &repo.description, false);
                 }
                 "--demo-komi-autotr" => {
                     // 仅用于截图验证「自动翻译」：内存里开启开关并打开详情页（不写入设置文件）
@@ -729,6 +814,25 @@ impl App {
                     // 仅用于截图验证「自动翻译」卡片：内存里开启开关并停在列表页
                     app.settings.auto_translate_komi = true;
                     app.view = View::Komi;
+                }
+                "--demo-komi-filter" => {
+                    // 仅用于截图验证 Komi 侧栏「平台 + 分类」筛选（Windows · 人工智能）
+                    app.view = View::Komi;
+                    app.komi_tab = 0;
+                    app.komi_platform = komi::FeedPlatform::Windows;
+                    app.komi_category = komi::FeedCategory::Ai;
+                }
+                _ if a.starts_with("--demo-komi-rank") => {
+                    // 仅用于截图验证排行榜：--demo-komi-rank[=trending|releases|popular]，默认全部平台 + 趋势
+                    app.view = View::Komi;
+                    app.komi_tab = KOMI_TAB_RANK;
+                    app.komi_platform = komi::FeedPlatform::All;
+                    app.komi_category = komi::FeedCategory::All;
+                    if let Some((_, v)) = a.split_once('=') {
+                        if let Some(c) = komi::RankChart::from_key(v) {
+                            app.komi_rank = c;
+                        }
+                    }
                 }
                 "--demo-close-dialog" => {
                     // 仅用于截图验证关闭确认弹窗
@@ -807,6 +911,11 @@ impl App {
                     app.settings_backup = app.settings.clone();
                     app.settings_tab = SettingsTab::Download;
                 }
+                _ if a.starts_with("--demo-download-dir=") => {
+                    // 仅用于截图验证下载存放位置卡片：内存里填入示例路径，不写入设置文件
+                    let dir = &a["--demo-download-dir=".len()..];
+                    app.settings.download_dir = dir.to_string();
+                }
                 "--settings-tab-komi" => {
                     app.settings_open = true;
                     app.settings_backup = app.settings.clone();
@@ -826,6 +935,12 @@ impl App {
                 _ if a.starts_with("--demo-edit-cycle=") => demo_cycle = Some(a["--demo-edit-cycle=".len()..].to_string()),
                 _ if a.starts_with("--demo-report=") => demo_report = Some(a["--demo-report=".len()..].to_string()),
                 _ if a.starts_with("--shot=") => app.shot_path = Some(a["--shot=".len()..].to_string()),
+                _ if a.starts_with("--demo-scroll=") => {
+                    // 仅用于截图验证「滚动后固定栏不动」：指定滚动区初始偏移（像素）
+                    if let Ok(v) = a["--demo-scroll=".len()..].parse::<f32>() {
+                        app.demo_scroll = v.max(0.0);
+                    }
+                }
                 _ if a.starts_with("--shot-delay=") => {
                     if let Ok(v) = a["--shot-delay=".len()..].parse::<u64>() {
                         app.shot_delay_ms = v;
@@ -1107,6 +1222,8 @@ impl App {
         if let Ok(s) = serde_json::to_string_pretty(&self.settings) {
             let _ = std::fs::write(p, s);
         }
+        // 立即生效：后续下载任务按新的存放位置保存
+        util::set_download_root(&self.settings.download_dir);
     }
 
     fn refresh_theme(&mut self, ctx: &egui::Context) {
@@ -1220,28 +1337,26 @@ impl App {
     }
 
     // ------------------------------------------------------------------ Komi Store（内嵌）
-    fn komi_query_of(tab: usize, query: &str) -> (String, &'static str) {
-        let base_q = match tab {
-            0 => "topic:windows stars:>300 archived:false",
-            1 => "topic:utilities stars:>200 archived:false",
-            2 => "topic:developer-tools stars:>300 archived:false",
-            _ => "topic:windows stars:>200 archived:false",
-        };
-        let sort = if tab == 3 { "updated" } else { "stars" };
-        let q = if query.trim().is_empty() {
-            base_q.to_string()
+    /// 组装一次列表流请求：查询串 / 排序字段 / 请求标识
+    /// （发现流走 平台 + 分类 + 关键词；排行榜走 榜单口径 + 平台）
+    fn komi_query_parts(&self, tab: usize, query: String) -> (String, &'static str, KomiKey) {
+        let (plat, cat) = (self.komi_platform, self.komi_category);
+        if tab == KOMI_TAB_RANK {
+            let chart = self.komi_rank;
+            let q = komi::rank_query(chart, plat);
+            (q, komi::rank_sort(chart), (tab, String::new(), plat, cat, Some(chart)))
         } else {
-            format!("{} stars:>30 archived:false", query.trim())
-        };
-        (q, sort)
+            let q = komi::feed_query(plat, cat, &query);
+            (q, "stars", (tab, query, plat, cat, None))
+        }
     }
 
     fn komi_fetch(&mut self, ctx: &egui::Context, tab: usize, query: String) {
-        if tab >= 4 {
+        if !komi_is_feed_tab(tab) {
             return;
         }
-        let (q, sort) = Self::komi_query_of(tab, &query);
-        self.komi_key = (tab, query.clone());
+        let (q, sort, key) = self.komi_query_parts(tab, query);
+        self.komi_key = key.clone();
         self.komi_feed = KomiFeed::Loading;
         self.komi_page = 1;
         self.komi_has_more = false;
@@ -1252,18 +1367,18 @@ impl App {
         std::thread::spawn(move || {
             let ag = komi::agent();
             let res = komi::search_page(&ag, &q, &token, sort, 1);
-            let _ = tx.send(KomiRes::Feed { key: (tab, query), res });
+            let _ = tx.send(KomiRes::Feed { key, res });
             ui.request_repaint();
         });
     }
 
     /// 卡片列表：加载下一页并追加到当前列表
     fn komi_fetch_more(&mut self, ctx: &egui::Context) {
-        if self.komi_tab >= 4 || self.komi_more_loading || !self.komi_has_more {
+        if !komi_is_feed_tab(self.komi_tab) || self.komi_more_loading || !self.komi_has_more {
             return;
         }
         let (tab, query) = (self.komi_tab, self.komi_query.clone());
-        let (q, sort) = Self::komi_query_of(tab, &query);
+        let (q, sort, key) = self.komi_query_parts(tab, query);
         let page = self.komi_page + 1;
         self.komi_more_loading = true;
         let tx = self.komi_res_tx.clone();
@@ -1272,7 +1387,7 @@ impl App {
         std::thread::spawn(move || {
             let ag = komi::agent();
             let res = komi::search_page(&ag, &q, &token, sort, page);
-            let _ = tx.send(KomiRes::More { key: (tab, query), page, res });
+            let _ = tx.send(KomiRes::More { key, page, res });
             ui.request_repaint();
         });
     }
@@ -1333,7 +1448,7 @@ impl App {
         asset: &komi::Asset,
         download_only: bool,
     ) {
-        let dest = util::downloads_dir().join("SoftwareHub").join(&asset.name);
+        let dest = util::download_root().join(&asset.name);
         let mirrors = self.settings.active_mirrors();
         let threads = self.settings.threads;
         let prog = DlProgress::new();
@@ -1389,6 +1504,7 @@ impl App {
         self.komi_plat = komi::current_platform();
         self.komi_rel_idx = 0;
         self.komi_readme = None;
+        self.komi_detail_scroll_top = true;
         self.komi_detail = Some((repo.clone(), KomiDetailState::Loading));
         let tx = self.komi_res_tx.clone();
         let token = self.settings.github_token.clone();
@@ -1444,10 +1560,60 @@ impl App {
         });
     }
 
-    /// 翻译仓库简介为中文并写入 komi.json 缓存
-    fn komi_translate(&mut self, ctx: &egui::Context, full_name: &str, text: &str) {
+    /// 翻译服务是否处于暂停期（额度耗尽 / 限流后自动恢复；截止时间持久化在 komi.json）
+    fn komi_tr_paused(&self) -> bool {
+        self.komi_file.translate_paused_until > komi::unix_now()
+    }
+
+    fn komi_tr_paused_msg(&self) -> String {
+        let left = self.komi_file.translate_paused_until.saturating_sub(komi::unix_now());
+        if left > 120 {
+            let hours = (left + 3599) / 3600;
+            format!(
+                "MyMemory 今日免费翻译额度已用完，自动翻译已暂停（约 {} 小时后恢复，已缓存的译文正常显示）",
+                hours
+            )
+        } else {
+            "MyMemory 翻译接口暂时限流，自动翻译稍后自动恢复".to_string()
+        }
+    }
+
+    /// 暂停自动翻译并清空等待队列：quota=true 暂停 24 小时（当日免费额度用完），否则暂停 60 秒（瞬时限流）。
+    /// 同一暂停周期只弹一次琥珀色提示，不再逐条弹红色「翻译失败」。
+    fn komi_pause_translate(&mut self, quota: bool) {
+        let secs = if quota { 24 * 3600 } else { 60 };
+        self.komi_file.translate_paused_until = komi::unix_now() + secs;
+        komi::save(&self.komi_file);
+        while let Some((full, _, _)) = self.komi_tr_queue.pop_front() {
+            self.komi_tr_queued.remove(&full);
+        }
+        if !self.komi_tr_pause_notified {
+            self.komi_tr_pause_notified = true;
+            let msg = self.komi_tr_paused_msg();
+            self.toast(msg, ToastKind::Warn);
+        }
+    }
+
+    /// 文本缓存查词：按 scope + 归一化原文哈希查找（命中不调用接口、不消耗额度，暂停期间也能用）
+    fn tr_cache_get(&self, scope: &str, text: &str) -> Option<String> {
+        self.tr_cache.get(&komi::tr_key(scope, text)).cloned()
+    }
+
+    /// 写入文本缓存并落盘到 translate_cache.json
+    fn tr_cache_put(&mut self, scope: &str, text: &str, zh: &str) {
+        let key = komi::tr_key(scope, text);
+        if self.tr_cache.get(&key).map(|s| s.as_str()) != Some(zh) {
+            self.tr_cache.insert(key, zh.to_string());
+            komi::save_tr_cache(&self.tr_cache);
+        }
+    }
+
+    /// 翻译仓库简介为中文并写入 komi.json 缓存（auto = 自动翻译触发：失败静默记入失败集；手动点击才弹红色提示）
+    fn komi_translate(&mut self, ctx: &egui::Context, full_name: &str, text: &str, auto: bool) {
         if text.trim().is_empty() {
-            self.toast("该仓库没有可翻译的简介", ToastKind::Warn);
+            if !auto {
+                self.toast("该仓库没有可翻译的简介", ToastKind::Warn);
+            }
             return;
         }
         if self.komi_file.translations.contains_key(full_name) || self.komi_tr_busy.contains(full_name) {
@@ -1458,7 +1624,29 @@ impl App {
             komi::save(&self.komi_file);
             return;
         }
+        // 文本级缓存命中：同一段简介（fork / 镜像 / 重复描述）直接复用译文，不调用接口
+        if let Some(zh) = self.tr_cache_get("desc", text) {
+            self.komi_tr_failed.remove(full_name);
+            self.komi_file.translations.insert(full_name.to_string(), zh);
+            komi::save(&self.komi_file);
+            return;
+        }
+        if self.komi_tr_paused() {
+            if !auto {
+                let msg = self.komi_tr_paused_msg();
+                self.toast(msg, ToastKind::Warn);
+            }
+            return;
+        }
+        if auto && self.komi_tr_failed.contains(full_name) {
+            return;
+        }
+        if !auto {
+            self.komi_tr_failed.remove(full_name);
+        }
         self.komi_tr_busy.insert(full_name.to_string());
+        self.komi_tr_active_auto = auto;
+        self.komi_tr_last_at = Some(Instant::now());
         let (tx, rx) = channel();
         self.komi_tr_rx = Some(rx);
         let full = full_name.to_string();
@@ -1467,13 +1655,14 @@ impl App {
         std::thread::spawn(move || {
             let ag = komi::agent();
             let res = komi::translate(&ag, &body);
-            let _ = tx.send((full, res));
+            let _ = tx.send((full, body, res));
             ui.request_repaint();
         });
     }
 
-    /// 把仓库简介加入翻译队列（自动翻译 / 卡片「译」按钮）：去重，跳过空简介、已含中文与已缓存
-    fn komi_queue_translate(&mut self, full_name: &str, text: &str) {
+    /// 把仓库简介加入翻译队列（自动翻译 / 卡片「译」按钮）：去重，跳过空简介、已含中文与已缓存；
+    /// auto = true 时若处于暂停期或已失败则不再入队（避免卡片一直显示「翻译中」或每帧重试）
+    fn komi_queue_translate(&mut self, full_name: &str, text: &str, auto: bool) {
         let t = text.trim();
         if t.is_empty() {
             return;
@@ -1487,24 +1676,52 @@ impl App {
         {
             return;
         }
+        if auto && (self.komi_tr_paused() || self.komi_tr_failed.contains(full_name)) {
+            return;
+        }
+        if !auto {
+            self.komi_tr_failed.remove(full_name);
+        }
         self.komi_tr_queued.insert(full_name.to_string());
-        self.komi_tr_queue.push_back((full_name.to_string(), t.to_string()));
+        self.komi_tr_queue.push_back((full_name.to_string(), t.to_string(), auto));
     }
 
     /// 翻译仓库 README 为中文并写入 komi.json 缓存（分段翻译，前 2400 字）
-    fn komi_translate_readme(&mut self, ctx: &egui::Context, full_name: &str, text: &str) {
+    fn komi_translate_readme(&mut self, ctx: &egui::Context, full_name: &str, text: &str, auto: bool) {
         if text.trim().is_empty() {
             return;
         }
         if text.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)) {
             return;
         }
-        if self.komi_file.readme_translations.contains_key(full_name)
-            || self.komi_readme_tr_busy.contains(full_name)
-        {
+        if self.komi_file.readme_translations.contains_key(full_name) {
             return;
         }
+        // 文本级缓存命中：相同 README 文本（fork / 镜像）直接复用译文
+        if let Some(zh) = self.tr_cache_get("md", text) {
+            self.komi_readme_tr_failed.remove(full_name);
+            self.komi_file.readme_translations.insert(full_name.to_string(), zh);
+            komi::save(&self.komi_file);
+            return;
+        }
+        if self.komi_readme_tr_busy.contains(full_name) {
+            return;
+        }
+        if auto && (self.komi_tr_paused() || self.komi_readme_tr_failed.contains(full_name)) {
+            return;
+        }
+        if self.komi_tr_paused() {
+            if !auto {
+                let msg = self.komi_tr_paused_msg();
+                self.toast(msg, ToastKind::Warn);
+            }
+            return;
+        }
+        if !auto {
+            self.komi_readme_tr_failed.remove(full_name);
+        }
         self.komi_readme_tr_busy.insert(full_name.to_string());
+        self.komi_readme_tr_active_auto = auto;
         let tx = self.komi_res_tx.clone();
         let full = full_name.to_string();
         let body = text.to_string();
@@ -1512,23 +1729,47 @@ impl App {
         std::thread::spawn(move || {
             let ag = komi::agent();
             let res = komi::translate_readme(&ag, &body);
-            let _ = tx.send(KomiRes::ReadmeTr { full_name: full, res });
+            let _ = tx.send(KomiRes::ReadmeTr { full_name: full, source: body, res });
             ui.request_repaint();
         });
     }
 
     /// 翻译 Release 说明为中文并写入 komi.json 缓存（key = `full_name@tag`，分段翻译前 2400 字）
-    fn komi_translate_release(&mut self, ctx: &egui::Context, key: &str, text: &str) {
+    fn komi_translate_release(&mut self, ctx: &egui::Context, key: &str, text: &str, auto: bool) {
         if text.trim().is_empty() {
             return;
         }
         if text.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)) {
             return;
         }
-        if self.komi_file.release_translations.contains_key(key) || self.komi_rel_tr_busy.contains(key) {
+        if self.komi_file.release_translations.contains_key(key) {
             return;
         }
+        // 文本级缓存命中：相同的 Release 说明（跨版本复用 / 多仓库共用）直接复用译文
+        if let Some(zh) = self.tr_cache_get("md", text) {
+            self.komi_rel_tr_failed.remove(key);
+            self.komi_file.release_translations.insert(key.to_string(), zh);
+            komi::save(&self.komi_file);
+            return;
+        }
+        if self.komi_rel_tr_busy.contains(key) {
+            return;
+        }
+        if auto && (self.komi_tr_paused() || self.komi_rel_tr_failed.contains(key)) {
+            return;
+        }
+        if self.komi_tr_paused() {
+            if !auto {
+                let msg = self.komi_tr_paused_msg();
+                self.toast(msg, ToastKind::Warn);
+            }
+            return;
+        }
+        if !auto {
+            self.komi_rel_tr_failed.remove(key);
+        }
         self.komi_rel_tr_busy.insert(key.to_string());
+        self.komi_rel_tr_active_auto = auto;
         let tx = self.komi_res_tx.clone();
         let k = key.to_string();
         let body = text.to_string();
@@ -1536,7 +1777,7 @@ impl App {
         std::thread::spawn(move || {
             let ag = komi::agent();
             let res = komi::translate_release(&ag, &body);
-            let _ = tx.send(KomiRes::ReleaseTr { key: k, res });
+            let _ = tx.send(KomiRes::ReleaseTr { key: k, source: body, res });
             ui.request_repaint();
         });
     }
@@ -1801,6 +2042,8 @@ impl App {
         let mut new_tab: Option<LocalTab> = None;
         let mut new_cat: Option<Option<String>> = None;
         let mut new_komi_tab: Option<usize> = None;
+        let mut new_komi_platform: Option<komi::FeedPlatform> = None;
+        let mut new_komi_category: Option<komi::FeedCategory> = None;
         let mut new_yunx_tab: Option<usize> = None;
 
         egui::SidePanel::left("sidebar")
@@ -1883,26 +2126,48 @@ impl App {
                         }
                     }
                     View::Komi => {
-                        ui.label(reg("Komi Store", 11.0, pal.muted));
-                        ui.add_space(2.0);
-                        let browse = ["Windows 热门", "实用工具", "开发工具", "最近更新"];
-                        let dots = [pal.accent, pal.chip[2].1, pal.chip[1].1, pal.warn];
-                        for (i, t) in browse.iter().enumerate() {
-                            if nav_item(ui, &pal, self.komi_tab == i, t, "", dots[i % 4], false) {
-                                new_komi_tab = Some(i);
-                            }
-                        }
-                        ui.add_space(10.0);
-                        ui.label(reg("我的", 11.0, pal.muted));
-                        ui.add_space(2.0);
-                        let inst_n = self.komi_file.installed.len();
-                        let fav_n = self.komi_file.favorites.len();
-                        if nav_item(ui, &pal, self.komi_tab == 4, "已安装", &inst_n.to_string(), pal.ok, false) {
-                            new_komi_tab = Some(4);
-                        }
-                        if nav_item(ui, &pal, self.komi_tab == 5, "收藏", &fav_n.to_string(), pal.warn, false) {
-                            new_komi_tab = Some(5);
-                        }
+                        // 复刻 Komi Store 侧栏：顶部「发现 / 排行榜」入口，其下 平台 / 分类 / 我的 三个同级分区，一起随侧栏滚动
+                        ScrollArea::vertical()
+                            .auto_shrink([false; 2])
+                            .max_height((ui.available_height() - 46.0).max(180.0))
+                            .id_salt("komi_side_scroll")
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 4.0;
+                                if nav_item(ui, &pal, self.komi_tab == 0, "发现", "", pal.accent, false) {
+                                    new_komi_tab = Some(0);
+                                }
+                                if nav_item(ui, &pal, self.komi_tab == KOMI_TAB_RANK, "排行榜", "", pal.accent, false) {
+                                    new_komi_tab = Some(KOMI_TAB_RANK);
+                                }
+                                ui.add_space(10.0);
+                                ui.label(reg("平台", 11.5, pal.muted));
+                                ui.add_space(2.0);
+                                for p in komi::FeedPlatform::ALL {
+                                    let icon = p.icon_key().and_then(|k| self.plat_icons.get(k));
+                                    if komi_platform_row(ui, &pal, p, self.komi_platform == p, icon) && self.komi_platform != p {
+                                        new_komi_platform = Some(p);
+                                    }
+                                }
+                                ui.add_space(10.0);
+                                ui.label(reg("分类", 11.5, pal.muted));
+                                ui.add_space(2.0);
+                                for c in komi::FeedCategory::ALL {
+                                    if komi_category_row(ui, &pal, c, self.komi_category == c) && self.komi_category != c {
+                                        new_komi_category = Some(c);
+                                    }
+                                }
+                                ui.add_space(10.0);
+                                ui.label(reg("我的", 11.5, pal.muted));
+                                ui.add_space(2.0);
+                                let inst_n = self.komi_file.installed.len();
+                                let fav_n = self.komi_file.favorites.len();
+                                if nav_item(ui, &pal, self.komi_tab == 4, "已安装", &inst_n.to_string(), pal.ok, false) {
+                                    new_komi_tab = Some(4);
+                                }
+                                if nav_item(ui, &pal, self.komi_tab == 5, "收藏", &fav_n.to_string(), pal.warn, false) {
+                                    new_komi_tab = Some(5);
+                                }
+                            });
                     }
                     View::Yunx => {
                         ui.label(reg("YunX 下载", 11.0, pal.muted));
@@ -1961,10 +2226,32 @@ impl App {
         if let Some(i) = new_komi_tab {
             self.komi_detail = None;
             self.komi_tab = i;
-            if i < 4 {
-                let q = self.komi_query.clone();
+            if komi_is_feed_tab(i) {
+                self.komi_list_scroll_top = true;
+                let q = if i == 0 { self.komi_query.clone() } else { String::new() };
                 self.komi_fetch(ctx, i, q);
             }
+        }
+        if let Some(p) = new_komi_platform {
+            self.komi_detail = None;
+            self.komi_platform = p;
+            self.komi_list_scroll_top = true;
+            if self.komi_tab == KOMI_TAB_RANK {
+                // 排行榜上切换平台：留在排行榜，按新平台重新拉榜单
+                self.komi_fetch(ctx, KOMI_TAB_RANK, String::new());
+            } else {
+                self.komi_tab = 0;
+                let q = self.komi_query.clone();
+                self.komi_fetch(ctx, 0, q);
+            }
+        }
+        if let Some(c) = new_komi_category {
+            self.komi_detail = None;
+            self.komi_tab = 0;
+            self.komi_list_scroll_top = true;
+            self.komi_category = c;
+            let q = self.komi_query.clone();
+            self.komi_fetch(ctx, 0, q);
         }
         if let Some(t) = new_yunx_tab {
             self.yunx_tab = t;
@@ -1981,7 +2268,36 @@ impl App {
                 if self.komi_detail.is_some() {
                     "Komi Store · 仓库详情".to_string()
                 } else {
-                    let sub = ["Windows 热门", "实用工具", "开发工具", "最近更新", "已安装", "收藏"][self.komi_tab.min(5)];
+                    let sub = match self.komi_tab {
+                        4 => "已安装".to_string(),
+                        5 => "收藏".to_string(),
+                        KOMI_TAB_RANK => {
+                            let ptxt = if self.komi_platform == komi::FeedPlatform::All {
+                                "全部平台".to_string()
+                            } else {
+                                self.komi_platform.label().to_string()
+                            };
+                            format!("排行榜 · {} · {}", self.komi_rank.label(), ptxt)
+                        }
+                        _ => {
+                            let ptxt = if self.komi_platform == komi::FeedPlatform::All {
+                                "全部平台".to_string()
+                            } else {
+                                self.komi_platform.label().to_string()
+                            };
+                            let ctxt = if self.komi_category == komi::FeedCategory::All {
+                                "全部分类".to_string()
+                            } else {
+                                self.komi_category.label().to_string()
+                            };
+                            let q = self.komi_query.trim();
+                            if q.is_empty() {
+                                format!("{} · {}", ptxt, ctxt)
+                            } else {
+                                format!("搜索「{}」 · {} · {}", q, ptxt, ctxt)
+                            }
+                        }
+                    };
                     format!("Komi Store · {}", sub)
                 }
             }
@@ -2047,7 +2363,7 @@ impl App {
                         }
                         // Komi Store 列表：搜索框 + 刷新并入顶栏，与「任务日志」同行
                         if self.view == View::Komi && self.komi_detail.is_none() {
-                            if button_w(ui, &pal, "刷新", Btn::Ghost, 68.0).clicked() && self.komi_tab < 4 {
+                            if button_w(ui, &pal, "刷新", Btn::Ghost, 68.0).clicked() && komi_is_feed_tab(self.komi_tab) {
                                 let (t, q) = (self.komi_tab, self.komi_query.clone());
                                 self.komi_fetch(ctx, t, q);
                             }
@@ -2065,10 +2381,11 @@ impl App {
                                             .font(FontId::new(13.0, FontFamily::Proportional)),
                                     );
                                     if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                                        let t = if self.komi_tab >= 4 { 0 } else { self.komi_tab };
-                                        self.komi_tab = t;
+                                        // 搜索走「发现」流（在 已安装 / 收藏 / 排行榜 页签里回车同样跳到发现）
+                                        self.komi_tab = 0;
+                                        self.komi_list_scroll_top = true;
                                         let q = self.komi_query.clone();
-                                        self.komi_fetch(ctx, t, q);
+                                        self.komi_fetch(ctx, 0, q);
                                     }
                                 });
                         }
@@ -2509,20 +2826,59 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
     }
 
 // ------------------------------------------------------------------ Komi Store（内嵌）
+    /// 排行榜顶部：三个榜单 chip（趋势 / 新发布 / 热门，复刻 Komi Store Top Charts 的 ChartTab）+ 当前榜单口径
+    fn komi_rank_bar(&mut self, ctx: &egui::Context, ui: &mut Ui, pal: &Palette) {
+        let mut pick: Option<komi::RankChart> = None;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            for c in komi::RankChart::ALL {
+                if komi_chart_chip(ui, pal, c.label(), self.komi_rank == c) {
+                    pick = Some(c);
+                }
+            }
+            ui.add_space(2.0);
+            ui.add(egui::Label::new(reg(self.komi_rank.rule(), 11.5, pal.muted)).truncate());
+        });
+        if let Some(c) = pick {
+            if self.komi_rank != c {
+                self.komi_rank = c;
+                self.komi_list_scroll_top = true;
+                self.komi_fetch(ctx, KOMI_TAB_RANK, String::new());
+            }
+        }
+    }
+
     fn komi_view(&mut self, ctx: &egui::Context, ui: &mut Ui, pal: &Palette) {
         let pal = pal.clone();
-        // 详情页：整页内嵌（不是弹窗）
+        // 详情页：顶部操作栏固定在滚动区外（不随内容滚动），只有下方内容滚动
         if self.komi_detail.is_some() {
-            ScrollArea::vertical().auto_shrink([false; 2]).id_salt("komi_detail_scroll").show(ui, |ui| {
+            self.komi_detail_toolbar(ctx, ui, &pal);
+            ui.add_space(8.0);
+            let mut sa = ScrollArea::vertical().auto_shrink([false; 2]).id_salt("komi_detail_scroll");
+            if self.komi_detail_scroll_top || self.demo_scroll > 0.0 {
+                sa = sa.vertical_scroll_offset(self.demo_scroll);
+                self.komi_detail_scroll_top = false;
+            }
+            sa.show(ui, |ui| {
                 self.komi_detail_page(ctx, ui, &pal);
             });
             return;
         }
-        if self.komi_tab < 4 && matches!(self.komi_feed, KomiFeed::Idle) {
+        if komi_is_feed_tab(self.komi_tab) && matches!(self.komi_feed, KomiFeed::Idle) {
             let (t, q) = (self.komi_tab, self.komi_query.clone());
             self.komi_fetch(ctx, t, q);
         }
-        ScrollArea::vertical().auto_shrink([false; 2]).id_salt("komi_scroll").show(ui, |ui| {
+        // 排行榜：三个榜单 chip + 口径说明固定在列表上方（不随卡片滚动）
+        if self.komi_tab == KOMI_TAB_RANK {
+            self.komi_rank_bar(ctx, ui, &pal);
+            ui.add_space(8.0);
+        }
+        let mut sa = ScrollArea::vertical().auto_shrink([false; 2]).id_salt("komi_scroll");
+        if self.komi_list_scroll_top {
+            sa = sa.vertical_scroll_offset(self.demo_scroll);
+            self.komi_list_scroll_top = false;
+        }
+        sa.show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             if self.komi_tab == 4 {
                 self.komi_installed_list(ctx, ui, &pal);
@@ -2556,8 +2912,26 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                 KomiFeed::Done(Ok(repos)) => {
                     // 卡片图标：按 owner 拉取 GitHub 头像（内存 / 本地缓存 / 后台下载）
                     self.ensure_owner_icons(ctx, repos.iter().map(|r| r.full_name.clone()));
-                    // 设置里开启「自动翻译」：为当前列表里还没有译文的英文简介排队翻译
+                    // 文本级翻译缓存命中：之前译过的同一段简介（fork / 镜像 / 重复描述）直接回填译文（暂停期间也能显示中文、不耗额度）
                     if self.settings.auto_translate_komi {
+                        let mut hit = false;
+                        for r in repos.iter() {
+                            if !r.description.trim().is_empty()
+                                && !self.komi_file.translations.contains_key(&r.full_name)
+                                && !r.description.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
+                            {
+                                if let Some(zh) = self.tr_cache_get("desc", &r.description) {
+                                    self.komi_file.translations.insert(r.full_name.clone(), zh);
+                                    hit = true;
+                                }
+                            }
+                        }
+                        if hit {
+                            komi::save(&self.komi_file);
+                        }
+                    }
+                    // 设置里开启「自动翻译」：为当前列表里还没有译文的英文简介排队翻译（额度用完暂停期间不再入队）
+                    if self.settings.auto_translate_komi && !self.komi_tr_paused() {
                         let need: Vec<(String, String)> = repos
                             .iter()
                             .filter(|r| {
@@ -2565,24 +2939,29 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                                     && !self.komi_file.translations.contains_key(&r.full_name)
                                     && !self.komi_tr_busy.contains(&r.full_name)
                                     && !self.komi_tr_queued.contains(&r.full_name)
+                                    && !self.komi_tr_failed.contains(&r.full_name)
                                     && !r.description.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
                             })
                             .take(24)
                             .map(|r| (r.full_name.clone(), r.description.clone()))
                             .collect();
                         for (f, t) in need {
-                            self.komi_queue_translate(&f, &t);
+                            self.komi_queue_translate(&f, &t, true);
                         }
                     }
                     let gap = 12.0;
                     let avail = ui.available_width();
                     let cols = (((avail + gap) / (330.0 + gap)).floor() as usize).clamp(1, 4);
                     let cell_w = ((avail - gap * (cols - 1) as f32) / cols as f32).floor();
+                    let rank_chart = if self.komi_tab == KOMI_TAB_RANK { Some(self.komi_rank) } else { None };
                     let mut clicked_detail: Option<komi::Repo> = None;
+                    let mut listed = 0usize;
                     for row in repos.chunks(cols) {
+                        let row_start = listed;
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = gap;
-                            for r in row {
+                            for (ci, r) in row.iter().enumerate() {
+                                let badge = rank_chart.and_then(|c| komi_badge_for(&pal, c, row_start + ci + 1, r));
                                 let installed_ver = self
                                     .komi_file
                                     .installed
@@ -2606,19 +2985,20 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                                     |ui| {
                                         ui.set_width(cell_w);
                                         ui.set_max_width(cell_w);
-                                        let c = komi_card(ui, &pal, cell_w, r, icon.as_ref(), installed_ver.as_deref(), translated.as_deref(), self.komi_file.favorites.iter().any(|f| f.full_name.eq_ignore_ascii_case(&r.full_name)), tr_busy);
+                                        let c = komi_card(ui, &pal, cell_w, r, icon.as_ref(), installed_ver.as_deref(), translated.as_deref(), self.komi_file.favorites.iter().any(|f| f.full_name.eq_ignore_ascii_case(&r.full_name)), tr_busy, badge.as_ref());
                                         clicked = c.0;
                                         tr_clicked = c.1;
                                     },
                                 );
                                 if tr_clicked {
-                                    self.komi_queue_translate(&r.full_name, &r.description);
+                                    self.komi_queue_translate(&r.full_name, &r.description, false);
                                 }
                                 if clicked {
                                     clicked_detail = Some(r.clone());
                                 }
                             }
                         });
+                        listed += row.len();
                         ui.add_space(gap - 4.0);
                     }
                     if let Some(repo) = clicked_detail {
@@ -2653,8 +3033,26 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
             return;
         }
         self.ensure_owner_icons(ctx, favs.iter().map(|r| r.full_name.clone()));
-        // 设置里开启「自动翻译」：收藏列表里没有译文的英文简介也排队翻译
+        // 文本级翻译缓存命中：收藏列表里之前译过的同一段简介直接回填（暂停期间也能显示中文、不耗额度）
         if self.settings.auto_translate_komi {
+            let mut hit = false;
+            for r in favs.iter() {
+                if !r.description.trim().is_empty()
+                    && !self.komi_file.translations.contains_key(&r.full_name)
+                    && !r.description.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
+                {
+                    if let Some(zh) = self.tr_cache_get("desc", &r.description) {
+                        self.komi_file.translations.insert(r.full_name.clone(), zh);
+                        hit = true;
+                    }
+                }
+            }
+            if hit {
+                komi::save(&self.komi_file);
+            }
+        }
+        // 设置里开启「自动翻译」：收藏列表里没有译文的英文简介也排队翻译（额度用完暂停期间不再入队）
+        if self.settings.auto_translate_komi && !self.komi_tr_paused() {
             let need: Vec<(String, String)> = favs
                 .iter()
                 .filter(|r| {
@@ -2662,13 +3060,14 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                         && !self.komi_file.translations.contains_key(&r.full_name)
                         && !self.komi_tr_busy.contains(&r.full_name)
                         && !self.komi_tr_queued.contains(&r.full_name)
+                        && !self.komi_tr_failed.contains(&r.full_name)
                         && !r.description.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
                 })
                 .take(24)
                 .map(|r| (r.full_name.clone(), r.description.clone()))
                 .collect();
             for (f, t) in need {
-                self.komi_queue_translate(&f, &t);
+                self.komi_queue_translate(&f, &t, true);
             }
         }
         let gap = 12.0;
@@ -2703,13 +3102,13 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                         |ui| {
                             ui.set_width(cell_w);
                             ui.set_max_width(cell_w);
-                            let c = komi_card(ui, pal, cell_w, r, icon.as_ref(), installed_ver.as_deref(), translated.as_deref(), true, tr_busy);
+                            let c = komi_card(ui, pal, cell_w, r, icon.as_ref(), installed_ver.as_deref(), translated.as_deref(), true, tr_busy, None);
                             clicked = c.0;
                             tr_clicked = c.1;
                         },
                     );
                     if tr_clicked {
-                        self.komi_queue_translate(&r.full_name, &r.description);
+                        self.komi_queue_translate(&r.full_name, &r.description, false);
                     }
                     if clicked {
                         clicked_detail = Some(r.clone());
@@ -3763,6 +4162,7 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
     fn settings_modal(&mut self, ctx: &egui::Context) {
         let pal = self.pal.clone();
         let mut save_requested = false;
+        let mut apply_requested = false;
         let mut cancel_requested = false;
 
         egui::Modal::new(egui::Id::new("settings_modal")).show(ctx, |ui| {
@@ -3858,8 +4258,21 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                             pill(ui, "已同步", pal.ok_bg, pal.ok);
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if button_w(ui, &pal, "保存并应用", Btn::Primary, 112.0).clicked() {
+                            if button_w(ui, &pal, "保存", Btn::Primary, 88.0)
+                                .on_hover_text("保存设置并关闭窗口")
+                                .clicked()
+                            {
                                 save_requested = true;
+                            }
+                            let apply_btn = ui
+                                .add_enabled_ui(dirty, |ui| {
+                                    button_w(ui, &pal, "应用", Btn::Soft, 88.0)
+                                        .on_disabled_hover_text("没有需要应用的更改")
+                                        .on_hover_text("应用更改但不关闭窗口")
+                                })
+                                .inner;
+                            if apply_btn.clicked() {
+                                apply_requested = true;
                             }
                             if button_w(ui, &pal, "取消", Btn::Ghost, 72.0).clicked() {
                                 cancel_requested = true;
@@ -3868,6 +4281,23 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                     });
                 });
         });
+
+        // 下载存放位置：保存 / 应用前先校验并规范化（空 = 默认），失败则留在设置页提示
+        let mut location_err: Option<String> = None;
+        if save_requested || apply_requested {
+            match util::validate_download_root(&self.settings.download_dir) {
+                Ok(norm) => self.settings.download_dir = norm,
+                Err(e) => {
+                    location_err = Some(e);
+                    save_requested = false;
+                    apply_requested = false;
+                    self.settings_tab = SettingsTab::Download;
+                }
+            }
+        }
+        if let Some(e) = location_err {
+            self.toast(format!("下载存放位置无效：{}", e), ToastKind::Err);
+        }
 
         if save_requested {
             let auto_was = self.settings_backup.auto_check_update;
@@ -3878,6 +4308,18 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
             self.settings_open = false;
             self.toast("设置已保存", ToastKind::Ok);
             // 刚打开「自动检测更新」：稍候立刻检查一次
+            if !auto_was && self.settings.auto_check_update {
+                self.next_auto_check = Some(Instant::now() + Duration::from_millis(400));
+            }
+        } else if apply_requested {
+            // 应用：持久化并立即生效，但保持设置窗口打开；同步备份，之后点「取消」不再回滚已应用的部分
+            let auto_was = self.settings_backup.auto_check_update;
+            self.jobs.concurrency.store(self.settings.concurrency.max(1), Ordering::SeqCst);
+            self.settings.dirty = false;
+            self.save_settings();
+            self.refresh_theme(ctx);
+            self.settings_backup = self.settings.clone();
+            self.toast("更改已应用", ToastKind::Ok);
             if !auto_was && self.settings.auto_check_update {
                 self.next_auto_check = Some(Instant::now() + Duration::from_millis(400));
             }
@@ -3914,7 +4356,7 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let cur = self.settings.close_action.clone();
-                for (key, label) in [("ask", "每次询问"), ("minimize", "直接最小化到任务栏"), ("exit", "直接退出程序")] {
+                for (key, label) in [("ask", "每次询问"), ("minimize", "直接最小化到托盘"), ("exit", "直接退出程序")] {
                     if seg_button(ui, pal, label, cur == key, 150.0) && cur != key {
                         self.settings.close_action = key.into();
                         self.settings.dirty = true;
@@ -3926,6 +4368,94 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
 
     // ---------- 设置 · 页签：下载与加速 ----------
     fn settings_tab_download(&mut self, ui: &mut Ui, pal: &Palette) {
+        section_title(ui, pal, "下载存放位置");
+        settings_card(ui, pal, |ui| {
+            let custom = !util::normalize_download_root(&self.settings.download_dir).is_empty();
+            ui.horizontal(|ui| {
+                ui.label(bold("存放根目录", 14.0, pal.text));
+                if custom {
+                    pill(ui, "自定义", pal.accent_bg, pal.accent);
+                } else {
+                    pill(ui, "默认", pal.panel_hover, pal.muted);
+                }
+                ui.label(reg("留空则使用系统「下载」目录", 11.5, pal.muted));
+            });
+            ui.add_space(3.0);
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut self.settings.download_dir)
+                    .hint_text(hint("留空 = 默认；也可直接粘贴文件夹路径，如 D:\\Downloads", pal))
+                    .desired_width(f32::INFINITY),
+            );
+            if edit.changed() {
+                self.settings.dirty = true;
+            }
+            ui.add_space(3.0);
+            let effective = util::effective_download_root(&self.settings.download_dir);
+            let effective_txt = effective.display().to_string();
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.label(reg("实际保存到", 12.0, pal.muted));
+                ui.add(
+                    egui::Label::new(mono(shorten(&effective_txt, 58), 12.0, pal.text2))
+                        .sense(Sense::click())
+                        .truncate(),
+                )
+                .on_hover_text(format!("{}\n（所有安装包与云析文件都保存在这里；云析在 SoftwareHub\\YunX）", effective_txt));
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if button_w(ui, pal, "更改位置…", Btn::Primary, 104.0)
+                    .on_hover_text("打开系统文件夹选择框，选择新的下载存放目录")
+                    .clicked()
+                {
+                    let start = {
+                        let cur = util::normalize_download_root(&self.settings.download_dir);
+                        if cur.is_empty() {
+                            util::default_downloads_dir()
+                        } else {
+                            std::path::PathBuf::from(cur)
+                        }
+                    };
+                    if let Some(p) = util::pick_folder(Some(&start), "选择下载存放位置") {
+                        let picked = p.to_string_lossy().to_string();
+                        if picked != self.settings.download_dir {
+                            self.settings.download_dir = picked;
+                            self.settings.dirty = true;
+                        }
+                    }
+                }
+                if button_w(ui, pal, "打开文件夹", Btn::Soft, 96.0)
+                    .on_hover_text("在资源管理器中打开实际保存目录")
+                    .clicked()
+                {
+                    let dir = util::effective_download_root(&self.settings.download_dir);
+                    match std::fs::create_dir_all(&dir) {
+                        Ok(_) => {
+                            if open::that(&dir).is_err() {
+                                self.toast(format!("无法打开文件夹：{}", dir.display()), ToastKind::Err);
+                            }
+                        }
+                        Err(e) => self.toast(format!("无法创建文件夹：{}", e), ToastKind::Err),
+                    }
+                }
+                if custom
+                    && button_w(ui, pal, "恢复默认", Btn::Ghost, 88.0)
+                        .on_hover_text("恢复为系统「下载」目录")
+                        .clicked()
+                {
+                    self.settings.download_dir.clear();
+                    self.settings.dirty = true;
+                }
+            });
+            ui.add_space(4.0);
+            ui.label(reg(
+                "所有安装包、Komi 资产与云析文件都会保存到该目录下的 SoftwareHub 文件夹；更改后点「应用」或「保存」生效。",
+                11.5,
+                pal.muted,
+            ));
+        });
+
         section_title(ui, pal, "任务与线程");
         settings_card(ui, pal, |ui| {
             if setting_row(
@@ -4100,6 +4630,30 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
             ) {
                 self.settings.dirty = true;
             }
+            ui.add_space(6.0);
+            let paused = self.komi_tr_paused();
+            let note = if paused {
+                format!("{}。恢复后自动继续；也可以提前重试。", self.komi_tr_paused_msg())
+            } else {
+                "使用 MyMemory 免费翻译接口（无需密钥）：每日免费额度有限，额度用完后自动暂停约 24 小时，不会反复弹失败提示；译文按原文缓存在本地（translate_cache.json），相同文字不再重复调用接口"
+                    .to_string()
+            };
+            ui.horizontal_wrapped(|ui| {
+                if paused {
+                    pill(ui, "已暂停", pal.warn_bg, pal.warn);
+                } else {
+                    pill(ui, "MyMemory", pal.sky_bg, pal.sky);
+                }
+                ui.label(reg(note, 11.5, pal.muted));
+                if paused && button_w(ui, pal, "立即重试", Btn::Soft, 78.0).clicked() {
+                    self.komi_file.translate_paused_until = 0;
+                    self.komi_tr_failed.clear();
+                    self.komi_readme_tr_failed.clear();
+                    self.komi_rel_tr_failed.clear();
+                    self.komi_tr_pause_notified = false;
+                    komi::save(&self.komi_file);
+                }
+            });
         });
 
         section_title(ui, pal, "GitHub 访问");
@@ -4434,9 +4988,9 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
     }
 
 // ------------------------------------------------------------------ Komi Store 详情
-/// Komi Store 详情页（整页内嵌，不是弹窗）：简介、Release 说明、分平台下载
-    fn komi_detail_page(&mut self, ctx: &egui::Context, ui: &mut Ui, pal: &Palette) {
-        let Some((repo, state)) = self.komi_detail.clone() else {
+    /// 详情页顶部操作栏（返回 / 翻译 / 收藏 / Star / GitHub）：由 komi_view 画在滚动区之外，固定不随内容滚动
+    fn komi_detail_toolbar(&mut self, ctx: &egui::Context, ui: &mut Ui, pal: &Palette) {
+        let Some((repo, _)) = self.komi_detail.clone() else {
             return;
         };
         ui.set_width(ui.available_width());
@@ -4446,23 +5000,7 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
         let mut do_star: Option<bool> = None;
         let mut do_fav_toggle = false;
         let mut open_settings_star = false;
-        let mut do_install: Option<(String, String, String, komi::Asset)> = None;
-        let mut do_download: Option<(String, String, komi::Asset)> = None;
-        let cur_plat = komi::current_platform();
 
-        // 设置里开启「自动翻译」后：自动翻译简介与 README（幂等，已有缓存/翻译中会跳过）
-        if self.settings.auto_translate_komi {
-            if !self.komi_file.translations.contains_key(&repo.full_name) {
-                let d = repo.description.clone();
-                self.komi_queue_translate(&repo.full_name, &d);
-            }
-            if let Some(Ok(md)) = &self.komi_readme {
-                let md = md.clone();
-                self.komi_translate_readme(ctx, &repo.full_name, &md);
-            }
-        }
-
-        // 顶部：返回 + 翻译 + GitHub
         ui.horizontal(|ui| {
             if button_w(ui, pal, "← 返回列表", Btn::Ghost, 104.0).clicked() {
                 back = true;
@@ -4553,7 +5091,46 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
             self.settings_tab = SettingsTab::Repo;
             self.settings_open = true;
         }
-        ui.add_space(8.0);
+        if open_gh {
+            util::open_url(&repo.html_url);
+        }
+        if do_translate {
+            self.komi_translate(ctx, &repo.full_name, &repo.description, false);
+        }
+        if back {
+            self.komi_detail = None;
+        }
+    }
+
+    /// Komi Store 详情页内容（只画滚动区里的部分）：简介、Release 说明、分平台下载
+    fn komi_detail_page(&mut self, ctx: &egui::Context, ui: &mut Ui, pal: &Palette) {
+        let Some((repo, state)) = self.komi_detail.clone() else {
+            return;
+        };
+        ui.set_width(ui.available_width());
+        let mut do_install: Option<(String, String, String, komi::Asset)> = None;
+        let mut do_download: Option<(String, String, komi::Asset)> = None;
+        let cur_plat = komi::current_platform();
+
+        // 设置里开启「自动翻译」后：自动翻译简介与 README（幂等；缓存命中优先回填，暂停/已失败会跳过）
+        if self.settings.auto_translate_komi {
+            if !self.komi_file.translations.contains_key(&repo.full_name) {
+                let d = repo.description.clone();
+                if !d.trim().is_empty() {
+                    if let Some(zh) = self.tr_cache_get("desc", &d) {
+                        self.komi_file.translations.insert(repo.full_name.clone(), zh);
+                        komi::save(&self.komi_file);
+                    } else if !self.komi_tr_paused() {
+                        self.komi_queue_translate(&repo.full_name, &d, true);
+                    }
+                }
+            }
+            if let Some(Ok(md)) = &self.komi_readme {
+                let md = md.clone();
+                // 函数内部先查文本缓存（暂停期间命中也能直接出译文），再判断是否暂停
+                self.komi_translate_readme(ctx, &repo.full_name, &md, true);
+            }
+        }
 
         // 仓库头部卡片
         egui::Frame::new()
@@ -4841,9 +5418,13 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                 });
                 if has_rel_body {
                     ui.add_space(4.0);
-                    // 设置里开启「自动翻译」后：自动翻译 Release 说明（幂等，已有缓存/翻译中会跳过）
-                    if self.settings.auto_translate_komi && !rel_has_tr && !rel_busy {
-                        self.komi_translate_release(ctx, &rel_key, &rel.body);
+                    // 设置里开启「自动翻译」后：自动翻译 Release 说明（幂等；函数内部先查文本缓存，再判断是否暂停 / 已失败）
+                    if self.settings.auto_translate_komi
+                        && !rel_has_tr
+                        && !rel_busy
+                        && !self.komi_rel_tr_failed.contains(&rel_key)
+                    {
+                        self.komi_translate_release(ctx, &rel_key, &rel.body, true);
                     }
                     let rel_text = if rel_showing_tr {
                         self.komi_file
@@ -4875,7 +5456,7 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                         }
                     } else {
                         let body = rel.body.clone();
-                        self.komi_translate_release(ctx, &rel_key, &body);
+                        self.komi_translate_release(ctx, &rel_key, &body, false);
                     }
                 }
                 } else {
@@ -4960,24 +5541,15 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                 }
             } else if let Some(Ok(md)) = &self.komi_readme {
                 let md = md.clone();
-                self.komi_translate_readme(ctx, &repo.full_name, &md);
+                self.komi_translate_readme(ctx, &repo.full_name, &md, false);
             }
         }
 
-        if open_gh {
-            util::open_url(&repo.html_url);
-        }
-        if do_translate {
-            self.komi_translate(ctx, &repo.full_name, &repo.description);
-        }
         if let Some((full, name, ver, asset)) = do_install {
             self.komi_submit_asset(&full, &name, &ver, &asset, false);
         }
         if let Some((name, ver, asset)) = do_download {
             self.komi_submit_asset(&repo.full_name, &name, &ver, &asset, true);
-        }
-        if back {
-            self.komi_detail = None;
         }
     }
 
@@ -5727,6 +6299,66 @@ fn fetch_owner_avatar(owner: &str) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
+/// 排行榜卡片角标：热门显示名次（#1、#2…，复刻 Komi Store 热门榜的 RankStamp），新发布给近 7 天有推送的仓库打 NEW
+fn komi_badge_for(pal: &Palette, chart: komi::RankChart, rank: usize, r: &komi::Repo) -> Option<KomiBadge> {
+    match chart {
+        komi::RankChart::Popular => Some(KomiBadge {
+            text: format!("#{}", rank),
+            bg: pal.accent,
+            fg: pal.accent_text,
+        }),
+        komi::RankChart::Releases if komi::days_since_iso(&r.pushed_at) <= 7 => Some(KomiBadge {
+            text: "NEW".into(),
+            bg: pal.warn,
+            fg: pal.sidebar,
+        }),
+        _ => None,
+    }
+}
+
+/// 排行榜榜单 chip（趋势 / 新发布 / 热门，复刻 Komi Store Top Charts 的 ChartTab 选择条）
+fn komi_chart_chip(ui: &mut Ui, pal: &Palette, label: &str, selected: bool) -> bool {
+    let font = FontId::new(
+        13.0,
+        if selected {
+            FontFamily::Name("bold".into())
+        } else {
+            FontFamily::Proportional
+        },
+    );
+    let tw = ui.fonts(|f| f.layout(label.to_string(), font.clone(), pal.text, f32::INFINITY).size().x);
+    let w = (tw + 34.0).max(74.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::click());
+    let bg = if selected {
+        pal.accent
+    } else if resp.hovered() {
+        pal.panel_hover
+    } else {
+        pal.panel
+    };
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(6), bg);
+    if !selected {
+        p.rect_stroke(
+            rect,
+            CornerRadius::same(6),
+            Stroke::new(1.0, if resp.hovered() { pal.border_strong } else { pal.border }),
+            egui::StrokeKind::Inside,
+        );
+    }
+    p.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        font,
+        if selected { pal.accent_text } else { pal.text2 },
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.clicked()
+}
+
 /// Komi Store 卡片：整张卡面可点击，点击后进入详情页（返回 true 表示被点击）
 fn komi_card(
     ui: &mut Ui,
@@ -5738,6 +6370,7 @@ fn komi_card(
     translated: Option<&str>,
     faved: bool,
     tr_busy: bool,
+    badge: Option<&KomiBadge>,
 ) -> (bool, bool) {
     let mut clicked = false;
     let mut do_tr = false;
@@ -5771,10 +6404,21 @@ fn komi_card(
                 ui.set_max_width(inner_w);
                 ui.set_min_width(inner_w);
                 ui.spacing_mut().item_spacing.y = 4.0;
-                // 标题行：图标 + 名称 / 仓库名 + 星标
+                // 标题行：[排行角标] + 图标 + 名称 / 仓库名 + 星标
                 fixed_region(ui, Vec2::new(inner_w, head_h), Layout::left_to_right(Align::Center), |ui| {
                     ui.set_width(inner_w);
                     ui.set_max_width(inner_w);
+                    let mut badge_w = 0.0f32;
+                    if let Some(b) = badge {
+                        let bfont = FontId::new(11.0, FontFamily::Name("bold".into()));
+                        let bw = ui.fonts(|f| {
+                            f.layout(b.text.clone(), bfont.clone(), b.fg, f32::INFINITY).size().x
+                        }) + 12.0;
+                        let (brect, _) = ui.allocate_exact_size(Vec2::new(bw, 20.0), Sense::hover());
+                        ui.painter().rect_filled(brect, CornerRadius::same(4), b.bg);
+                        ui.painter().text(brect.center(), Align2::CENTER_CENTER, &b.text, bfont, b.fg);
+                        badge_w = bw + 8.0; // 与后续图标之间的 item_spacing
+                    }
                     if let Some(tex) = icon {
                         ui.add(
                             egui::Image::new(egui::load::SizedTexture::new(tex.id(), Vec2::splat(30.0)))
@@ -5784,7 +6428,7 @@ fn komi_card(
                         let (c0, c1) = pal.chip[2];
                         cat_chip(ui, &cat_char(&r.name), c0, c1, 30.0);
                     }
-                    let tw = (inner_w - 30.0 - 8.0 - 66.0).max(60.0);
+                    let tw = (inner_w - 30.0 - 8.0 - 66.0 - badge_w).max(50.0);
                     ui.vertical(|ui| {
                         ui.set_width(tw);
                         ui.set_max_width(tw);
@@ -6004,6 +6648,84 @@ fn nav_chip_item(ui: &mut Ui, pal: &Palette, selected: bool, ch: &str, label: &s
     resp.clicked()
 }
 
+/// Komi 侧栏「平台」行（复刻 Komi Store：方形复选框 + 平台图标 + 名称，单选）
+fn komi_platform_row(ui: &mut Ui, pal: &Palette, p: komi::FeedPlatform, selected: bool, icon: Option<&egui::TextureHandle>) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
+    let painter = ui.painter();
+    if selected {
+        painter.rect_filled(rect, CornerRadius::same(4), pal.accent_bg);
+    } else if resp.hovered() {
+        painter.rect_filled(rect, CornerRadius::same(4), pal.panel_hover);
+    }
+    // 14×14 方形复选框：选中实心 + 手绘对勾（默认字体没有 ✔ 字形）
+    let cb = Rect::from_center_size(egui::pos2(rect.left() + 16.0, rect.center().y), Vec2::splat(14.0));
+    if selected {
+        painter.rect_filled(cb, CornerRadius::same(2), pal.accent);
+        let c = cb.center();
+        painter.add(egui::Shape::line(
+            vec![
+                egui::pos2(c.x - 3.6, c.y + 0.1),
+                egui::pos2(c.x - 1.0, c.y + 2.7),
+                egui::pos2(c.x + 3.8, c.y - 2.6),
+            ],
+            Stroke::new(1.8, pal.accent_text),
+        ));
+    } else {
+        painter.rect_stroke(cb, CornerRadius::same(2), Stroke::new(1.5, pal.border_strong), egui::StrokeKind::Inside);
+    }
+    let mut x = rect.left() + 32.0;
+    if let Some(tex) = icon {
+        let ir = Rect::from_center_size(egui::pos2(x + 8.0, rect.center().y), Vec2::splat(15.0));
+        painter.image(
+            tex.id(),
+            ir,
+            Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            if selected { pal.text } else { pal.text2 },
+        );
+        x += 23.0;
+    }
+    let fam = if selected { FontFamily::Name("bold".into()) } else { FontFamily::Proportional };
+    painter.text(
+        egui::pos2(x, rect.center().y),
+        Align2::LEFT_CENTER,
+        p.label(),
+        FontId::new(13.0, fam),
+        if selected { pal.text } else { pal.text2 },
+    );
+    resp.clicked()
+}
+
+/// Komi 侧栏「分类」行（复刻 Komi Store：菱形标记 + 名称，选中为实心菱形，单选）
+fn komi_category_row(ui: &mut Ui, pal: &Palette, c: komi::FeedCategory, selected: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
+    let painter = ui.painter();
+    if resp.hovered() && !selected {
+        painter.rect_filled(rect, CornerRadius::same(4), pal.panel_hover);
+    }
+    let c0 = egui::pos2(rect.left() + 16.0, rect.center().y);
+    let r = 4.8;
+    let pts = vec![
+        egui::pos2(c0.x, c0.y - r),
+        egui::pos2(c0.x + r, c0.y),
+        egui::pos2(c0.x, c0.y + r),
+        egui::pos2(c0.x - r, c0.y),
+    ];
+    if selected {
+        painter.add(egui::Shape::convex_polygon(pts, pal.accent, Stroke::NONE));
+    } else {
+        painter.add(egui::Shape::closed_line(pts, Stroke::new(1.4, pal.muted)));
+    }
+    let fam = if selected { FontFamily::Name("bold".into()) } else { FontFamily::Proportional };
+    painter.text(
+        egui::pos2(rect.left() + 32.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        c.label(),
+        FontId::new(13.0, fam),
+        if selected { pal.text } else { pal.text2 },
+    );
+    resp.clicked()
+}
+
 fn seg_button(ui: &mut Ui, pal: &Palette, label: &str, selected: bool, width: f32) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
     let p = ui.painter();
@@ -6188,7 +6910,7 @@ fn form_field(ui: &mut Ui, pal: &Palette, label: &str, required: bool, w: f32, v
                 app.settings.dirty = false;
                 app.save_settings();
             }
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            hide_to_tray(ctx);
         } else if do_exit {
             app.close_dialog = false;
             if app.close_remember {
@@ -6203,6 +6925,12 @@ fn form_field(ui: &mut Ui, pal: &Palette, label: &str, required: bool, w: f32, v
             app.close_dialog = false;
         }
     }
+
+/// 收起到系统托盘：隐藏窗口而不是最小化——任务栏不再保留按钮（Win32 的 SW_HIDE 会连同任务栏按钮一起收起），
+/// 后台下载 / 安装继续运行；托盘左键或右键「打开藏器」再还原。走 egui 视口命令让 winit 同步可见性状态。
+fn hide_to_tray(ctx: &egui::Context) {
+    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+}
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -6257,7 +6985,11 @@ impl eframe::App for App {
         // 0) Windows 托盘 / 系统菜单的「退出」「打开」请求
         #[cfg(windows)]
         {
+            if crate::winmenu::take_hide() {
+                hide_to_tray(ctx);
+            }
             if crate::winmenu::take_show() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             }
@@ -6271,7 +7003,7 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             match self.settings.close_action.as_str() {
                 "minimize" => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                    hide_to_tray(ctx);
                 }
                 "exit" => {
                     self.allow_close = true;
@@ -6424,26 +7156,52 @@ impl eframe::App for App {
                         }
                     }
                 }
-                KomiRes::ReadmeTr { full_name, res } => {
+                KomiRes::ReadmeTr { full_name, source, res } => {
                     self.komi_readme_tr_busy.remove(&full_name);
+                    let was_auto = self.komi_readme_tr_active_auto;
                     match res {
                         Ok(text) => {
+                            self.komi_readme_tr_failed.remove(&full_name);
+                            self.komi_tr_pause_notified = false;
+                            self.tr_cache_put("md", &source, &text);
                             self.komi_readme_orig.remove(&full_name);
                             self.komi_file.readme_translations.insert(full_name.clone(), text);
                             komi::save(&self.komi_file);
                         }
-                        Err(e) => self.toast(format!("README 翻译失败：{}", e), ToastKind::Err),
+                        Err(e) => {
+                            self.komi_readme_tr_failed.insert(full_name.clone());
+                            if komi::is_quota_error(&e) {
+                                self.komi_pause_translate(true);
+                            } else if komi::is_rate_error(&e) {
+                                self.komi_pause_translate(false);
+                            } else if !was_auto {
+                                self.toast(format!("README 翻译失败：{}", e), ToastKind::Err);
+                            }
+                        }
                     }
                 }
-                KomiRes::ReleaseTr { key, res } => {
+                KomiRes::ReleaseTr { key, source, res } => {
                     self.komi_rel_tr_busy.remove(&key);
+                    let was_auto = self.komi_rel_tr_active_auto;
                     match res {
                         Ok(text) => {
+                            self.komi_rel_tr_failed.remove(&key);
+                            self.komi_tr_pause_notified = false;
+                            self.tr_cache_put("md", &source, &text);
                             self.komi_rel_orig.remove(&key);
                             self.komi_file.release_translations.insert(key.clone(), text);
                             komi::save(&self.komi_file);
                         }
-                        Err(e) => self.toast(format!("RELEASE 翻译失败：{}", e), ToastKind::Err),
+                        Err(e) => {
+                            self.komi_rel_tr_failed.insert(key.clone());
+                            if komi::is_quota_error(&e) {
+                                self.komi_pause_translate(true);
+                            } else if komi::is_rate_error(&e) {
+                                self.komi_pause_translate(false);
+                            } else if !was_auto {
+                                self.toast(format!("RELEASE 翻译失败：{}", e), ToastKind::Err);
+                            }
+                        }
                     }
                 }
                 KomiRes::StarStatus { full_name, res } => {
@@ -6469,26 +7227,57 @@ impl eframe::App for App {
         }
         // 简介翻译结果
         let tr_res = self.komi_tr_rx.as_ref().and_then(|rx| rx.try_recv().ok());
-        if let Some((full_name, res)) = tr_res {
+        if let Some((full_name, source, res)) = tr_res {
             self.komi_tr_rx = None;
             self.komi_tr_busy.remove(&full_name);
+            let was_auto = self.komi_tr_active_auto;
             match res {
                 Ok(text) => {
+                    self.komi_tr_failed.remove(&full_name);
+                    self.komi_tr_pause_notified = false;
+                    self.tr_cache_put("desc", &source, &text);
                     self.komi_file.translations.insert(full_name.clone(), text);
                     self.komi_orig.remove(&full_name);
                     komi::save(&self.komi_file);
                 }
-                Err(e) => self.toast(format!("翻译失败：{}", e), ToastKind::Err),
+                Err(e) => {
+                    self.komi_tr_failed.insert(full_name.clone());
+                    if komi::is_quota_error(&e) {
+                        // 当日免费额度用完：暂停自动翻译 24 小时并清空等待队列，只弹一次提示
+                        self.komi_pause_translate(true);
+                    } else if komi::is_rate_error(&e) {
+                        // 瞬时请求限流：暂停 60 秒后再继续
+                        self.komi_pause_translate(false);
+                    } else if !was_auto {
+                        self.toast(format!("翻译失败：{}", e), ToastKind::Err);
+                    }
+                }
             }
         }
-        // 简介翻译队列：上一条完成后再取下一条（自动翻译 / 卡片「译」按钮）
+        // 简介翻译队列：上一条完成后再取下一条（自动翻译 / 卡片「译」按钮）；
+        // 自动翻译两次请求至少间隔 1.2s，额度用完暂停期间直接跳过，避免逐条 429 刷屏
         if self.komi_tr_rx.is_none() {
-            while let Some((full, text)) = self.komi_tr_queue.pop_front() {
+            const TR_GAP: Duration = Duration::from_millis(1200);
+            while let Some((full, text, auto)) = self.komi_tr_queue.pop_front() {
                 self.komi_tr_queued.remove(&full);
                 if self.komi_file.translations.contains_key(&full) || self.komi_tr_busy.contains(&full) {
                     continue;
                 }
-                self.komi_translate(ctx, &full, &text);
+                if auto && (self.komi_tr_paused() || self.komi_tr_failed.contains(&full)) {
+                    continue;
+                }
+                if auto && self.tr_cache_get("desc", &text).is_none() {
+                    if let Some(last) = self.komi_tr_last_at {
+                        let passed = last.elapsed();
+                        if passed < TR_GAP {
+                            self.komi_tr_queue.push_front((full.clone(), text, auto));
+                            self.komi_tr_queued.insert(full);
+                            ctx.request_repaint_after(TR_GAP - passed);
+                            break;
+                        }
+                    }
+                }
+                self.komi_translate(ctx, &full, &text, auto);
                 break;
             }
         }

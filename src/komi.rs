@@ -7,6 +7,323 @@ use std::time::Duration;
 
 pub const API: &str = "https://api.github.com";
 
+/// 翻译错误前缀：MyMemory 今日免费额度耗尽（HTTP 429 + quota 警告）
+pub const QUOTA_MARK: &str = "额度已用完：";
+/// 翻译错误前缀：MyMemory 瞬时请求限流（HTTP 429，非当日额度耗尽）
+pub const RATE_MARK: &str = "请求频繁：";
+
+/// 当前 Unix 时间戳（秒）
+pub fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// 是否为「今日免费额度已用完」错误（需长时间暂停自动翻译）
+pub fn is_quota_error(e: &str) -> bool {
+    e.contains(QUOTA_MARK) || e.to_ascii_uppercase().contains("MYMEMORY WARNING")
+}
+
+/// 是否为瞬时限流错误（短暂暂停后恢复）
+pub fn is_rate_error(e: &str) -> bool {
+    e.contains(RATE_MARK)
+}
+
+/// 文本级翻译缓存：key = `scope:fnv1a64(归一化原文)` → 中文译文，持久化在 `%APPDATA%\SoftwareHub\translate_cache.json`。
+/// 按原文而不是仓库名缓存：fork / 镜像 / 多个仓库共用同一段简介或 Release 说明时只调用一次翻译接口；
+/// 缓存命中不消耗 MyMemory 额度，额度用完暂停期间也能直接出译文。
+pub type TrCache = std::collections::HashMap<String, String>;
+
+/// 归一化原文：去首尾空白，换行 / 连续空白折叠为单个空格
+pub fn norm_text(t: &str) -> String {
+    t.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// 64 位 FNV-1a（稳定、跨版本一致，适合做缓存键）
+pub fn fnv1a64(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in s.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+/// 文本翻译缓存键：`scope` 区分用途（desc = 简介，md = README / RELEASE 说明）
+pub fn tr_key(scope: &str, text: &str) -> String {
+    format!("{}:{:016x}", scope, fnv1a64(&norm_text(text)))
+}
+
+pub fn load_tr_cache() -> TrCache {
+    let p = crate::util::appdata_dir().join("translate_cache.json");
+    std::fs::read_to_string(p)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_tr_cache(cache: &TrCache) {
+    let p = crate::util::appdata_dir().join("translate_cache.json");
+    if let Ok(s) = serde_json::to_string(cache) {
+        let _ = std::fs::write(p, s);
+    }
+}
+
+/// Komi Store 侧栏「平台」筛选项（与 Komi Store 原版一致：单选，全部 / Android / Windows / macOS / Linux）
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum FeedPlatform {
+    #[default]
+    All,
+    Android,
+    Windows,
+    Macos,
+    Linux,
+}
+
+impl FeedPlatform {
+    pub const ALL: [FeedPlatform; 5] = [
+        FeedPlatform::All,
+        FeedPlatform::Android,
+        FeedPlatform::Windows,
+        FeedPlatform::Macos,
+        FeedPlatform::Linux,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            FeedPlatform::All => "全部",
+            FeedPlatform::Android => "Android",
+            FeedPlatform::Windows => "Windows",
+            FeedPlatform::Macos => "macOS",
+            FeedPlatform::Linux => "Linux",
+        }
+    }
+
+    /// GitHub topic 过滤词；「全部」不限平台
+    pub fn topic(self) -> Option<&'static str> {
+        match self {
+            FeedPlatform::All => None,
+            FeedPlatform::Android => Some("android"),
+            FeedPlatform::Windows => Some("windows"),
+            FeedPlatform::Macos => Some("macos"),
+            FeedPlatform::Linux => Some("linux"),
+        }
+    }
+
+    /// assets/plat_<key>.rgba（32×32 白色蒙版）的内嵌图标键；「全部」不带图标
+    pub fn icon_key(self) -> Option<&'static str> {
+        match self {
+            FeedPlatform::All => None,
+            FeedPlatform::Android => Some("android"),
+            FeedPlatform::Windows => Some("windows"),
+            FeedPlatform::Macos => Some("macos"),
+            FeedPlatform::Linux => Some("linux"),
+        }
+    }
+
+    /// 本机平台（默认选中项，与 Komi Store 默认跟随当前平台一致）
+    pub fn current() -> FeedPlatform {
+        if cfg!(target_os = "windows") {
+            FeedPlatform::Windows
+        } else if cfg!(target_os = "macos") {
+            FeedPlatform::Macos
+        } else {
+            FeedPlatform::Linux
+        }
+    }
+}
+
+/// Komi Store 侧栏「分类」筛选项（与 Komi Store 原版 FeedCategory 一一对应：单选）
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum FeedCategory {
+    #[default]
+    All,
+    Ai,
+    Privacy,
+    Networking,
+    Media,
+    Social,
+    Reading,
+    Tools,
+}
+
+impl FeedCategory {
+    pub const ALL: [FeedCategory; 8] = [
+        FeedCategory::All,
+        FeedCategory::Ai,
+        FeedCategory::Privacy,
+        FeedCategory::Networking,
+        FeedCategory::Media,
+        FeedCategory::Social,
+        FeedCategory::Reading,
+        FeedCategory::Tools,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            FeedCategory::All => "全部",
+            FeedCategory::Ai => "人工智能",
+            FeedCategory::Privacy => "隐私",
+            FeedCategory::Networking => "网络",
+            FeedCategory::Media => "媒体",
+            FeedCategory::Social => "社交",
+            FeedCategory::Reading => "阅读",
+            FeedCategory::Tools => "工具",
+        }
+    }
+
+    /// 对应 Komi Store 分类的关键词（纯关键词匹配名称 / 简介 / topics，比 `topic:` 覆盖面更广；
+    /// 与平台 topic 叠加时分类如 社交 / 阅读 也能稳定出结果）
+    pub fn keyword(self) -> Option<&'static str> {
+        match self {
+            FeedCategory::All => None,
+            FeedCategory::Ai => Some("ai"),
+            FeedCategory::Privacy => Some("privacy"),
+            FeedCategory::Networking => Some("network"),
+            FeedCategory::Media => Some("media"),
+            FeedCategory::Social => Some("social"),
+            FeedCategory::Reading => Some("reader"),
+            FeedCategory::Tools => Some("utilities"),
+        }
+    }
+}
+
+/// 侧栏平台 + 分类 + 搜索框 → GitHub Search 查询串（与 Komi Store 发现流一致：平台、分类均为单选并可叠加搜索）
+pub fn feed_query(platform: FeedPlatform, category: FeedCategory, query: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let text = query.trim();
+    let mut constraints = 0usize;
+    if !text.is_empty() {
+        parts.push(text.to_string());
+        constraints += 1;
+    }
+    if let Some(kw) = category.keyword() {
+        parts.push(kw.to_string());
+        constraints += 1;
+    }
+    if let Some(t) = platform.topic() {
+        parts.push(format!("topic:{}", t));
+        constraints += 1;
+    }
+    // 约束越多命中越少，星标门槛逐级放宽；全部平台 + 全部分类且无关键词时用高星门槛兜底
+    let stars = match constraints {
+        0 => 1000,
+        1 => 100,
+        2 => 10,
+        _ => 5,
+    };
+    parts.push(format!("stars:>{}", stars));
+    parts.push("archived:false".into());
+    parts.join(" ")
+}
+
+/// Komi Store 排行榜（原版 Top Charts 的 ChartTab）：趋势 / 新发布 / 热门 三个榜单
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum RankChart {
+    #[default]
+    Trending,
+    Releases,
+    Popular,
+}
+
+impl RankChart {
+    pub const ALL: [RankChart; 3] = [RankChart::Trending, RankChart::Releases, RankChart::Popular];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            RankChart::Trending => "趋势",
+            RankChart::Releases => "新发布",
+            RankChart::Popular => "热门",
+        }
+    }
+
+    /// 榜单口径说明（一行提示，写在榜单 chip 旁边）
+    pub fn rule(self) -> &'static str {
+        match self {
+            RankChart::Trending => "近 30 天有更新 · ★ > 50 · 按星标排序",
+            RankChart::Releases => "近 14 天有更新 · ★ > 10 · 按最近更新排序",
+            RankChart::Popular => "创建满 6 个月 · 近一年仍维护 · ★ > 1000 · 按星标排序",
+        }
+    }
+
+    /// 演示参数 `--demo-komi-rank=trending|releases|popular` 的解析
+    pub fn from_key(s: &str) -> Option<RankChart> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "trending" | "趋势" => Some(RankChart::Trending),
+            "releases" | "new" | "新发布" => Some(RankChart::Releases),
+            "popular" | "热门" => Some(RankChart::Popular),
+            _ => None,
+        }
+    }
+}
+
+/// 排行榜查询串（复刻 Komi Store Top Charts 的三个榜单口径，叠加侧栏平台 topic 过滤）
+pub fn rank_query(chart: RankChart, platform: FeedPlatform) -> String {
+    let base = match chart {
+        // 趋势：近 30 天有推送、星标 > 50，按星标降序
+        RankChart::Trending => format!("stars:>50 archived:false pushed:>={}", crate::util::date_days_ago(30)),
+        // 新发布：近 14 天有推送、星标 > 10，按最近更新降序
+        RankChart::Releases => format!("stars:>10 archived:false pushed:>={}", crate::util::date_days_ago(14)),
+        // 热门：创建满 6 个月、近一年仍维护、星标 > 1000，按星标降序
+        RankChart::Popular => format!(
+            "stars:>1000 archived:false created:<{} pushed:>={}",
+            crate::util::date_days_ago(180),
+            crate::util::date_days_ago(365)
+        ),
+    };
+    match platform.topic() {
+        Some(t) => format!("{} topic:{}", base, t),
+        None => base,
+    }
+}
+
+/// 排行榜排序字段：新发布按最近更新（updated），趋势 / 热门按星标（stars）
+pub fn rank_sort(chart: RankChart) -> &'static str {
+    match chart {
+        RankChart::Releases => "updated",
+        RankChart::Trending | RankChart::Popular => "stars",
+    }
+}
+
+/// 解析 ISO 8601 时间（如 `2026-12-25T10:00:00Z`）为 Unix 秒
+fn parse_iso_secs(s: &str) -> Option<u64> {
+    let s = s.trim();
+    if s.len() < 19 || s.as_bytes().get(4) != Some(&b'-') || s.as_bytes().get(7) != Some(&b'-') {
+        return None;
+    }
+    let y: i64 = s.get(0..4)?.parse().ok()?;
+    let mo: i64 = s.get(5..7)?.parse().ok()?;
+    let d: i64 = s.get(8..10)?.parse().ok()?;
+    let h: i64 = s.get(11..13)?.parse().ok()?;
+    let mi: i64 = s.get(14..16)?.parse().ok()?;
+    let se: i64 = s.get(17..19)?.parse().ok()?;
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || se > 60 {
+        return None;
+    }
+    let days = days_from_civil(y, mo, d);
+    Some((days * 86400 + h * 3600 + mi * 60 + se).max(0) as u64)
+}
+
+/// Howard Hinnant 的 days_from_civil 算法（公历 → 1970-01-01 起的天数）
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+/// 距今多少天（用于「新发布」榜单卡片的新品角标；解析失败返回极大值 = 不显示）
+pub fn days_since_iso(iso: &str) -> u64 {
+    match parse_iso_secs(iso) {
+        Some(t) => unix_now().saturating_sub(t) / 86400,
+        None => u64::MAX,
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Repo {
@@ -76,6 +393,8 @@ pub struct KomiFile {
     pub readme_translations: std::collections::HashMap<String, String>,
     /// Release 说明中文翻译缓存：`full_name@tag` -> 译文
     pub release_translations: std::collections::HashMap<String, String>,
+    /// 翻译服务额度耗尽后自动翻译的暂停截止时间（Unix 秒；0 = 未暂停）
+    pub translate_paused_until: u64,
 }
 
 /// 查询某仓库是否已被当前 GitHub 账号 Star（需令牌）：204 = 已 Star，404 = 未 Star
@@ -137,6 +456,10 @@ pub fn translate(agent: &ureq::Agent, text: &str) -> Result<String, String> {
     );
     let resp = match agent.get(&url).call() {
         Ok(r) => r,
+        Err(ureq::Error::Status(429, resp)) => {
+            let body = resp.into_string().unwrap_or_default();
+            return Err(rate_or_quota_msg(&body));
+        }
         Err(e) => return Err(format!("翻译服务连接失败: {}", e)),
     };
     let body = resp.into_string().map_err(|e| format!("读取翻译结果失败: {}", e))?;
@@ -149,14 +472,37 @@ pub fn translate(agent: &ureq::Agent, text: &str) -> Result<String, String> {
         .unwrap_or("")
         .trim()
         .to_string();
+    if status == 429 {
+        return Err(rate_or_quota_msg(&body));
+    }
     if status != 200 && status != 0 {
         let detail = v.get("responseDetails").and_then(|x| x.as_str()).unwrap_or("").to_string();
         return Err(format!("翻译服务返回 {}：{}", status, detail));
     }
     if out.is_empty() || out.to_uppercase().contains("MYMEMORY WARNING") {
-        return Err("翻译服务额度已用尽或返回为空，请稍后再试".into());
+        return Err(format!(
+            "{}MyMemory 今日免费翻译额度已用完，约 24 小时后恢复（已缓存的译文不受影响）；也可以在设置里关闭自动翻译",
+            QUOTA_MARK
+        ));
     }
     Ok(out)
+}
+
+/// MyMemory 返回 429 时区分「当日免费额度耗尽」与「瞬时请求限流」
+fn rate_or_quota_msg(body: &str) -> String {
+    let up = body.to_ascii_uppercase();
+    let compact: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+    if up.contains("MYMEMORY WARNING") || up.contains("USED ALL AVAILABLE") || compact.contains("\"responseStatus\":429") {
+        format!(
+            "{}MyMemory 今日免费翻译额度已用完，约 24 小时后恢复（已缓存的译文不受影响）；也可以在设置里关闭自动翻译",
+            QUOTA_MARK
+        )
+    } else {
+        format!(
+            "{}MyMemory 返回 HTTP 429（免费接口请求限流），稍后会自动重试",
+            RATE_MARK
+        )
+    }
 }
 
 /// 把 README 分段翻译为中文：按行聚合为 ≤420 字的小段依次调用 MyMemory，最多翻译前 2400 字
@@ -183,11 +529,17 @@ fn translate_md(agent: &ureq::Agent, text: &str, kind: &str, max_chars: usize) -
     let mut buf = String::new();
     let mut used = 0usize;
     let mut truncated = false;
-    let flush = |buf: &mut String, out: &mut String| -> Result<(), String> {
+    let mut calls = 0usize;
+    let mut flush = |buf: &mut String, out: &mut String| -> Result<(), String> {
         if buf.trim().is_empty() {
             buf.clear();
             return Ok(());
         }
+        // 连续分段之间稍作间隔，避免触发 MyMemory 的瞬时请求限流
+        if calls > 0 {
+            std::thread::sleep(Duration::from_millis(650));
+        }
+        calls += 1;
         let tr = translate(agent, buf)?;
         if !out.is_empty() {
             out.push('\n');
@@ -432,7 +784,7 @@ pub fn search_page(agent: &ureq::Agent, q: &str, token: &str, sort: &str, page: 
         if page > 1 {
             return Ok((Vec::new(), false));
         }
-        return Err("没有搜到仓库，换个关键词或切换标签试试".into());
+        return Err("没有搜到仓库，换个关键词或切换平台 / 分类试试".into());
     }
     let has_more = page * 24 < total.min(960);
     Ok((out, has_more))

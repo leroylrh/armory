@@ -52,19 +52,36 @@
 
 ## 发布新版本（让应用内「检查新版」可用）
 
-1. 同步版本号：`Cargo.toml`、`build.rs`、`src\ui.rs`（`VERSION`）、`installer.iss`、`installer.wxs`；`cargo build --release` 后打 MSI 与 Setup（见下方「从源码构建」）。
-2. 提交并打标签：`git add -A; git commit -m "release: v1.2.x"; git tag v1.2.x; git push origin main --tags`。
-   - 只推标签：应用内「检查新版」能识别出新版本，但没有下载资产，弹窗会提示「打开发布页」。
-3. 创建 **Release（发行版）** 并上传资产 —— 二选一（注意：`git push --tags` 只会推标签，**不会**生成 Release，发行版页面因此会是空的）：
-   - **网页**：Gitee 仓库 → 发行版 → 新建发行版，标签选 `v1.2.x`，标题 `软件管家 v1.2.x`，上传 `dist\` 下的 3 个文件作为附件（单个 ≤ 100 MB）。
-   - **脚本**（幂等，自动写更新说明并上传 `dist\` 里对应版本的 MSI / Setup exe / 便携版）：
-     ```powershell
-     $env:GITEE_TOKEN = "gitee 私人令牌（设置 → 安全设置 → 私人令牌，勾选 projects）"
-     D:\python\Python312\python.exe tools\publish_release.py          # 版本号读自 Cargo.toml；--dry-run 可预览
-     ```
-4. 应用内验证：旧版本点「检查新版」→ 查 `releases/latest` → 弹「发现新版本」→「立即下载并安装」走多线程分块下载（`Payload::UrlDownload`）。
-   - 应用按 `releases/latest` 取最新发行版，资产按 `.msi`（+6 分）> `Setup*.exe`（+5 分）> 其它 exe（+3 分）评分挑最合适的安装包；
-   - 公开仓库匿名即可读取（60 次/小时/IP）；若仓库改为私有或触发限流，在 设置 → 项目仓库与更新 填 Gitee 私人令牌（`gitee.com` → 设置 → 私人令牌，只读 `projects` 即可）。
+一键脚本（推荐，`tools\package.ps1` + `tools\release.ps1`）：
+
+```powershell
+# 1) 在 README 末尾补好「## v1.18.12」更新日志（Release 的「更新说明」取这里）
+
+# 2) 打包：同步版本号 → cargo build --release → WiX MSI → Inno Setup 安装向导
+pwsh -File tools\package.ps1 -Version 1.18.12
+
+# 3) 发布：git 提交 → 打标签 v1.18.12 → 推送 main 与标签 → 创建/更新 Gitee Release 并上传 MSI + Setup
+pwsh -File tools\release.ps1 -SkipPackage
+# 也可以一步到位（打包 + 发布）：pwsh -File tools\release.ps1 -Version 1.18.12
+# 只预览不产生副作用：pwsh -File tools\release.ps1 -DryRun
+```
+
+- **`tools\package.ps1`（打包）**
+  - 不传 `-Version`：只校验 5 处版本号是否一致（`Cargo.toml`、`build.rs`、`src\ui.rs` 的 `VERSION`、`installer.iss`、`installer.wxs`），不一致直接报错并列出差异；传 `-Version 1.18.12`：先自动同步这 5 处，再校验、编译、打包。
+  - `-SkipBuild` 复用已编译的 `target\release\software-hub.exe` 只重打包；`-SkipMsi` / `-SkipSetup` 可只打其中一种。
+  - 产物：`dist\藏器-<版本>-x64.msi`（WiX，按机器安装）与 `dist\藏器-Setup-<版本>.exe`（Inno Setup，按用户安装，推荐）；**不发布便携版**。结束时打印大小与 SHA256。
+  - 自动定位工具：`cargo`（PATH 或 `%USERPROFILE%\.cargo\bin`）、`wix`（PATH 或 `%USERPROFILE%\.dotnet\tools`）、`ISCC.exe`（`%LOCALAPPDATA%\Programs\Inno Setup 6` 等）。目标文件被占用（如安装向导没关）时会明确提示。
+- **`tools\release.ps1`（发布）**
+  - 默认完整链路：打包 → `git add -A` → `git commit -m "release: v<版本>"` → 打带注释标签 `v<版本>` → `git push origin <分支>` 与标签 → 调 `tools\publish_release.py` 创建/更新 Gitee Release 并上传 `dist\藏器-<版本>-x64.msi` 与 `dist\藏器-Setup-<版本>.exe`（幂等：同名 Release 复用、已有同名资产跳过）。
+  - 常用参数：`-Version 1.18.12`（先同步版本号再打包发布）、`-Message "release: v1.18.12 · 说明"`、`-SkipPackage`（复用 dist 现有包）、`-SkipGit`（只打包上传）、`-SkipPublish`（只打包提交推送）、`-DryRun`（演练，不提交不推送不上传）、`-Yes`（跳过确认）。
+  - Gitee 令牌优先级：`-Token` 参数 → 环境变量 `GITEE_TOKEN` → 应用「设置 → 项目仓库与更新」里保存的 Gitee 令牌 → 运行时输入（`gitee.com → 设置 → 安全设置 → 私人令牌`，勾选 `projects`）。令牌缺失会在改动 git **之前**报错退出；若推送成功后上传失败，修复后运行 `pwsh -File tools\release.ps1 -SkipPackage -SkipGit` 只补上传。
+  - 同一版本号不能二次发布：若标签 `v<版本>` 已存在且指向旧提交/工作区还有未提交改动，脚本会在动 git 前拒绝；请升级版本号，或先删除本地与远端同名标签再重发。
+- 手动方式（不想用脚本时）：
+  - 拼装与上传也可分开：`python tools\publish_release.py --dry-run` 预览，去掉 `--dry-run` 正式上传（版本号读自 `Cargo.toml`）。
+  - 网页创建：Gitee 仓库 → 发行版 → 新建发行版，标签选 `v1.18.12`，标题 `藏器 v1.18.12`，上传 `dist\` 下对应版本的 MSI 与 Setup（单个 ≤ 100 MB）。
+- 应用内验证：旧版本点「检查新版」→ 查 `releases/latest` → 弹「发现新版本」→「立即下载并安装」走多线程分块下载（`Payload::UrlDownload`）。
+  - 应用按 `releases/latest` 取最新发行版，资产按 `.msi`（+6 分）> `Setup*.exe`（+5 分）> 其它 exe（+3 分）评分挑最合适的安装包；
+  - 公开仓库匿名即可读取（60 次/小时/IP）；若仓库改为私有或触发限流，在 设置 → 项目仓库与更新 填 Gitee 私人令牌（`gitee.com` → 设置 → 私人令牌，只读 `projects` 即可）。
 
 ## 数据与配置
 
@@ -103,7 +120,7 @@ wix build installer.wxs -arch x64 -o "dist\软件管家-1.3.0-x64.msi"
 # 产物: dist\软件管家-Setup-1.3.0.exe
 ```
 
-> 版本号需同步修改 5 处：`Cargo.toml`、`build.rs`（ProductVersion/FileVersion）、`src\ui.rs`（`VERSION`）、`installer.iss`（`MyAppVersion`/`VersionInfoVersion`）与 `installer.wxs`（`Package Version`，以及 `-o` 输出名）。`assets\ChineseSimplified.isl` 取自 Inno Setup 官方仓库 `jrsoftware/issrc` 的 `Files/Languages/ChineseSimplified.isl`。
+> 版本号需同步修改 5 处：`Cargo.toml`、`build.rs`（ProductVersion/FileVersion）、`src\ui.rs`（`VERSION`）、`installer.iss`（`MyAppVersion`/`VersionInfoVersion`）与 `installer.wxs`（`Package Version`，以及 `-o` 输出名）——直接运行 `pwsh -File tools\package.ps1 -Version 1.18.12` 即可自动同步并打包（见上方「发布新版本」）。`assets\ChineseSimplified.isl` 取自 Inno Setup 官方仓库 `jrsoftware/issrc` 的 `Files/Languages/ChineseSimplified.isl`。
 
 ## 代码结构
 
@@ -285,3 +302,43 @@ src/util.rs      时间/字节格式化、路径归一化等小工具
 - **Install Setup 自动卸载旧的 MSI 版藏器**：扫描 `HKLM` / `HKLM32` / `HKCU` 的卸载项，发现 `WindowsInstaller=1` 的旧「藏器」产品时静默 `msiexec /x {GUID} /qn /norestart`（非管理员权限不足时自动通过 UAC 提权重试），避免两个安装家族的版本并存、应用和功能里留着旧卸载项或旧快捷方式
 - **默认安装目录更可靠**：Inno Setup 的 `InitializeWizard` 同时查 HKCU / HKLM 的 Inno 卸载项与 `Software\Armory\InstallDir` 标记目录，两份都存在时选 exe 版本更新的那份；MSI 的 `INSTALLFOLDER` 搜索补充了该标记，并写入 `ARPINSTALLLOCATION`；两种安装包安装后都记录 `Software\Armory`（InstallDir / Version），MSI 写入 `HKLM`、Setup 写入 `HKCU`
 - 现象说明：此前从 MSI 1.18.4（装在 `F:\Armory`）切到 Setup 1.18.7 时，Setup 默认沿用旧 Inno 目录 `F:\SoftwareHub`，两边目录不同、旧进程又被关闭请求拦截成「最小化」而继续运行，所以看起来没有覆盖安装；v1.18.8 起会先结束全部旧实例并清理旧 MSI，再按最新安装位置覆盖
+
+## v1.18.9 设置底部「应用」「保存」拆成两个按钮
+
+- 设置弹窗底部原来的「保存并应用」拆为两个按钮：**应用**（应用更改并写入磁盘，但保持设置窗口打开；按钮仅在存在未保存更改时可点，应用后同步备份，再点「取消」不会回滚已应用的部分）与 **保存**（保存设置并关闭窗口，主按钮）
+
+## v1.18.10 最小化即收起到托盘（任务栏不再保留按钮）
+
+- **标题栏「—」/ 窗口系统菜单 / 任务栏缩略图「最小化」**：不再最小化到任务栏，改为把窗口隐藏（`ShowWindow(SW_HIDE)` —— 任务栏按钮随之消失），只留系统托盘图标；后台下载 / 安装照常运行
+- **关闭时的「最小化」**（确认弹窗里的按钮、以及设置 → 外观 → 关闭窗口时 →「直接最小化到托盘」）走同一条路径：隐藏窗口到托盘，而不是缩到任务栏
+- **托盘还原**：左键托盘图标或右键「打开藏器」→ 重新显示并前置窗口；隐藏 / 还原反复切换状态保持同步（隐藏经 `ViewportCommand::Visible(false)` 交给 winit，避免 Windows 可见性标记错位）
+- 设置项文案「直接最小化到任务栏」改为「直接最小化到托盘」
+## v1.18.11 Komi Store 侧栏复刻「平台」与「分类」
+
+- **侧栏改为 Komi Store 原版筛选结构**：去掉原来的「Windows 热门 / 实用工具 / 开发工具 / 最近更新」浏览页签，改为
+  - **平台**（单选，方形复选框 + 平台图标，默认当前平台）：全部 / Android / Windows / macOS / Linux
+  - **分类**（单选，菱形标记，选中为实心菱形）：全部 / 人工智能 / 隐私 / 网络 / 媒体 / 社交 / 阅读 / 工具
+- **平台与分类可叠加筛选并参与搜索**：浏览列表按当前平台 + 分类组合生成 GitHub Search 查询（平台用 `topic:windows` / `topic:android` / `topic:macos` / `topic:linux`，分类用关键词 `ai` / `privacy` / `network` / `media` / `social` / `reader` / `utilities`；星标门槛随约束数量自动放宽），顶栏标题同步显示（如 `Komi Store · Windows · 人工智能`）；搜索框关键词也与当前平台 / 分类叠加。切换筛选时按「子页签 + 关键词 + 平台 + 分类」比对回包，丢弃过期结果
+- **平台图标资源**：Android / Windows / Finder / Tux 企鹅图标取自 Komi Store 的矢量图标，由 `tools/make_platform_icons.py` 栅格化为 32×32 白色蒙版 `assets/plat_*.rgba`，侧栏按主题文字色 tint，深浅主题自适应
+- 「我的」区保留「已安装 / 收藏」；窗口高度不足（最小 700）时筛选区独立滚动，不挤压底部设置按钮
+- **修复自动翻译「翻译失败」刷屏**：MyMemory 免费接口返回 429（当日免费额度用完）时，原来翻译队列会逐条失败并各弹一条红色提示，README / RELEASE 还会每帧重试；现在识别 429 后只弹一次琥珀色提示并暂停自动翻译 24 小时（持久化到 `komi.json`），自动翻译请求间隔 1.2s，失败条目本次运行内不再自动重试（手动点「译」仍可重试），恢复后自动继续；设置 → Komi 商店 → 翻译 会显示「已暂停」及「立即重试」按钮
+- **文本级翻译缓存**：新增 `%APPDATA%\SoftwareHub\translate_cache.json`，按「用途（desc / md）+ 归一化原文的 FNV-1a 64 哈希 → 译文」缓存，简介、README、RELEASE 说明翻译成功后都会写入；同一段文字再次出现（fork / 镜像 / 重复的 Release 说明）直接命中缓存回填，不再调用 MyMemory，不消耗额度且额度暂停期间同样生效；`komi.json` 里原有的仓库级译文缓存保留，继续作为卡片 / 详情的直接展示缓存；测试验证：暂停期间预置缓存条目也能离线显示中文译文
+- 新增截图演示参数 `--demo-komi-filter`（Windows · 人工智能）
+
+## v1.18.12 设置新增「下载存放位置」
+
+- **设置 → 下载与网络** 顶部新增「下载存放位置」卡片：显示当前存放根目录，可点「更改位置…」用系统文件夹选择框挑选目录、「打开文件夹」直接打开实际保存目录、「恢复默认」回到系统「下载」目录；也可在输入框直接粘贴路径，留空即默认
+- **所有下载统一跟随该位置**：安装包、Komi 资产、自更新安装包与 YunX 文件（`SoftwareHub\YunX`）都保存在所选目录下的 `SoftwareHub` 文件夹；卡片实时预览「实际保存到」的完整路径
+- **保存与校验**：位置保存在 `settings.json` 的 `download_dir`（空 = 默认 `%USERPROFILE%\Downloads`），启动即生效；点「应用」/「保存」时校验路径（必须是绝对路径且可创建，末尾反斜杠自动规范化），无效时留在设置页并弹出提示；下载任务日志与「保存到」文案同步显示新路径
+
+## v1.18.13 Komi Store 排行榜 + 详情顶栏固定 + 侧栏「我的」同级
+
+- **详情页顶部操作栏固定不随滚动**：「← 返回列表 / Komi Store / 仓库详情 / 显示原文 / 收藏 / Star / GitHub ↗」从滚动区里拆出（`komi_detail_toolbar`），始终停在内容上方；下方简介、下载列表、RELEASE、README 单独滚动，打开新仓库时滚动区自动回到顶部
+- **侧栏「我的」与平台 / 分类同级**：不再固定在侧栏底部，而是和「平台」「分类」一样的小标题分区（11.5 灰字），紧跟分类之后，与它们一起处于同一个侧栏滚动区；侧栏顶部新增「发现」「排行榜」入口；底部仍只留「设置」
+- **复刻 Komi Store 排行榜（Top Charts）**：侧栏新增「排行榜」页签，顶部三枚榜单 chip + 口径说明（固定不随卡片滚动），卡片角标与 Komi Store 一致：
+  - **趋势**：`stars:>50 archived:false pushed:>=30 天前`，按 ★ 排序
+  - **新发布**：`stars:>10 archived:false pushed:>=14 天前`，按最近更新排序；近 7 天有推送的卡片带琥珀色 `NEW` 角标
+  - **热门**：`stars:>1000 archived:false created:<6 个月前 pushed:>=1 年前`，按 ★ 排序；卡片左上角显示名次戳 `#1`、`#2`…
+  - 侧栏「平台」对排行榜同样生效（叠加 `topic:windows / android / macos / linux`），切换平台留在排行榜重拉；点「分类」或在搜索框回车回到「发现」流；三个榜单均支持「加载更多」分页
+- 新增截图演示参数 `--demo-komi-rank[=trending|releases|popular]`、`--demo-scroll=<像素>`（验证滚动后固定栏不动）
+- 本版同时包含自 v1.18.8 之后累积的 v1.18.9–v1.18.12 改动：设置底部「应用 / 保存」拆分、最小化收起到托盘、Komi Store 平台 + 分类筛选与翻译额度暂停 / 文本级缓存、设置新增「下载存放位置」——详见 README 对应小节

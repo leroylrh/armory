@@ -848,9 +848,9 @@ pub fn download_resume(
     }
 }
 
-/// 供 UI 展示：下载目录下的 YunX 子目录
+/// 供 UI 展示：下载目录下的 YunX 子目录（跟随设置里的下载存放位置）
 pub fn yunx_dir() -> PathBuf {
-    crate::util::downloads_dir().join("SoftwareHub").join("YunX")
+    crate::util::download_root().join("YunX")
 }
 
 pub fn human_size(n: u64) -> String {
