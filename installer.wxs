@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- 藏器（Armory）MSI 安装包定义（WiX v5）
-     构建：wix build installer.wxs -arch x64 -culture zh-CN -ext WixToolset.UI.wixext -o dist\藏器-1.18.7-x64.msi
+     构建：wix build installer.wxs -arch x64 -culture zh-CN -ext WixToolset.UI.wixext -o dist\藏器-1.18.8-x64.msi
      需先执行 cargo build [release 模式]；-culture zh-CN 让向导界面为中文 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
   <Package
       Name="藏器"
       Manufacturer="JEDI-LEROY"
-      Version="1.18.7"
+      Version="1.18.8"
       UpgradeCode="5E7A5C1D-8B2F-4D63-9E1A-2C4F6B7D8A90"
       Scope="perMachine"
       Language="2052"
@@ -28,12 +28,23 @@
 
     <Icon Id="AppIcon" SourceFile="assets\icon.ico" />
     <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+    <!-- 让「应用和功能」能显示/读取安装位置 -->
+    <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLFOLDER]" After="CostFinalize" />
 
-    <!-- 默认安装目录：沿用旧版（Inno 安装包）的安装位置，找不到时回退 Program Files\Armory -->
+    <!-- 默认安装目录：优先沿用旧版（Inno 安装包）的安装位置，其次沿用上次 MSI 安装写入的目录标记，
+         都找不到时回退 Program Files\Armory -->
     <Property Id="INSTALLFOLDER">
       <RegistrySearch Id="PrevInnoDirHKCU" Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\{8E2F6B3A-3F1C-4D1B-9A57-5B0B8B7A6C11}_is1" Name="Inno Setup: App Path" Type="raw" />
       <RegistrySearch Id="PrevInnoDirHKLM" Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\{8E2F6B3A-3F1C-4D1B-9A57-5B0B8B7A6C11}_is1" Name="Inno Setup: App Path" Type="raw" />
+      <RegistrySearch Id="PrevMsiDirHKLM" Root="HKLM" Key="Software\Armory" Name="InstallDir" Type="raw" />
+      <RegistrySearch Id="PrevMsiDirHKCU" Root="HKCU" Key="Software\Armory" Name="InstallDir" Type="raw" />
     </Property>
+
+    <!-- 安装文件前结束正在运行的旧版藏器（Inno/MSI、任何目录的实例），避免文件被占用、旧窗口残留 -->
+    <CustomAction Id="CloseRunningArmory" Directory="TARGETDIR" ExeCommand='"[System64Folder]taskkill.exe" /F /IM software-hub.exe' Execute="deferred" Impersonate="yes" Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="CloseRunningArmory" Before="InstallFiles" />
+    </InstallExecuteSequence>
 
     <Launch Condition="Installed OR VersionNT64" Message="[ProductName] 仅支持 64 位 Windows。" />
     <Launch Condition="Installed OR VersionNT64 &gt;= 603" Message="[ProductName] 需要 Windows 10 或更高版本。" />
@@ -47,6 +58,13 @@
         </Component>
         <Component Id="ReadmeFile" Guid="A1B2C3D4-0002-4E5F-9A0B-1C2D3E4F5A62">
           <File Id="ReadmeMd" Source="README.md" KeyPath="yes" />
+        </Component>
+        <!-- 安装目录标记：供 MSI 自身未来升级与 Inno Setup 默认目录识别 -->
+        <Component Id="InstallMarker" Guid="A1B2C3D4-0005-4E5F-9A0B-1C2D3E4F5A65">
+          <RegistryKey Root="HKLM" Key="Software\Armory">
+            <RegistryValue Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+            <RegistryValue Name="Version" Type="string" Value="[ProductVersion]" />
+          </RegistryKey>
         </Component>
       </Directory>
     </StandardDirectory>

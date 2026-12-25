@@ -23,7 +23,7 @@ pub const ICON_RGBA: &[u8] = include_bytes!("../assets/icon_256.rgba");
 const TAB_ICON_KOMI: &[u8] = include_bytes!("../assets/tab_komi.rgba");
 const TAB_ICON_YUNX: &[u8] = include_bytes!("../assets/tab_yunx.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.18.7";
+pub const VERSION: &str = "1.18.8";
 /// 自动检测更新的间隔（秒）：启动约 2 秒后首次检查，之后每 6 小时
 const AUTO_UPDATE_CHECK_SECS: u64 = 6 * 3600;
 
@@ -6239,6 +6239,20 @@ impl eframe::App for App {
                 }
             }
             ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        // 0.05) 安装 / 覆盖升级时：安装程序会写入 quit_for_update.flag，这里优雅退出（正常移除托盘图标，不弹关闭确认）。
+        // 启动 2 秒内不响应，避免残留的 flag 让刚启动的新版本立刻退出。
+        {
+            static UPTIME_ANCHOR: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+            let up = UPTIME_ANCHOR.get_or_init(Instant::now);
+            if up.elapsed() > Duration::from_secs(2) {
+                let flag = crate::util::appdata_dir().join("quit_for_update.flag");
+                if flag.exists() {
+                    let _ = std::fs::remove_file(&flag);
+                    self.allow_close = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
         }
         // 0) Windows 托盘 / 系统菜单的「退出」「打开」请求
         #[cfg(windows)]

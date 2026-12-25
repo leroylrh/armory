@@ -278,3 +278,10 @@ src/util.rs      时间/字节格式化、路径归一化等小工具
 - 底部操作区因此少占一格：「更新 / 修复安装 / 加速下载 / 主页 / 环境变量」等按钮排布更宽松，卡片高度保持不变
 - **本机已装但未收录 GitHub 的软件补全仓库与下载规则**：为 TwinDesk（InukaAsith/TwinDesk）、ZedSecure（CluvexStudio/ZedSecure）、Agent HUD（jazzenchen/agent-hud-open）、Argus（Ray-lea/Argus）、NodeLane Island（Wy2926/nodelane-island）、OpenIDEA（l0ng-ai/openidea）、ReArk（lkimuk/ReArk）、云析（tidain/YunX-Desktop）补齐 GitHub 仓库与 Windows x64 安装包匹配规则，卡片上现在有「加速下载」与「主页 ↗」按钮（会指向对应 GitHub 仓库）
 - **去掉注册表条目的版本号硬编码**：TwinDesk / ReArk / 云析 / LibTV / NodeLane Island / oss-browser2 的名称不再带死版本号、检测正则不再精确匹配某一版本，修复了 NodeLane Island 升到 0.4.13 后显示「未安装」的问题（`--selftest` 未检测到从 15 项降到 14 项）
+
+## v1.18.8 覆盖安装修复：自动关闭旧版 + 清理旧 MSI + 沿用现有安装目录
+
+- **安装时自动关闭正在运行的旧版藏器**：应用启动 2 秒后轮询 `%APPDATA%\SoftwareHub\quit_for_update.flag`，看到标记即走正常退出流程（移除托盘图标、不弹关闭确认）；Inno Setup 在 `PrepareToInstall` 先写退出标记等待 0.9 秒优雅退出，再用 `taskkill /F /IM software-hub.exe` 兜底结束所有残留实例（包括旧 MSI 版或装在别的目录的实例）；MSI 在 `InstallFiles` 之前同样执行 `taskkill`
+- **Install Setup 自动卸载旧的 MSI 版藏器**：扫描 `HKLM` / `HKLM32` / `HKCU` 的卸载项，发现 `WindowsInstaller=1` 的旧「藏器」产品时静默 `msiexec /x {GUID} /qn /norestart`（非管理员权限不足时自动通过 UAC 提权重试），避免两个安装家族的版本并存、应用和功能里留着旧卸载项或旧快捷方式
+- **默认安装目录更可靠**：Inno Setup 的 `InitializeWizard` 同时查 HKCU / HKLM 的 Inno 卸载项与 `Software\Armory\InstallDir` 标记目录，两份都存在时选 exe 版本更新的那份；MSI 的 `INSTALLFOLDER` 搜索补充了该标记，并写入 `ARPINSTALLLOCATION`；两种安装包安装后都记录 `Software\Armory`（InstallDir / Version），MSI 写入 `HKLM`、Setup 写入 `HKCU`
+- 现象说明：此前从 MSI 1.18.4（装在 `F:\Armory`）切到 Setup 1.18.7 时，Setup 默认沿用旧 Inno 目录 `F:\SoftwareHub`，两边目录不同、旧进程又被关闭请求拦截成「最小化」而继续运行，所以看起来没有覆盖安装；v1.18.8 起会先结束全部旧实例并清理旧 MSI，再按最新安装位置覆盖

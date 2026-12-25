@@ -2,7 +2,7 @@
 ; 编译：ISCC.exe installer.iss   （需先执行 cargo build --release）
 
 #define MyAppName "藏器"
-#define MyAppVersion "1.18.7"
+#define MyAppVersion "1.18.8"
 #define MyAppPublisher "JEDI-LEROY"
 #define MyAppExeName "software-hub.exe"
 
@@ -37,7 +37,8 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 CloseApplications=yes
-VersionInfoVersion=1.18.7.0
+RestartApplications=no
+VersionInfoVersion=1.18.8.0
 VersionInfoProductName={#MyAppName}
 VersionInfoDescription={#MyAppName} - 本地软件环境清单与一键安装/更新
 
@@ -67,10 +68,25 @@ Name: "{userstartup}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: st
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "立即打开 {#MyAppName}"; Flags: nowait postinstall skipifsilent
 
+[Registry]
+; 安装目录标记：供其他家族的安装包（MSI）与下次安装识别现有安装位置
+Root: HKCU; Subkey: "Software\Armory"; ValueType: string; ValueName: "InstallDir"; ValueData: "{app}"; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Armory"; ValueType: string; ValueName: "Version"; ValueData: "{#MyAppVersion}"; Flags: uninsdeletevalue
+
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"
 
 [Code]
+function ReadStr(Root: Integer; const SubKey, Name: String): String;
+var
+  V: String;
+begin
+  if RegQueryStringValue(Root, SubKey, Name, V) then
+    Result := V
+  else
+    Result := '';
+end;
+
 // 默认安装目录沿用旧版安装位置：Inno 自身的 UsePreviousAppDir 在提权/非提权切换时
 // 可能读不到另一注册表视图里的记录，这里再直接查 HKCU / HKLM 的 Inno 卸载项兜底。
 function ReadPrevInnoDir(Root: Integer; const SubKey: String): String;
@@ -82,16 +98,93 @@ begin
     Result := V;
 end;
 
+function DirExeVer(const Dir: String; var MS, LS: Cardinal): Boolean;
+begin
+  Result := (Dir <> '') and GetVersionNumbers(AddBackslash(Dir) + '{#MyAppExeName}', MS, LS);
+end;
+
+// 找出旧的 MSI 版藏器（返回 ProductCode {GUID}）：安装前静默卸载，避免两份安装并存
+function FindLegacyMsi(Root: Integer): String;
+var
+  Names: TArrayOfString;
+  i: Integer;
+  Sub, Name: String;
+  WI: Cardinal;
+begin
+  Result := '';
+  if not RegGetSubkeyNames(Root, 'Software\Microsoft\Windows\CurrentVersion\Uninstall', Names) then
+    exit;
+  for i := 0 to GetArrayLength(Names) - 1 do begin
+    Sub := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' + Names[i];
+    if RegQueryDWordValue(Root, Sub, 'WindowsInstaller', WI) and (WI = 1) then begin
+      Name := ReadStr(Root, Sub, 'DisplayName');
+      if (Name = '藏器') or (Name = '藏器 · Armory') then begin
+        Result := Names[i];
+        exit;
+      end;
+    end;
+  end;
+end;
+
 procedure InitializeWizard();
 var
-  Prev: String;
+  Prev, Marker, Best: String;
+  PrevMS, PrevLS, CurMS, CurLS: Cardinal;
 begin
   // 命令行显式指定 /DIR= 时尊重命令行
   if ExpandConstant('{param:DIR|}') <> '' then
     exit;
   Prev := ReadPrevInnoDir(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{8E2F6B3A-3F1C-4D1B-9A57-5B0B8B7A6C11}_is1');
-  if Prev = '' then
+  if (Prev = '') or not DirExists(Prev) then
     Prev := ReadPrevInnoDir(HKLM, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{8E2F6B3A-3F1C-4D1B-9A57-5B0B8B7A6C11}_is1');
-  if (Prev <> '') and DirExists(Prev) then
-    WizardForm.DirEdit.Text := Prev;
+  if (Prev <> '') and not DirExists(Prev) then
+    Prev := '';
+  // MSI 版藏器（1.18.8 起）写入的安装目录标记
+  Marker := ReadStr(HKLM, 'Software\Armory', 'InstallDir');
+  if (Marker = '') or not DirExists(Marker) then
+    Marker := ReadStr(HKCU, 'Software\Armory', 'InstallDir');
+  if (Marker <> '') and not DirExists(Marker) then
+    Marker := '';
+  Best := Prev;
+  // 两边都有：优先沿用 exe 版本更新（也就是最近安装）的那份
+  if (Marker <> '') and (Prev <> '') and (Marker <> Prev) then begin
+    if DirExeVer(Marker, CurMS, CurLS) and DirExeVer(Prev, PrevMS, PrevLS) then begin
+      if (CurMS > PrevMS) or ((CurMS = PrevMS) and (CurLS > PrevLS)) then
+        Best := Marker;
+    end else if Prev = '' then
+      Best := Marker;
+  end else if Best = '' then
+    Best := Marker;
+  if Best <> '' then
+    WizardForm.DirEdit.Text := Best;
+end;
+
+// 安装开始前：先让正在运行的旧版藏器优雅退出 → 兜底强制结束残留实例（含旧 MSI 版/其他目录）
+// → 静默卸载旧的 MSI 版藏器，确保是真正的覆盖升级且应用和功能里不留重复条目
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode, ErrorCode: Integer;
+  FlagPath, GUID: String;
+begin
+  Result := '';
+  NeedsRestart := False;
+  FlagPath := ExpandConstant('{userappdata}\SoftwareHub\quit_for_update.flag');
+  ForceDirectories(ExpandConstant('{userappdata}\SoftwareHub'));
+  SaveStringToFile(FlagPath, '1', False);
+  Sleep(900);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM software-hub.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(250);
+  // 清掉退出标记，避免安装完成「立即打开」的新版一启动就自动退出
+  DeleteFile(FlagPath);
+
+  GUID := FindLegacyMsi(HKLM);
+  if GUID = '' then
+    GUID := FindLegacyMsi(HKLM32);
+  if GUID = '' then
+    GUID := FindLegacyMsi(HKCU);
+  if GUID <> '' then begin
+    Exec(ExpandConstant('{sys}\msiexec.exe'), '/x ' + GUID + ' /qn /norestart', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    if ResultCode <> 0 then
+      ShellExec('runas', ExpandConstant('{sys}\msiexec.exe'), '/x ' + GUID + ' /qn /norestart', '', SW_HIDE, ewWaitUntilTerminated, ErrorCode);
+  end;
 end;
