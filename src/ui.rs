@@ -23,7 +23,7 @@ pub const ICON_RGBA: &[u8] = include_bytes!("../assets/icon_256.rgba");
 const TAB_ICON_KOMI: &[u8] = include_bytes!("../assets/tab_komi.rgba");
 const TAB_ICON_YUNX: &[u8] = include_bytes!("../assets/tab_yunx.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.18.5";
+pub const VERSION: &str = "1.18.6";
 /// 自动检测更新的间隔（秒）：启动约 2 秒后首次检查，之后每 6 小时
 const AUTO_UPDATE_CHECK_SECS: u64 = 6 * 3600;
 
@@ -71,7 +71,13 @@ struct AddForm {
     download: String,
     path: String,
     desc: String,
+    /// 注册表 / winget 显示名匹配正则（编辑内置条目时原样保留）
+    match_re: String,
     install_after: bool,
+    /// 是否属于「待安装（可选）」清单；编辑时保留原值
+    optional: bool,
+    /// 行内校验错误：显示在弹窗底部状态栏，重新打开时清空
+    error: Option<String>,
 }
 
 impl Default for AddForm {
@@ -87,7 +93,10 @@ impl Default for AddForm {
             download: String::new(),
             path: String::new(),
             desc: String::new(),
+            match_re: String::new(),
             install_after: false,
+            optional: true,
+            error: None,
         }
     }
 }
@@ -103,6 +112,7 @@ enum ProbeState {
 enum SettingsTab {
     Appearance,
     Download,
+    Komi,
     Repo,
     Rescan,
 }
@@ -166,6 +176,11 @@ enum KomiRes {
         full_name: String,
         res: Result<String, String>,
     },
+    /// Release 说明翻译完成：key = `full_name@tag`
+    ReleaseTr {
+        key: String,
+        res: Result<String, String>,
+    },
     StarStatus {
         full_name: String,
         res: Result<bool, String>,
@@ -224,6 +239,8 @@ pub struct App {
 
     add_open: bool,
     add: AddForm,
+    /// Some(id) = 正在编辑该条目；None = 新增模式
+    edit_id: Option<String>,
     settings_open: bool,
     settings_tab: SettingsTab,
     probe_state: ProbeState,
@@ -269,6 +286,9 @@ pub struct App {
     /// README 翻译中 / 已翻译但用户切回原文显示的仓库
     komi_readme_tr_busy: HashSet<String>,
     komi_readme_orig: HashSet<String>,
+    /// Release 说明翻译中 / 已翻译但用户切回原文显示的 key（`full_name@tag`）
+    komi_rel_tr_busy: HashSet<String>,
+    komi_rel_orig: HashSet<String>,
     /// 当前详情页仓库是否已 Star（GitHub 账号，需令牌）
     komi_starred: std::collections::HashMap<String, bool>,
     komi_star_busy: bool,
@@ -307,6 +327,12 @@ pub struct App {
     pan_verify_rx: Option<Receiver<Result<String, String>>>,
     pan_verify_busy: bool,
 
+    // ---- 调试截图（--shot=<png> / --shot-delay=<ms>）：延迟后用 eframe 截图接口保存并退出 ----
+    shot_path: Option<String>,
+    shot_delay_ms: u64,
+    shot_at: Option<Instant>,
+    shot_requested: bool,
+
     ui_ctx: egui::Context,
 }
 
@@ -324,6 +350,11 @@ fn mono(text: impl Into<String>, size: f32, color: Color32) -> RichText {
     } else {
         RichText::new(t).size(size).color(color).family(FontFamily::Monospace)
     }
+}
+/// 输入框占位提示：独立「hint」字体族（拉丁斜体 + 中文楷体）+ 更小字号 + 弱化颜色，
+/// 与输入内容的常规字体明显区分，避免把示例文字误看成已填写的值。
+fn hint(text: impl Into<String>, pal: &Palette) -> RichText {
+    RichText::new(text).size(13.0).color(pal.muted).family(FontFamily::Name("hint".into()))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -439,6 +470,11 @@ fn load_fonts(ctx: &egui::Context) {
     let has_mono = add("consola", "consola.ttf", &mut fonts);
     let has_ui = add("ui_sans", "segoeui.ttf", &mut fonts);
     let has_ui_bd = add("ui_bold", "segoeuib.ttf", &mut fonts);
+    // 占位提示文字专用字体：拉丁用 Segoe UI Italic（斜体），中文用楷体；缺失时退回 Segoe UI Light + 微软雅黑 Light
+    let has_ui_it = add("ui_italic", "segoeuii.ttf", &mut fonts);
+    let has_kai = add("kai", "simkai.ttf", &mut fonts);
+    let has_ui_light = if !has_ui_it { add("ui_light", "segoeuil.ttf", &mut fonts) } else { false };
+    let has_yahei_light = if !has_kai { add("yahei_light", "msyhl.ttc", &mut fonts) } else { false };
     let mut prop: Vec<String> = Vec::new();
     if has_ui {
         prop.push("ui_sans".into());
@@ -488,6 +524,30 @@ fn load_fonts(ctx: &egui::Context) {
         }
         fonts.families.insert(FontFamily::Name("bold".into()), bf);
     }
+    // 「hint」字体族：只给输入框的占位提示用，字形与真实输入（Segoe UI / 微软雅黑 regular）明显不同
+    let mut hf: Vec<String> = Vec::new();
+    if has_ui_it {
+        hf.push("ui_italic".into());
+    } else if has_ui_light {
+        hf.push("ui_light".into());
+    }
+    if has_kai {
+        hf.push("kai".into());
+    } else if has_yahei_light {
+        hf.push("yahei_light".into());
+    }
+    if hf.is_empty() {
+        // 兜底：系统缺少上述字体时仍用带倾斜的默认比例字体
+        hf.push("ui_sans".into());
+        hf.push("yahei".into());
+    }
+    let rest = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    for r in rest {
+        if !hf.contains(&r) {
+            hf.push(r);
+        }
+    }
+    fonts.families.insert(FontFamily::Name("hint".into()), hf);
     ctx.set_fonts(fonts);
 }
 
@@ -545,6 +605,7 @@ impl App {
             toasts: Vec::new(),
             add_open: false,
             add: AddForm::default(),
+            edit_id: None,
             settings_open: false,
             settings_tab: SettingsTab::Appearance,
             probe_state: ProbeState::Idle,
@@ -577,6 +638,8 @@ impl App {
             komi_tr_queued: HashSet::new(),
             komi_readme_tr_busy: HashSet::new(),
             komi_readme_orig: HashSet::new(),
+            komi_rel_tr_busy: HashSet::new(),
+            komi_rel_orig: HashSet::new(),
             komi_starred: std::collections::HashMap::new(),
             komi_star_busy: false,
             tab_icon_local,
@@ -605,6 +668,10 @@ impl App {
             pan_cookie_edit: String::new(),
             pan_verify_rx: None,
             pan_verify_busy: false,
+            shot_path: None,
+            shot_delay_ms: 3000,
+            shot_at: None,
+            shot_requested: false,
             ui_ctx: cc.egui_ctx.clone(),
         };
         app.rebuild_entries();
@@ -622,6 +689,8 @@ impl App {
             app.add.category = c.id.clone();
         }
         // 调试/演示参数（不写入设置文件）
+        let mut demo_cycle: Option<String> = None;
+        let mut demo_report: Option<String> = None;
         for a in std::env::args().skip(1) {
             match a.as_str() {
                 "--view-env" => {
@@ -733,6 +802,11 @@ impl App {
                     app.settings_backup = app.settings.clone();
                     app.settings_tab = SettingsTab::Download;
                 }
+                "--settings-tab-komi" => {
+                    app.settings_open = true;
+                    app.settings_backup = app.settings.clone();
+                    app.settings_tab = SettingsTab::Komi;
+                }
                 "--settings-tab-repo" => {
                     app.settings_open = true;
                     app.settings_backup = app.settings.clone();
@@ -743,7 +817,26 @@ impl App {
                     app.settings_backup = app.settings.clone();
                     app.settings_tab = SettingsTab::Rescan;
                 }
-                "--open-add" => app.add_open = true,
+                "--open-add" => app.open_add(),
+                _ if a.starts_with("--demo-edit-cycle=") => demo_cycle = Some(a["--demo-edit-cycle=".len()..].to_string()),
+                _ if a.starts_with("--demo-report=") => demo_report = Some(a["--demo-report=".len()..].to_string()),
+                _ if a.starts_with("--shot=") => app.shot_path = Some(a["--shot=".len()..].to_string()),
+                _ if a.starts_with("--shot-delay=") => {
+                    if let Ok(v) = a["--shot-delay=".len()..].parse::<u64>() {
+                        app.shot_delay_ms = v;
+                    }
+                }
+                "--open-edit" => {
+                    if let Some(e) = app.entries.first().cloned() {
+                        app.open_edit(&e);
+                    }
+                }
+                _ if a.starts_with("--open-edit=") => {
+                    let id = &a["--open-edit=".len()..];
+                    if let Some(e) = app.entries.iter().find(|e| e.id == id).cloned() {
+                        app.open_edit(&e);
+                    }
+                }
                 "--open-jobs" => app.jobs_open = true,
                 "--open-update" => {
                     app.start_update_check(&cc.egui_ctx);
@@ -754,7 +847,7 @@ impl App {
                         tag: "v9.9.9".into(),
                         version: "9.9.9".into(),
                         name: "藏器 v9.9.9".into(),
-                        body: "### 下载\n- **藏器-9.9.9-x64.msi**（3.19 MB）— MSI 安装包（推荐）\n- **藏器-Setup-9.9.9.exe**（4.73 MB）— Inno Setup 安装向导".into(),
+                        body: "### 下载\n- **藏器-9.9.9-x64.msi**（3.19 MB）— MSI 安装包（推荐）\n- **藏器-Setup-9.9.9.exe**（4.73 MB）— Inno Setup 安装向导\n\n### 更新说明\n\n**更新内容**\n- 更新弹窗直接展示本版本的详细更新内容，Markdown 标题与列表自动排版，不再是一行行原始提交记录\n- 设置 → 更新与项目 发现新版本时同步预览更新内容\n\n**Komi 商店**\n- 自动翻译扩展到最新 Release 说明，与简介、README 一致；详情页可随时切换原文 / 译文\n\n**其他**\n- 设置界面重新归类为：外观与行为 / 下载与网络 / Komi 商店 / 更新与项目 / 本机扫描".into(),
                         html_url: selfupdate::releases_page_url(),
                         published_at: "2026-12-24 15:45:00+08:00".into(),
                         assets: vec![
@@ -782,7 +875,7 @@ impl App {
                         tag: "v9.9.9".into(),
                         version: "9.9.9".into(),
                         name: "藏器 v9.9.9".into(),
-                        body: String::new(),
+                        body: "### 下载\n- **藏器-9.9.9-x64.msi**（3.19 MB）— MSI 安装包（推荐）\n\n### 更新说明\n\n**更新内容**\n- 更新弹窗直接展示本版本的详细更新内容，Markdown 标题与列表自动排版\n- 设置 → 更新与项目 发现新版本时同步预览更新内容\n\n**Komi 商店**\n- 自动翻译扩展到最新 Release 说明；详情页可随时切换原文 / 译文\n\n**其他**\n- 设置界面重新归类为：外观与行为 / 下载与网络 / Komi 商店 / 更新与项目 / 本机扫描".into(),
                         html_url: selfupdate::releases_page_url(),
                         published_at: "2026-12-25 10:00:00+08:00".into(),
                         assets: Vec::new(),
@@ -802,8 +895,114 @@ impl App {
                 _ => {}
             }
         }
+        if let (Some(id), Some(rep)) = (demo_cycle, demo_report) {
+            let lines = app.demo_edit_cycle(&id);
+            let _ = std::fs::write(&rep, lines.join("\n"));
+            std::process::exit(0);
+        }
         app.trigger_scan();
         app
+    }
+
+    /// 调试：验证「编辑 → 保存 → 还原」与新增 / 编辑校验的完整数据流（--demo-edit-cycle=<id> --demo-report=<file>）
+    fn demo_edit_cycle(&mut self, id: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let n0 = self.entries.len();
+        let Some(pos0) = self.entries.iter().position(|e| e.id == id) else {
+            out.push(format!("FAIL target not found: {}", id));
+            return out;
+        };
+        let orig = self.entries[pos0].clone();
+        let is_base = self.base.entries.iter().any(|b| b.id == id);
+        self.open_edit(&orig);
+        out.push(format!(
+            "open_edit: edit_id_ok={} name_ok={} match_ok={}",
+            self.edit_id.as_deref() == Some(id),
+            self.add.name == orig.name,
+            self.add.match_re == orig.match_re
+        ));
+        self.add.name = format!("{}（演示修改）", orig.name);
+        self.add.desc = "demo-edit-desc".into();
+        match self.save_edit() {
+            Ok(()) => out.push("save_edit: ok".into()),
+            Err(e) => {
+                out.push(format!("save_edit: ERR {}", e));
+                return out;
+            }
+        }
+        let e1 = self.entries.iter().find(|e| e.id == id).cloned().unwrap_or_default();
+        out.push(format!(
+            "after_save: count={} expect_count={} pos_same={} name_changed={} desc_changed={} custom={} auto={} match_preserved={} optional_preserved={} custom_rows={} dup_ids={}",
+            self.entries.len(),
+            n0,
+            self.entries.iter().position(|e| e.id == id) == Some(pos0),
+            e1.name == format!("{}（演示修改）", orig.name),
+            e1.desc == "demo-edit-desc",
+            e1.custom,
+            e1.auto,
+            e1.match_re == orig.match_re,
+            e1.optional == orig.optional,
+            self.custom.entries.iter().filter(|x| x.id == id).count(),
+            self.entries.iter().filter(|e| e.id == id).count()
+        ));
+        let disk: CustomFile = std::fs::read_to_string(util::appdata_dir().join("custom.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        out.push(format!(
+            "disk_custom: rows_for_id={} is_base={}",
+            disk.entries.iter().filter(|x| x.id == id).count(),
+            is_base
+        ));
+        if is_base {
+            // 还原：移除本地覆盖副本 → 内置默认恢复
+            self.custom.entries.retain(|x| x.id != id);
+            self.save_custom();
+            self.rebuild_entries();
+            let e2 = self.entries.iter().find(|e| e.id == id).cloned().unwrap_or_default();
+            out.push(format!(
+                "after_restore: count={} name_restored={} custom={} custom_rows={}",
+                self.entries.len(),
+                e2.name == orig.name,
+                e2.custom,
+                self.custom.entries.iter().filter(|x| x.id == id).count()
+            ));
+        }
+        // 新增表单校验与保存
+        self.open_add();
+        let err_name = self.save_add().err().unwrap_or_default();
+        self.add.name = "Demo Entry".into();
+        let err_way = self.save_add().err().unwrap_or_default();
+        self.add.winget = "Demo.Entry".into();
+        let ok_add = self.save_add().is_ok();
+        let added = self.entries.iter().find(|e| e.name == "Demo Entry").cloned();
+        out.push(format!(
+            "add: err_name=[{}] err_way=[{}] ok={} count={} new_id={}",
+            err_name,
+            err_way,
+            ok_add,
+            self.entries.len(),
+            added.as_ref().map(|e| e.id.clone()).unwrap_or_default()
+        ));
+        if let Some(a) = added {
+            self.custom.entries.retain(|x| x.id != a.id);
+            self.save_custom();
+            self.rebuild_entries();
+        }
+        // 编辑表单校验：空名称、非法正则均应被拒绝且不落盘
+        self.open_edit(&orig);
+        let blank = self.add.name.clone();
+        self.add.name = "   ".into();
+        let err_edit = self.save_edit().err().unwrap_or_default();
+        self.add.name = blank;
+        self.add.match_re = "([".into();
+        let err_re = self.save_edit().err().unwrap_or_default();
+        self.close_entry_form();
+        out.push(format!(
+            "edit_validate: err_blank=[{}] err_regex=[{}]",
+            err_edit, err_re
+        ));
+        out
     }
 
     fn rebuild_entries(&mut self) {
@@ -811,7 +1010,12 @@ impl App {
         for c in &self.custom.entries {
             let mut e = c.clone();
             e.custom = true;
-            v.push(e);
+            // 与内置条目同 id 的自定义条目 = 本地修改覆盖：替换原位置（不新增重复卡片）
+            if let Some(pos) = v.iter().position(|b| b.id == e.id) {
+                v[pos] = e;
+            } else {
+                v.push(e);
+            }
         }
         self.entries = v;
         let mut cats = self.base.categories.clone();
@@ -1304,6 +1508,30 @@ impl App {
             let ag = komi::agent();
             let res = komi::translate_readme(&ag, &body);
             let _ = tx.send(KomiRes::ReadmeTr { full_name: full, res });
+            ui.request_repaint();
+        });
+    }
+
+    /// 翻译 Release 说明为中文并写入 komi.json 缓存（key = `full_name@tag`，分段翻译前 2400 字）
+    fn komi_translate_release(&mut self, ctx: &egui::Context, key: &str, text: &str) {
+        if text.trim().is_empty() {
+            return;
+        }
+        if text.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)) {
+            return;
+        }
+        if self.komi_file.release_translations.contains_key(key) || self.komi_rel_tr_busy.contains(key) {
+            return;
+        }
+        self.komi_rel_tr_busy.insert(key.to_string());
+        let tx = self.komi_res_tx.clone();
+        let k = key.to_string();
+        let body = text.to_string();
+        let ui = ctx.clone();
+        std::thread::spawn(move || {
+            let ag = komi::agent();
+            let res = komi::translate_release(&ag, &body);
+            let _ = tx.send(KomiRes::ReleaseTr { key: k, res });
             ui.request_repaint();
         });
     }
@@ -1827,7 +2055,7 @@ impl App {
                                     let resp = ui.add(
                                         egui::TextEdit::singleline(&mut self.komi_query)
                                             .frame(false)
-                                            .hint_text(reg("搜索 GitHub 仓库，回车确认…", 12.5, pal.muted))
+                                            .hint_text(hint("搜索 GitHub 仓库，回车确认…", &pal))
                                             .desired_width(210.0)
                                             .font(FontId::new(13.0, FontFamily::Proportional)),
                                     );
@@ -1844,7 +2072,7 @@ impl App {
                                 self.trigger_scan();
                             }
                             if button(ui, &pal, "新增条目", Btn::Ghost).clicked() {
-                                self.add_open = true;
+                                self.open_add();
                             }
                             if self.local_tab == LocalTab::Update && updatable > 0 {
                                 if button(ui, &pal, &format!("一键更新 ({})", updatable), Btn::Primary).clicked() {
@@ -1866,7 +2094,7 @@ impl App {
                                     ui.add(
                                         egui::TextEdit::singleline(&mut self.search)
                                             .frame(false)
-                                            .hint_text(reg("搜索软件 / winget ID / 描述…", 12.5, pal.muted))
+                                            .hint_text(hint("搜索软件 / winget ID / 描述…", &pal))
                                             .desired_width(220.0)
                                             .font(FontId::new(13.0, FontFamily::Proportional)),
                                     );
@@ -1992,6 +2220,8 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
             .unwrap_or_else(|| e.category.clone());
         let updatable = snap.updatable();
         let has_env = self.base.env_items.iter().any(|x| x.tool == e.id);
+        // 内置条目被本地修改覆盖：custom 副本与内置 id 相同
+        let is_override = e.custom && self.base.entries.iter().any(|b| b.id == e.id);
 
         egui::Frame::new()
             .fill(pal.panel)
@@ -2072,6 +2302,8 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                     }
                     if e.auto {
                         meta.push("自动发现".into());
+                    } else if is_override {
+                        meta.push("已修改".into());
                     } else if e.custom {
                         meta.push("自定义".into());
                     }
@@ -2157,7 +2389,20 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                 if has_env {
                     acts.push(("环境变量".into(), Btn::Ghost, 6, None));
                 }
-                if e.custom {
+                acts.push((
+                    "编辑".into(),
+                    Btn::Ghost,
+                    9,
+                    Some("修改名称、分类、安装方式与检测规则".into()),
+                ));
+                if is_override {
+                    acts.push((
+                        "还原".into(),
+                        Btn::Danger,
+                        7,
+                        Some("移除本地修改，恢复内置条目的默认设置".into()),
+                    ));
+                } else if e.custom {
                     acts.push(("删除".into(), Btn::Danger, 7, None));
                 }
 
@@ -2217,26 +2462,38 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                         self.view = View::Local;
                         self.local_tab = LocalTab::Env;
                     }
+                    Some(9) => {
+                        self.open_edit(e);
+                    }
                     Some(7) => {
-                        if e.auto && !e.winget.is_empty() {
-                            // 删除过的自动发现条目记入忽略名单：下次重新扫描不再自动加回
-                            let wq = e.winget.to_lowercase();
-                            if !self.custom.ignored.iter().any(|x| x.eq_ignore_ascii_case(&wq)) {
-                                self.custom.ignored.push(wq);
+                        if is_override {
+                            // 还原：删除本地覆盖副本，内置条目恢复默认
+                            self.custom.entries.retain(|x| x.id != e.id);
+                            self.save_custom();
+                            self.rebuild_entries();
+                            self.toast(format!("已还原默认条目：{}", e.name), ToastKind::Info);
+                            self.rescan_flag.store(true, Ordering::Relaxed);
+                        } else {
+                            if e.auto && !e.winget.is_empty() {
+                                // 删除过的自动发现条目记入忽略名单：下次重新扫描不再自动加回
+                                let wq = e.winget.to_lowercase();
+                                if !self.custom.ignored.iter().any(|x| x.eq_ignore_ascii_case(&wq)) {
+                                    self.custom.ignored.push(wq);
+                                }
                             }
+                            self.custom.entries.retain(|x| x.id != e.id);
+                            self.save_custom();
+                            self.rebuild_entries();
+                            self.toast(
+                                format!(
+                                    "已删除{}条目 {}（重新扫描不会再自动加回）",
+                                    if e.auto { "自动发现" } else { "自定义" },
+                                    e.name
+                                ),
+                                ToastKind::Info,
+                            );
+                            self.rescan_flag.store(true, Ordering::Relaxed);
                         }
-                        self.custom.entries.retain(|x| x.id != e.id);
-                        self.save_custom();
-                        self.rebuild_entries();
-                        self.toast(
-                            format!(
-                                "已删除{}条目 {}（重新扫描不会再自动加回）",
-                                if e.auto { "自动发现" } else { "自定义" },
-                                e.name
-                            ),
-                            ToastKind::Info,
-                        );
-                        self.rescan_flag.store(true, Ordering::Relaxed);
                     }
                     _ => {}
                 }
@@ -2556,7 +2813,7 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                 ui.add(
                     egui::TextEdit::multiline(&mut self.yunx_input)
                         .desired_rows(3)
-                        .hint_text("例如：https://pan.quark.cn/s/xxxx 提取码：abcd\n或：https://github.com/xxx/releases/download/v1.0/app-x64.exe")
+                        .hint_text(hint("例如：https://pan.quark.cn/s/xxxx 提取码：abcd\n或：https://github.com/xxx/releases/download/v1.0/app-x64.exe", &pal))
                         .desired_width(f32::INFINITY),
                 );
                 ui.add_space(4.0);
@@ -3085,74 +3342,285 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
         }
     }
 
-    // ------------------------------------------------------------------ 新增条目
+    // ------------------------------------------------------------------ 新增 / 编辑条目
+    fn open_add(&mut self) {
+        let keep = if self.categories.iter().any(|c| c.id == self.add.category) {
+            self.add.category.clone()
+        } else {
+            self.categories.first().map(|c| c.id.clone()).unwrap_or_default()
+        };
+        self.edit_id = None;
+        self.add = AddForm::default();
+        self.add.category = keep;
+        self.add_open = true;
+    }
+
+    fn open_edit(&mut self, e: &Entry) {
+        self.add = AddForm {
+            name: e.name.clone(),
+            category: e.category.clone(),
+            new_cat: String::new(),
+            winget: e.winget.clone(),
+            cmd: e.install_cmd.clone(),
+            github: e.github.clone(),
+            gh_asset: e.gh_asset.clone(),
+            download: e.download.clone(),
+            path: e.path.join("; "),
+            desc: e.desc.clone(),
+            match_re: e.match_re.clone(),
+            install_after: false,
+            optional: e.optional,
+            error: None,
+        };
+        self.edit_id = Some(e.id.clone());
+        self.add_open = true;
+    }
+
+    fn close_entry_form(&mut self) {
+        let keep = self.add.category.clone();
+        self.add_open = false;
+        self.edit_id = None;
+        self.add = AddForm::default();
+        if self.categories.iter().any(|c| c.id == keep) {
+            self.add.category = keep;
+        } else if let Some(c) = self.categories.first() {
+            self.add.category = c.id.clone();
+        }
+    }
+
     fn add_modal(&mut self, ctx: &egui::Context) {
         let pal = self.pal.clone();
         let cats = self.categories.clone();
-        egui::Modal::new(egui::Id::new("add_modal")).show(ctx, |ui| {
-            ui.set_width(560.0);
-            ui.label(bold("新增条目", 18.0, pal.text));
-            ui.add_space(8.0);
-            let mut submit = false;
-            let mut cancel = false;
-            ScrollArea::vertical().max_height(520.0).show(ui, |ui| {
-                field(ui, &pal, "名称 *", &mut self.add.name, "例如：Cursor / 我的内部工具");
-                ui.label(reg("分类", 11.5, pal.muted));
-                ui.horizontal(|ui| {
-                    let cur_name = cats
-                        .iter()
-                        .find(|c| c.id == self.add.category)
-                        .map(|c| c.name.clone())
-                        .unwrap_or_else(|| "选择分类".into());
-                    egui::ComboBox::from_id_salt("add_cat")
-                        .selected_text(reg(cur_name, 13.0, pal.text))
-                        .width(200.0)
-                        .show_ui(ui, |ui| {
-                            for c in &cats {
-                                ui.selectable_value(&mut self.add.category, c.id.clone(), c.name.clone());
-                            }
-                        });
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.add.new_cat)
-                            .hint_text("或新建分类")
-                            .desired_width(230.0),
-                    );
-                });
-                ui.add_space(4.0);
-                field(ui, &pal, "winget ID", &mut self.add.winget, "Anysphere.Cursor");
-                field(ui, &pal, "安装命令", &mut self.add.cmd, "winget install --id …");
-                field(ui, &pal, "GitHub 仓库", &mut self.add.github, "https://github.com/owner/repo");
-                field(ui, &pal, "资产文件名正则", &mut self.add.gh_asset, "x64-setup\\.exe$");
-                field(ui, &pal, "下载页 / 官网", &mut self.add.download, "https://…");
-                field(ui, &pal, "检测路径（分号分隔）", &mut self.add.path, "C:\\Program Files\\MyApp");
-                field(ui, &pal, "简介", &mut self.add.desc, "一句话说明");
-                ui.add(egui::Checkbox::new(&mut self.add.install_after, reg("保存后立即开始安装", 13.0, pal.text2)));
-            });
-            ui.add_space(4.0);
-            ui.separator();
+        let editing = self.edit_id.clone();
+        let origin = editing
+            .as_ref()
+            .and_then(|id| self.entries.iter().find(|e| &e.id == id).cloned());
+        let is_base = editing
+            .as_ref()
+            .map(|id| self.base.entries.iter().any(|b| &b.id == id))
+            .unwrap_or(false);
+        let is_auto = origin.as_ref().map(|e| e.auto).unwrap_or(false);
+        let already_override = origin.as_ref().map(|e| e.custom && is_base).unwrap_or(false);
+        let (title, subtitle): (&str, String) = match (&editing, &origin) {
+            (None, _) => ("新增条目", "添加到「本机软件」清单，支持一键安装、更新与已安装检测".into()),
+            (Some(_), Some(e)) if e.auto => ("编辑条目", "自动发现条目 · 修改保存在本地，重新扫描不会覆盖".into()),
+            (Some(_), Some(_)) if is_base && already_override => {
+                ("编辑条目", "内置条目 · 当前为本地修改版本，保存后更新修改，可随时「还原」为默认".into())
+            }
+            (Some(_), Some(_)) if is_base => ("编辑条目", "内置条目 · 保存后生成本地修改副本，可随时「还原」为默认".into()),
+            (Some(_), Some(_)) => ("编辑条目", "自定义条目 · 修改保存在本地".into()),
+            (Some(_), None) => ("编辑条目", "条目已不存在，可能已被删除".into()),
+        };
+        let mut submit = false;
+        let mut cancel = false;
+
+        let mr = egui::Modal::new(egui::Id::new("add_modal")).show(ctx, |ui| {
+            ui.set_width(720.0);
+
+            // ---------- 标题栏 ----------
             ui.horizontal(|ui| {
+                let (bg, fg) = if editing.is_some() {
+                    (pal.accent_bg, pal.accent)
+                } else {
+                    (pal.accent, pal.accent_text)
+                };
+                cat_chip(ui, if editing.is_some() { "编" } else { "＋" }, bg, fg, 38.0);
+                ui.add_space(4.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.label(bold(title, 20.0, pal.text));
+                    ui.label(reg(subtitle.clone(), 12.0, pal.muted));
+                });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if button(ui, &pal, "保存条目", Btn::Primary).clicked() {
-                        submit = true;
-                    }
-                    if button(ui, &pal, "取消", Btn::Ghost).clicked() {
+                    let b = egui::Button::new(bold("×", 18.0, pal.muted))
+                        .fill(Color32::TRANSPARENT)
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(6))
+                        .min_size(Vec2::splat(30.0));
+                    if ui.add(b).on_hover_text("关闭（不保存）").clicked() {
                         cancel = true;
                     }
                 });
             });
-            if cancel {
-                self.add_open = false;
-            }
-            if submit {
-                if let Err(e) = self.save_add() {
-                    self.toast(e, ToastKind::Err);
-                }
-            }
+            ui.add_space(12.0);
+
+            // ---------- 表单区：三张分组卡片，固定高度滚动 ----------
+            ScrollArea::vertical()
+                .id_salt("add_form_scroll")
+                .auto_shrink([false, false])
+                .max_height(500.0)
+                .show(ui, |ui| {
+                    ui.set_width((ui.available_width() - 8.0).max(300.0));
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 10.0;
+
+                        form_section(ui, &pal, "1", "基本信息", "名称必填；分类决定条目在左侧导航中的归属", |ui| {
+                            form_cols(ui, 12.0, 1, |ui, _, w| {
+                                form_field(ui, &pal, "名称", true, w, &mut self.add.name, "例如：Cursor / 我的内部工具");
+                            });
+                            form_cols(ui, 12.0, 2, |ui, i, w| {
+                                if i == 0 {
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 4.0;
+                                        form_label(ui, &pal, "分类", false);
+                                        let cur_name = cats
+                                            .iter()
+                                            .find(|c| c.id == self.add.category)
+                                            .map(|c| c.name.clone())
+                                            .unwrap_or_else(|| "选择分类".into());
+                                        ui.allocate_ui_with_layout(
+                                            Vec2::new(w, 34.0),
+                                            Layout::left_to_right(Align::Center),
+                                            |ui| {
+                                                ui.set_width(w);
+                                                egui::ComboBox::from_id_salt("add_cat")
+                                                    .selected_text(reg(cur_name, 13.5, pal.text))
+                                                    .width(w)
+                                                    .show_ui(ui, |ui| {
+                                                        for c in &cats {
+                                                            ui.selectable_value(
+                                                                &mut self.add.category,
+                                                                c.id.clone(),
+                                                                c.name.clone(),
+                                                            );
+                                                        }
+                                                    });
+                                            },
+                                        );
+                                    });
+                                } else {
+                                    form_field(ui, &pal, "或新建分类", false, w, &mut self.add.new_cat, "选填，填写后优先新建分类");
+                                }
+                            });
+                            form_cols(ui, 12.0, 1, |ui, _, w| {
+                                form_field(ui, &pal, "简介", false, w, &mut self.add.desc, "一句话说明用途，显示在软件卡片上");
+                            });
+                        });
+
+                        form_section(
+                            ui,
+                            &pal,
+                            "2",
+                            "安装与下载",
+                            "至少填写一项；安装时按 winget → 安装命令 → GitHub → 下载页 的顺序生效",
+                            |ui| {
+                                form_cols(ui, 12.0, 2, |ui, i, w| match i {
+                                    0 => form_field(ui, &pal, "winget ID", false, w, &mut self.add.winget, "Anysphere.Cursor"),
+                                    _ => form_field(ui, &pal, "安装命令", false, w, &mut self.add.cmd, "winget install --id …"),
+                                });
+                                form_cols(ui, 12.0, 2, |ui, i, w| match i {
+                                    0 => form_field(ui, &pal, "GitHub 仓库", false, w, &mut self.add.github, "https://github.com/owner/repo"),
+                                    _ => form_field(ui, &pal, "资产文件名正则", false, w, &mut self.add.gh_asset, "x64-setup\\.exe$"),
+                                });
+                                form_cols(ui, 12.0, 1, |ui, _, w| {
+                                    form_field(ui, &pal, "下载页 / 官网", false, w, &mut self.add.download, "https://…");
+                                });
+                            },
+                        );
+
+                        form_section(
+                            ui,
+                            &pal,
+                            "3",
+                            "本机检测",
+                            "命中任意一项即视为已安装；编辑内置条目时请保留下方的检测规则",
+                            |ui| {
+                                form_cols(ui, 12.0, 1, |ui, _, w| {
+                                    form_field(ui, &pal, "检测路径（分号分隔）", false, w, &mut self.add.path, "C:\\Program Files\\MyApp");
+                                });
+                                form_cols(ui, 12.0, 1, |ui, _, w| {
+                                    form_field(
+                                        ui,
+                                        &pal,
+                                        "名称匹配正则",
+                                        false,
+                                        w,
+                                        &mut self.add.match_re,
+                                        "可选，如 ^Cursor\\b（匹配注册表 / winget 显示名）",
+                                    );
+                                });
+                            },
+                        );
+
+                        if editing.is_none() {
+                            egui::Frame::new()
+                                .fill(pal.panel)
+                                .stroke(Stroke::new(1.0, pal.border))
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(Margin::symmetric(14, 10))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = 2.0;
+                                            ui.label(bold("保存后立即开始安装", 13.5, pal.text));
+                                            ui.label(reg("保存后自动按安装方式把该条目加入任务队列", 11.5, pal.muted));
+                                        });
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            toggle_switch(ui, &pal, &mut self.add.install_after);
+                                        });
+                                    });
+                                });
+                        }
+                    });
+                });
+
+            ui.add_space(10.0);
+            // ---------- 底部栏：左状态 / 行内校验错误，右操作按钮 ----------
+            egui::Frame::new()
+                .fill(pal.panel_hover)
+                .stroke(Stroke::new(1.0, pal.border))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(Margin::symmetric(14, 8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        if let Some(err) = self.add.error.clone() {
+                            pill(ui, "无法保存", pal.danger_bg, pal.danger);
+                            ui.label(reg(err, 12.0, pal.danger));
+                        } else if let Some(id) = &editing {
+                            let tag = if is_auto {
+                                "自动发现条目"
+                            } else if is_base && already_override {
+                                "内置条目 · 已修改"
+                            } else if is_base {
+                                "内置条目"
+                            } else {
+                                "自定义条目"
+                            };
+                            pill(ui, tag, pal.accent_bg, pal.accent);
+                            ui.label(mono(format!("ID {}", id), 11.5, pal.muted));
+                        } else {
+                            ui.label(reg("带 * 为必填；其余选填，但至少填写一种安装方式或检测路径", 11.5, pal.muted));
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            let save_label = if editing.is_some() { "保存修改" } else { "保存条目" };
+                            if button_w(ui, &pal, save_label, Btn::Primary, 108.0).clicked() {
+                                submit = true;
+                            }
+                            if button_w(ui, &pal, "取消", Btn::Ghost, 72.0).clicked() {
+                                cancel = true;
+                            }
+                        });
+                    });
+                });
         });
+        if mr.should_close() {
+            cancel = true;
+        }
+        if cancel {
+            self.close_entry_form();
+        } else if submit {
+            self.add.error = None;
+            let res = if self.edit_id.is_some() { self.save_edit() } else { self.save_add() };
+            if let Err(e) = res {
+                self.add.error = Some(e);
+            }
+        }
     }
 
-    fn save_add(&mut self) -> Result<(), String> {
-        let f = self.add.clone();
+    fn validate_form(f: &AddForm) -> Result<String, String> {
         let name = f.name.trim().to_string();
         if name.is_empty() {
             return Err("请填写名称".into());
@@ -3161,11 +3629,19 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
             || !f.cmd.trim().is_empty()
             || !f.github.trim().is_empty()
             || !f.download.trim().is_empty()
-            || !f.path.trim().is_empty();
+            || !f.path.trim().is_empty()
+            || !f.match_re.trim().is_empty();
         if !has_way {
             return Err("至少填写一种安装/下载方式或检测路径".into());
         }
-        // 分类
+        if !f.match_re.trim().is_empty() && regex::RegexBuilder::new(f.match_re.trim()).build().is_err() {
+            return Err("名称匹配正则无效，请检查括号与转义".into());
+        }
+        Ok(name)
+    }
+
+    /// 解析表单分类：填写了「新建分类」则优先新建并返回新分类 id
+    fn resolve_form_category(&mut self, f: &AddForm) -> String {
         let mut cat_id = f.category.clone();
         if !f.new_cat.trim().is_empty() {
             let cname = f.new_cat.trim().to_string();
@@ -3183,6 +3659,13 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                 cat_id = c.id.clone();
             }
         }
+        cat_id
+    }
+
+    fn save_add(&mut self) -> Result<(), String> {
+        let f = self.add.clone();
+        let name = Self::validate_form(&f)?;
+        let cat_id = self.resolve_form_category(&f);
         let mut id = format!("custom-{}", util::now_secs());
         while self.entries.iter().any(|e| e.id == id) {
             id.push('x');
@@ -3194,7 +3677,7 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
             desc: f.desc.trim().to_string(),
             winget: f.winget.trim().to_string(),
             download: f.download.trim().to_string(),
-            match_re: String::new(),
+            match_re: f.match_re.trim().to_string(),
             path: f
                 .path
                 .split(';')
@@ -3205,7 +3688,7 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
             custom: true,
             auto: false,
             github: f.github.trim().to_string(),
-            gh_asset: f.gh_asset.clone(),
+            gh_asset: f.gh_asset.trim().to_string(),
             snap: Snap::default(),
             install_cmd: f.cmd.trim().to_string(),
         };
@@ -3213,14 +3696,58 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
         self.custom.entries.push(e.clone());
         self.save_custom();
         self.rebuild_entries();
-        self.add = AddForm::default();
+        self.close_entry_form();
         self.add.category = cat_id;
-        self.add_open = false;
         self.toast(format!("已新增条目：{}", e.name), ToastKind::Ok);
         self.rescan_flag.store(true, Ordering::Relaxed);
         if install_after {
             self.submit_install(&e);
         }
+        Ok(())
+    }
+
+    fn save_edit(&mut self) -> Result<(), String> {
+        let Some(edit_id) = self.edit_id.clone() else {
+            return self.save_add();
+        };
+        let f = self.add.clone();
+        let name = Self::validate_form(&f)?;
+        let orig = self
+            .entries
+            .iter()
+            .find(|e| e.id == edit_id)
+            .cloned()
+            .ok_or_else(|| "条目不存在，可能已被删除".to_string())?;
+        let cat_id = self.resolve_form_category(&f);
+        let mut e = orig;
+        e.name = name;
+        e.category = cat_id;
+        e.desc = f.desc.trim().to_string();
+        e.winget = f.winget.trim().to_string();
+        e.install_cmd = f.cmd.trim().to_string();
+        e.github = f.github.trim().to_string();
+        e.gh_asset = f.gh_asset.trim().to_string();
+        e.download = f.download.trim().to_string();
+        e.match_re = f.match_re.trim().to_string();
+        e.path = f
+            .path
+            .split(';')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        e.optional = f.optional;
+        e.custom = true;
+        // 已有本地副本（自定义 / 自动发现 / 之前改过的内置条目）→ 原地更新；内置条目首次修改 → 追加覆盖副本
+        if let Some(pos) = self.custom.entries.iter().position(|x| x.id == e.id) {
+            self.custom.entries[pos] = e.clone();
+        } else {
+            self.custom.entries.push(e.clone());
+        }
+        self.save_custom();
+        self.rebuild_entries();
+        self.close_entry_form();
+        self.toast(format!("已保存修改：{}", e.name), ToastKind::Ok);
+        self.rescan_flag.store(true, Ordering::Relaxed);
         Ok(())
     }
 
@@ -3262,15 +3789,16 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(Margin::same(8))
                     .show(ui, |ui| {
-                        ui.set_width(156.0);
+                        ui.set_width(168.0);
                         ui.set_height(body_h - 16.0);
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 4.0;
-                            let tabs: [(SettingsTab, &str, &str); 4] = [
-                                (SettingsTab::Appearance, "外", "外观"),
-                                (SettingsTab::Download, "下", "下载与加速"),
-                                (SettingsTab::Repo, "新", "项目与更新"),
-                                (SettingsTab::Rescan, "扫", "重新扫描"),
+                            let tabs: [(SettingsTab, &str, &str); 5] = [
+                                (SettingsTab::Appearance, "外", "外观与行为"),
+                                (SettingsTab::Download, "下", "下载与网络"),
+                                (SettingsTab::Komi, "K", "Komi 商店"),
+                                (SettingsTab::Repo, "新", "更新与项目"),
+                                (SettingsTab::Rescan, "扫", "本机扫描"),
                             ];
                             let has_new = self.update_state.newer().is_some();
                             for (tab, icon, title) in tabs {
@@ -3297,6 +3825,7 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                             match self.settings_tab {
                                 SettingsTab::Appearance => self.settings_tab_appearance(ctx, ui, &pal),
                                 SettingsTab::Download => self.settings_tab_download(ui, &pal),
+                                SettingsTab::Komi => self.settings_tab_komi(ui, &pal),
                                 SettingsTab::Repo => self.settings_tab_repo(ctx, ui, &pal),
                                 SettingsTab::Rescan => self.settings_tab_rescan(ui, &pal),
                             }
@@ -3550,9 +4079,54 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
         });
     }
 
-    // ---------- 设置 · 页签：项目与更新 ----------
+    // ---------- 设置 · 页签：Komi 商店 ----------
+    fn settings_tab_komi(&mut self, ui: &mut Ui, pal: &Palette) {
+        section_title(ui, pal, "翻译");
+        settings_card(ui, pal, |ui| {
+            if setting_row(
+                ui,
+                pal,
+                "自动翻译 Komi 简介、RELEASE 与 README",
+                "打开 Komi 仓库详情时，自动把英文简介、最新 Release 说明与 README 译为中文；关闭后也可在详情页点按钮手动翻译",
+                |ui| toggle_switch(ui, pal, &mut self.settings.auto_translate_komi),
+            ) {
+                self.settings.dirty = true;
+            }
+        });
+
+        section_title(ui, pal, "GitHub 访问");
+        settings_card(ui, pal, |ui| {
+            let has = !self.settings.github_token.trim().is_empty();
+            ui.label(reg(
+                "可选。填写后 Star / 取消 Star、读取仓库信息走 GitHub 官方接口，配额更高、更稳定；不填也能用（匿名配额较低）。",
+                11.5,
+                pal.muted,
+            ));
+            ui.add_space(4.0);
+            egui::CollapsingHeader::new(reg(
+                format!("高级 · GitHub 令牌（{}）", if has { "已填写" } else { "可选，未填写" }),
+                12.5,
+                pal.text2,
+            ))
+            .id_salt("gh_token_collapse")
+            .default_open(has)
+            .show(ui, |ui| {
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.settings.github_token)
+                        .password(true)
+                        .hint_text(hint("github.com → Settings → Developer settings → Fine-grained tokens（无需任何权限）", &pal))
+                        .desired_width(f32::INFINITY),
+                );
+                if r.changed() {
+                    self.settings.dirty = true;
+                }
+            });
+        });
+    }
+
+    // ---------- 设置 · 页签：更新与项目 ----------
     fn settings_tab_repo(&mut self, ctx: &egui::Context, ui: &mut Ui, pal: &Palette) {
-        section_title(ui, pal, "项目与更新");
+        section_title(ui, pal, "藏器版本与更新");
         settings_card(ui, pal, |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
@@ -3612,6 +4186,23 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                                     pal.muted,
                                 ));
                             }
+                            // 有新版本时：直接展示该版本的更新内容（Markdown 轻量渲染，可滚动）
+                            if selfupdate::is_newer(&info.version, VERSION) {
+                                let notes = release_notes_of(&info.body);
+                                ui.add_space(4.0);
+                                if notes.trim().is_empty() {
+                                    ui.label(reg("该版本暂无更新说明，可点右上角「查看新版」打开发布页。", 11.5, pal.muted));
+                                } else {
+                                    ui.label(bold("更新内容", 12.5, pal.text));
+                                    let shown = md_preview(&notes);
+                                    ScrollArea::vertical()
+                                        .id_salt("settings_update_notes")
+                                        .max_height(150.0)
+                                        .show(ui, |ui| {
+                                            ui.add(egui::Label::new(reg(shown, 12.0, pal.text2)).wrap());
+                                        });
+                                }
+                            }
                         });
                 }
                 UpdateState::Done(Err(e)) if e.contains("尚无") => {
@@ -3645,6 +4236,7 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
             }
         });
 
+        section_title(ui, pal, "Gitee 访问（进阶）");
         settings_card(ui, pal, |ui| {
             let has = !self.settings.gitee_token.trim().is_empty();
             egui::CollapsingHeader::new(reg(
@@ -3655,44 +4247,15 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
             .id_salt("token_collapse")
             .default_open(has)
             .show(ui, |ui| {
+                ui.label(reg(
+                    "可选。用于提高 Gitee API 的调用配额（检查新版、读取 Release 说明）；不填也能正常检查更新。",
+                    11.5,
+                    pal.muted,
+                ));
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut self.settings.gitee_token)
                         .password(true)
-                        .hint_text("gitee.com → 设置 → 安全设置 → 私人令牌")
-                        .desired_width(f32::INFINITY),
-                );
-                if r.changed() {
-                    self.settings.dirty = true;
-                }
-            });
-        });
-
-        settings_card(ui, pal, |ui| {
-            if setting_row(
-                ui,
-                pal,
-                "自动翻译 Komi 简介与 README",
-                "自动将 Komi 英文简介与 README 译为中文",
-                |ui| toggle_switch(ui, pal, &mut self.settings.auto_translate_komi),
-            ) {
-                self.settings.dirty = true;
-            }
-        });
-
-        settings_card(ui, pal, |ui| {
-            let has = !self.settings.github_token.trim().is_empty();
-            egui::CollapsingHeader::new(reg(
-                format!("高级 · GitHub 令牌（{}）", if has { "已填写" } else { "可选，未填写" }),
-                12.5,
-                pal.text2,
-            ))
-            .id_salt("gh_token_collapse")
-            .default_open(has)
-            .show(ui, |ui| {
-                let r = ui.add(
-                    egui::TextEdit::singleline(&mut self.settings.github_token)
-                        .password(true)
-                        .hint_text("github.com → Settings → Developer settings → Fine-grained tokens（无需任何权限）")
+                        .hint_text(hint("gitee.com → 设置 → 安全设置 → 私人令牌", &pal))
                         .desired_width(f32::INFINITY),
                 );
                 if r.changed() {
@@ -3702,9 +4265,9 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
         });
     }
 
-    // ---------- 设置 · 页签：重新扫描 ----------
+    // ---------- 设置 · 页签：本机扫描 ----------
     fn settings_tab_rescan(&mut self, ui: &mut Ui, pal: &Palette) {
-        section_title(ui, pal, "重新扫描与自动发现");
+        section_title(ui, pal, "本机扫描与自动发现");
         settings_card(ui, pal, |ui| {
             if setting_row(
                 ui,
@@ -3775,18 +4338,23 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                 ui.label(reg(info.name.clone(), 13.0, pal.text2));
             }
             ui.add_space(8.0);
-            if info.body.trim().is_empty() {
+            let notes = release_notes_of(&info.body);
+            if notes.trim().is_empty() {
                 ui.label(reg("该版本没有填写更新说明，可打开发布页查看详情。", 12.5, pal.muted));
             } else {
-                ui.label(bold("更新说明", 13.0, pal.text));
+                ui.horizontal(|ui| {
+                    ui.label(bold("更新内容", 13.0, pal.text));
+                    ui.label(reg(format!("v{} 更新说明", info.version), 11.5, pal.muted));
+                });
                 egui::Frame::new()
                     .fill(pal.panel_hover)
                     .corner_radius(CornerRadius::same(6))
                     .inner_margin(Margin::same(10))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ScrollArea::vertical().max_height(170.0).show(ui, |ui| {
-                            ui.label(reg(info.body.trim().to_string(), 12.5, pal.text2));
+                        let shown = md_preview(&notes);
+                        ScrollArea::vertical().max_height(230.0).id_salt("update_notes_scroll").show(ui, |ui| {
+                            ui.add(egui::Label::new(reg(shown, 12.5, pal.text2)).wrap());
                         });
                     });
             }
@@ -4215,7 +4783,37 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                     });
                 });
                 ui.add_space(10.0);
-                ui.label(bold("最新 Release", 14.0, pal.text));
+                let rel_key = format!("{}@{}", repo.full_name, rel.display_ver());
+                let rel_busy = self.komi_rel_tr_busy.contains(&rel_key);
+                let rel_has_tr = self.komi_file.release_translations.contains_key(&rel_key);
+                let rel_showing_tr = rel_has_tr && !self.komi_rel_orig.contains(&rel_key);
+                let rel_label = if rel_busy {
+                    "翻译中…"
+                } else if rel_showing_tr {
+                    "显示原文"
+                } else if rel_has_tr {
+                    "显示译文"
+                } else {
+                    "翻译 RELEASE"
+                };
+                let has_rel_body = !rel.body.trim().is_empty();
+                let mut rel_toggle = false;
+                ui.horizontal(|ui| {
+                    ui.label(bold("最新 Release", 14.0, pal.text));
+                    if rel_showing_tr {
+                        pill(ui, "中文", pal.accent_bg, pal.accent);
+                    }
+                    if rel_busy {
+                        pill(ui, "翻译中", pal.sky_bg, pal.sky);
+                    }
+                    if has_rel_body {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if button(ui, pal, rel_label, Btn::Ghost).clicked() && !rel_busy {
+                                rel_toggle = true;
+                            }
+                        });
+                    }
+                });
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     pill(ui, &format!("v{}", rel.display_ver().trim_start_matches('v')), pal.accent_bg, pal.accent);
@@ -4233,19 +4831,44 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                         }
                     });
                 });
-                if !rel.body.trim().is_empty() {
+                if has_rel_body {
                     ui.add_space(4.0);
+                    // 设置里开启「自动翻译」后：自动翻译 Release 说明（幂等，已有缓存/翻译中会跳过）
+                    if self.settings.auto_translate_komi && !rel_has_tr && !rel_busy {
+                        self.komi_translate_release(ctx, &rel_key, &rel.body);
+                    }
+                    let rel_text = if rel_showing_tr {
+                        self.komi_file
+                            .release_translations
+                            .get(&rel_key)
+                            .cloned()
+                            .unwrap_or_else(|| rel.body.clone())
+                    } else {
+                        rel.body.clone()
+                    };
+                    let rel_shown = md_preview(&rel_text);
                     egui::Frame::new()
                         .fill(pal.panel_hover)
                         .corner_radius(CornerRadius::same(6))
                         .inner_margin(Margin::same(10))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            let full_body: String = rel.body.trim().chars().take(12000).collect();
                             ScrollArea::vertical().max_height(360.0).id_salt("komi_rel_body").show(ui, |ui| {
-                                ui.add(egui::Label::new(reg(full_body, 12.0, pal.text2)).wrap());
+                                ui.add(egui::Label::new(reg(rel_shown, 12.0, pal.text2)).wrap());
                             });
                         });
+                }
+                if rel_toggle {
+                    if rel_has_tr {
+                        if rel_showing_tr {
+                            self.komi_rel_orig.insert(rel_key.clone());
+                        } else {
+                            self.komi_rel_orig.remove(&rel_key);
+                        }
+                    } else {
+                        let body = rel.body.clone();
+                        self.komi_translate_release(ctx, &rel_key, &body);
+                    }
                 }
                 } else {
                     ui.label(reg("该仓库还没有发布任何 Release。", 12.0, pal.muted));
@@ -4443,7 +5066,7 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                         ui.add(
                             egui::TextEdit::multiline(&mut self.pan_cookie_edit)
                                 .desired_rows(3)
-                                .hint_text(format!("粘贴{} Cookie…", p.label))
+                                .hint_text(hint(format!("粘贴{} Cookie…", p.label), &pal))
                                 .desired_width(f32::INFINITY),
                         );
                         ui.add_space(6.0);
@@ -4915,7 +5538,9 @@ fn md_preview(md: &str) -> String {
         if t.starts_with("</") || t.starts_with("<div") || t.starts_with("<a ") {
             continue;
         }
-        let clean = strip_html_tags(t);
+        let raw = strip_html_tags(t);
+        let is_heading = raw.trim_start().starts_with('#');
+        let clean = md_plain(&raw);
         if clean.trim().is_empty() || matches!(clean.trim(), "." | ":" | "-" | "·" | "•") {
             blank += 1;
             if blank <= 1 && !out.is_empty() {
@@ -4924,13 +5549,55 @@ fn md_preview(md: &str) -> String {
             continue;
         }
         blank = 0;
-        out.push(clean);
+        // 标题行前后各留一个空行，读起来更像分节
+        if is_heading && !out.is_empty() && !out.last().map(|s| s.is_empty()).unwrap_or(true) {
+            out.push(String::new());
+        }
+        out.push(clean.clone());
+        if is_heading {
+            out.push(String::new());
+        }
         if out.len() > 420 {
-            out.push("…（README 较长，仅预览前 420 行，完整内容请在 GitHub 查看）".into());
+            out.push("…（内容较长，仅预览前 420 行，完整内容请查看原文）".into());
             break;
         }
     }
     out.join("\n")
+}
+
+/// 从 Release 正文里提炼「更新说明」部分：优先取 `### 更新说明` 小节（去掉下载/安装说明等噪音），
+/// 没有该小节时退回整段正文。
+fn release_notes_of(body: &str) -> String {
+    let b = body.trim();
+    if let Some(pos) = b.find("### 更新说明") {
+        let rest = &b[pos + "### 更新说明".len()..];
+        let end = rest
+            .match_indices("\n## ")
+            .chain(rest.match_indices("\n### "))
+            .map(|(i, _)| i)
+            .min()
+            .unwrap_or(rest.len());
+        let s = rest[..end].trim();
+        if !s.is_empty() {
+            return s.to_string();
+        }
+    }
+    b.to_string()
+}
+
+/// Markdown 行内样式转纯文本：去掉标题井号、加粗/斜体标记、行内代码反引号，链接 [文字](url) 只留文字
+fn md_plain(s: &str) -> String {
+    let mut t = s.trim().trim_start_matches('#').trim().to_string();
+    t = t.replace("**", "").replace("__", "").replace('`', "");
+    while let Some(a) = t.find('[') {
+        let Some(b) = t[a..].find("](") else { break };
+        let b = a + b;
+        let Some(c) = t[b..].find(')') else { break };
+        let c = b + c;
+        let label = t[a + 1..b].to_string();
+        t.replace_range(a..=c, &label);
+    }
+    t.trim().to_string()
 }
 
 fn strip_html_tags(s: &str) -> String {
@@ -5360,11 +6027,66 @@ fn workspace_tab(ui: &mut Ui, pal: &Palette, icon: Option<&egui::TextureHandle>,
     resp.clicked()
 }
 
-/// 轻量指标条：无卡片底色，靠 2px 竖线 + 数字建立层次
-fn field(ui: &mut Ui, pal: &Palette, label: &str, value: &mut String, hint: &str) {
-    ui.label(reg(label, 11.5, pal.muted));
-    ui.add(egui::TextEdit::singleline(value).hint_text(hint).desired_width(f32::INFINITY));
-    ui.add_space(4.0);
+/// 表单分组卡片：标题（编号徽标 + 标题 + 一行说明）与内容区，统一描边/圆角/内边距
+fn form_section(ui: &mut Ui, pal: &Palette, num: &str, title: &str, desc: &str, add: impl FnOnce(&mut Ui)) {
+    egui::Frame::new()
+        .fill(pal.panel)
+        .stroke(Stroke::new(1.0, pal.border))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::same(14))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                cat_chip(ui, num, pal.accent_bg, pal.accent, 22.0);
+                ui.label(bold(title, 14.0, pal.text));
+                ui.label(reg(desc, 11.5, pal.muted));
+            });
+            ui.add_space(10.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 10.0;
+                add(ui);
+            });
+        });
+}
+
+/// 等宽多列表单行：每列固定宽度，高度由内容决定（单行字段与下拉框可对齐）
+fn form_cols(ui: &mut Ui, gap: f32, cols: usize, mut add: impl FnMut(&mut Ui, usize, f32)) {
+    let total = ui.available_width();
+    let col_w = ((total - gap * (cols.saturating_sub(1)) as f32) / cols as f32).floor();
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        for i in 0..cols {
+            ui.allocate_ui_with_layout(Vec2::new(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(col_w);
+                add(ui, i, col_w);
+            });
+        }
+    });
+}
+
+fn form_label(ui: &mut Ui, pal: &Palette, label: &str, required: bool) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        ui.label(reg(label, 12.0, pal.text2));
+        if required {
+            ui.label(reg("*", 12.0, pal.danger));
+        }
+    });
+}
+
+/// 统一规格的表单输入框：宽 w × 高 34，输入文字 13.5 常规字体，占位提示用独立「hint」字体族
+fn form_field(ui: &mut Ui, pal: &Palette, label: &str, required: bool, w: f32, value: &mut String, placeholder: &str) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        form_label(ui, pal, label, required);
+        let edit = egui::TextEdit::singleline(value)
+            .hint_text(hint(placeholder, pal))
+            .desired_width(w)
+            .font(FontId::new(13.5, FontFamily::Proportional))
+            .margin(Margin::symmetric(9, 6));
+        ui.add_sized([w, 34.0], edit);
+    });
 }
 
     /// 关闭确认弹窗：最小化（后台继续运行）/ 退出程序 / 取消
@@ -5440,6 +6162,40 @@ fn field(ui: &mut Ui, pal: &Palette, label: &str, value: &mut String, hint: &str
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // 调试截图：延迟后请求一帧截图，收到后保存 PNG 并退出（用于在锁屏/远程会话下做界面回归截图）
+        if let Some(path) = self.shot_path.clone() {
+            if self.shot_requested {
+                let img = ctx.input(|i| {
+                    i.events.iter().find_map(|e| match e {
+                        egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                        _ => None,
+                    })
+                });
+                if let Some(img) = img {
+                    let (w, h) = (img.size[0], img.size[1]);
+                    let mut buf = Vec::with_capacity(w * h * 4);
+                    for c in &img.pixels {
+                        buf.extend_from_slice(&c.to_array());
+                    }
+                    let _ = image::save_buffer(&path, &buf, w as u32, h as u32, image::ColorType::Rgba8);
+                    std::process::exit(0);
+                }
+            } else {
+                let due = match self.shot_at {
+                    Some(t) => t,
+                    None => {
+                        let t = Instant::now() + Duration::from_millis(self.shot_delay_ms);
+                        self.shot_at = Some(t);
+                        t
+                    }
+                };
+                if Instant::now() >= due {
+                    self.shot_requested = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+                }
+            }
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
         // 0) Windows 托盘 / 系统菜单的「退出」「打开」请求
         #[cfg(windows)]
         {
@@ -5621,6 +6377,17 @@ impl eframe::App for App {
                         Err(e) => self.toast(format!("README 翻译失败：{}", e), ToastKind::Err),
                     }
                 }
+                KomiRes::ReleaseTr { key, res } => {
+                    self.komi_rel_tr_busy.remove(&key);
+                    match res {
+                        Ok(text) => {
+                            self.komi_rel_orig.remove(&key);
+                            self.komi_file.release_translations.insert(key.clone(), text);
+                            komi::save(&self.komi_file);
+                        }
+                        Err(e) => self.toast(format!("RELEASE 翻译失败：{}", e), ToastKind::Err),
+                    }
+                }
                 KomiRes::StarStatus { full_name, res } => {
                     if let Ok(b) = res {
                         self.komi_starred.insert(full_name, b);
@@ -5766,6 +6533,7 @@ impl eframe::App for App {
             || self.komi_more_loading
             || !self.komi_busy.is_empty()
             || !self.komi_tr_busy.is_empty()
+            || !self.komi_rel_tr_busy.is_empty()
             || self.komi_star_busy
             || matches!(self.komi_detail, Some((_, KomiDetailState::Loading)))
             || matches!(self.yunx_state, YunxUi::Parsing(_))

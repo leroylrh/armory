@@ -2865,7 +2865,7 @@ dependencies = [
 
 [[package]]
 name = "software-hub"
-version = "1.18.5"
+version = "1.18.6"
 dependencies = [
  "eframe",
  "image",

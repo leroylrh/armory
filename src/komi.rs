@@ -74,6 +74,8 @@ pub struct KomiFile {
     pub favorites: Vec<Repo>,
     /// README 中文翻译缓存：full_name -> 译文（仅前若干字的预览译文）
     pub readme_translations: std::collections::HashMap<String, String>,
+    /// Release 说明中文翻译缓存：`full_name@tag` -> 译文
+    pub release_translations: std::collections::HashMap<String, String>,
 }
 
 /// 查询某仓库是否已被当前 GitHub 账号 Star（需令牌）：204 = 已 Star，404 = 未 Star
@@ -159,15 +161,24 @@ pub fn translate(agent: &ureq::Agent, text: &str) -> Result<String, String> {
 
 /// 把 README 分段翻译为中文：按行聚合为 ≤420 字的小段依次调用 MyMemory，最多翻译前 2400 字
 pub fn translate_readme(agent: &ureq::Agent, text: &str) -> Result<String, String> {
+    translate_md(agent, text, "README", 2400)
+}
+
+/// 把 Release 说明分段翻译为中文（与 README 同一套分段逻辑，最多前 2400 字）
+pub fn translate_release(agent: &ureq::Agent, text: &str) -> Result<String, String> {
+    translate_md(agent, text, "RELEASE", 2400)
+}
+
+fn translate_md(agent: &ureq::Agent, text: &str, kind: &str, max_chars: usize) -> Result<String, String> {
     let t = text.trim();
     if t.is_empty() {
-        return Err("没有可翻译的 README".into());
+        return Err(format!("没有可翻译的 {}", kind));
     }
     if t.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)) {
         return Ok(t.to_string());
     }
-    const MAX_CHARS: usize = 2400;
     const CHUNK: usize = 420;
+    let max_chars = max_chars;
     let mut out = String::new();
     let mut buf = String::new();
     let mut used = 0usize;
@@ -188,7 +199,7 @@ pub fn translate_readme(agent: &ureq::Agent, text: &str) -> Result<String, Strin
     for line in t.lines() {
         let line = line.trim_end();
         let lc = line.chars().count();
-        if used + lc > MAX_CHARS {
+        if used + lc > max_chars {
             truncated = true;
             break;
         }
@@ -204,8 +215,8 @@ pub fn translate_readme(agent: &ureq::Agent, text: &str) -> Result<String, Strin
     flush(&mut buf, &mut out)?;
     if truncated {
         out.push_str(&format!(
-            "\n…（README 较长，仅翻译了前 {} 字，完整内容请查看原文或 GitHub）",
-            MAX_CHARS
+            "\n…（{} 较长，仅翻译了前 {} 字，完整内容请查看原文或 GitHub）",
+            kind, max_chars
         ));
     }
     Ok(out)

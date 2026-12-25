@@ -90,6 +90,27 @@ def asset_files(ver):
     return [os.path.join(DIST, n) for n in names if os.path.isfile(os.path.join(DIST, n))]
 
 
+def notes_from_readme(ver):
+    """从 README.md 里提取该版本的「## v<ver> ...」小节作为更新说明（比 git 一行日志更详细）。"""
+    try:
+        with io.open(os.path.join(ROOT, "README.md"), encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except Exception:
+        return ""
+    out, inside = [], False
+    pat = re.compile(r"^##\s+v" + re.escape(ver) + r"\b")
+    for ln in lines:
+        if ln.startswith("## "):
+            if inside:
+                break
+            if pat.match(ln):
+                inside = True
+                continue
+        if inside:
+            out.append(ln)
+    return "\n".join(out).strip()
+
+
 def notes_from_git():
     try:
         out = subprocess.run(
@@ -113,7 +134,7 @@ def build_body(ver, assets):
         key = ".msi" if n.endswith(".msi") else ("Setup" if "Setup" in n else "便携")
         lines.append(f"- **{n}**（{mb:.2f} MB）— {desc[key]}")
     lines += ["", "> 已安装 1.2.0 及以上版本的用户：在应用内点「检查新版」，发现新版本后会弹窗并支持多线程下载安装。", ""]
-    git_notes = notes_from_git()
+    git_notes = notes_from_readme(ver) or notes_from_git()
     if git_notes:
         lines += ["### 更新说明", "", git_notes, ""]
     return "\n".join(lines)
@@ -195,7 +216,19 @@ def main():
             die("创建 Release 失败 → " + api_err(code, rel))
         print(f"Release 已创建: id={rel.get('id')} {rel.get('html_url')}")
 
-    rid = rel["id"]
+    rid = rel["id"] if rel else None
+    # 已存在的 Release：同步更新说明（README 里的本版详细更新日志）
+    if rel and (rel.get("body") or "").strip() != body.strip():
+        code, upd = request(
+            "PATCH",
+            f"/repos/{OWNER}/{REPO}/releases/{rid}",
+            token,
+            body={"tag_name": tag, "name": rel.get("name") or f"藏器 {tag}", "body": body, "prerelease": False, "target_commitish": "main"},
+        )
+        if code == 200:
+            print(f"Release 更新说明已更新: id={rid}（{len(body)} 字）")
+        else:
+            print("WARN: 更新 Release 说明失败 → " + api_err(code, upd))
     existing = {a.get("name") for a in (rel.get("assets") or [])}
 
     # 3) 上传资产（已存在同名资产则跳过）

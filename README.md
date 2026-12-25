@@ -264,3 +264,10 @@ src/util.rs      时间/字节格式化、路径归一化等小工具
 - **MSI 安装包改为简体中文向导**：WiX 构建加 `-culture zh-CN`（`wix build installer.wxs -arch x64 -culture zh-CN -ext WixToolset.UI.wixext -o dist\藏器-<ver>-x64.msi`）；许可协议页不再是 WiX 默认的 Lorem ipsum，改用 `assets\license.rtf` 的简短中文说明
 - **默认安装目录沿用旧版安装位置**：MSI 通过注册表搜索读取旧版 Inno 卸载项（`HKCU` / `HKLM` 的 `{8E2F6B3A-3F1C-4D1B-9A57-5B0B8B7A6C11}_is1\Inno Setup: App Path`），找到即作为默认目录（如 `F:\SoftwareHub`），找不到时才回退 `Program Files\Armory`；Inno Setup 显式 `UsePreviousAppDir=yes` 并加 `[Code]` 兜底同时查 HKCU/HKLM，命令行 `/DIR=` 仍优先
 - 实测：Setup 与 MSI 向导界面均为中文，目录页默认值均为 `F:\SoftwareHub`
+
+## v1.18.6 更新内容可读、Komi RELEASE 翻译与设置重新分类
+
+- **更新内容真正可读**：Gitee Release 的「更新说明」改为从 README 对应版本小节提取详细更新日志（不再只有 git 一行式提交标题）；应用内「发现新版本」弹窗与 设置 → 更新与项目 都会以轻量 Markdown 排版直接展示更新内容（去掉 `#` / `**` / 反引号 / 链接语法，标题与列表分层显示，可滚动）
+- **自动翻译扩展到 Komi RELEASE**：设置里开启「自动翻译 Komi 简介、RELEASE 与 README」后，打开 Komi 仓库详情会自动翻译最新 Release 说明（与简介、README 一致的分段中文翻译，结果缓存到 `komi.json` 的 `release_translations`），Release 标题旁有「中文 / 翻译中」标记与「翻译 RELEASE / 显示原文 / 显示译文」按钮，支持随时切换
+- **设置界面重新分类**为 5 个页签：**外观与行为**（主题外观、关闭窗口时）、**下载与网络**（任务并发、下载线程、GitHub 镜像加速）、**Komi 商店**（自动翻译 Komi 简介/RELEASE/README、GitHub 令牌）、**更新与项目**（藏器版本、检查新版、自动检测更新、更新内容预览、Gitee 令牌）、**本机扫描**（自动新增本机额外条目、已发现条目统计、立即重新扫描、恢复全部）
+- 细节：Komi README 预览同样去掉了 Markdown 加粗与链接语法；新增 `--settings-tab-komi` 截图演示参数
