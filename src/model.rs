@@ -126,6 +126,9 @@ pub struct Settings {
     pub auto_translate_komi: bool,
     /// 点关闭按钮时的行为：ask（每次询问）| minimize（直接最小化）| exit（直接退出）
     pub close_action: String,
+    /// 自动检测更新：启动后在后台检查 Gitee Release，有新版本时左下角「设置」按钮提示
+    #[serde(default = "d_true")]
+    pub auto_check_update: bool,
     #[serde(skip)]
     pub dirty: bool,
 }
@@ -144,6 +147,7 @@ impl Default for Settings {
             github_token: String::new(),
             auto_translate_komi: false,
             close_action: "ask".into(),
+            auto_check_update: true,
             dirty: false,
         }
     }

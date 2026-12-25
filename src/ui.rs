@@ -23,7 +23,9 @@ pub const ICON_RGBA: &[u8] = include_bytes!("../assets/icon_256.rgba");
 const TAB_ICON_KOMI: &[u8] = include_bytes!("../assets/tab_komi.rgba");
 const TAB_ICON_YUNX: &[u8] = include_bytes!("../assets/tab_yunx.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.18.3";
+pub const VERSION: &str = "1.18.4";
+/// 自动检测更新的间隔（秒）：启动约 2 秒后首次检查，之后每 6 小时
+const AUTO_UPDATE_CHECK_SECS: u64 = 6 * 3600;
 
 /// 顶栏三大页签：本机软件 / Komi Store / YunX 下载
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -230,6 +232,10 @@ pub struct App {
     update_state: UpdateState,
     update_rx: Option<Receiver<Result<selfupdate::ReleaseInfo, String>>>,
     update_open: bool,
+    /// 这次检查是否由「自动检测更新」触发（自动检查发现新版只提示、不自动弹窗）
+    update_check_auto: bool,
+    /// 下一次自动检测更新的时间点（None = 尚未启动计时）
+    next_auto_check: Option<Instant>,
 
     // ---- 内嵌 Komi Store ----
     komi_file: komi::KomiFile,
@@ -546,6 +552,8 @@ impl App {
             update_state: UpdateState::Idle,
             update_rx: None,
             update_open: false,
+            update_check_auto: false,
+            next_auto_check: None,
             komi_file,
             komi_tab: 0,
             komi_query: String::new(),
@@ -765,6 +773,23 @@ impl App {
                     };
                     app.update_state = UpdateState::Done(Ok(info));
                     app.update_open = true;
+                    // 演示模式：不让自动检测更新在后台覆盖伪造的新版状态
+                    app.next_auto_check = Some(Instant::now() + Duration::from_secs(365 * 24 * 3600));
+                }
+                "--demo-update-badge" => {
+                    // 仅用于截图验证「设置按钮有新版本提示」：伪造较新版本，不弹窗、不联网
+                    let info = selfupdate::ReleaseInfo {
+                        tag: "v9.9.9".into(),
+                        version: "9.9.9".into(),
+                        name: "藏器 v9.9.9".into(),
+                        body: String::new(),
+                        html_url: selfupdate::releases_page_url(),
+                        published_at: "2026-12-25 10:00:00+08:00".into(),
+                        assets: Vec::new(),
+                        source: "演示数据",
+                    };
+                    app.update_state = UpdateState::Done(Ok(info));
+                    app.next_auto_check = Some(Instant::now() + Duration::from_secs(365 * 24 * 3600));
                 }
                 "--theme-light" => {
                     app.settings.theme = "light".into();
@@ -945,10 +970,16 @@ impl App {
 
     /// 后台查询 Gitee 最新 Release / 标签（不阻塞 UI，完成后自动重绘）
     fn start_update_check(&mut self, ctx: &egui::Context) {
+        self.start_update_check_ex(ctx, false);
+    }
+
+    /// auto = true 表示由「自动检测更新」触发：发现新版只提示（设置按钮 + toast），不自动弹窗
+    fn start_update_check_ex(&mut self, ctx: &egui::Context, auto: bool) {
         if matches!(self.update_state, UpdateState::Checking) {
             return;
         }
         self.update_state = UpdateState::Checking;
+        self.update_check_auto = auto;
         let (tx, rx) = channel();
         self.update_rx = Some(rx);
         let token = self.settings.gitee_token.trim().to_string();
@@ -1657,16 +1688,30 @@ impl App {
                     }
                 }
 
-                // 底部：仅保留设置入口
+                // 底部：仅保留设置入口；检测到新版本时按钮变琥珀色并带角标提示
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                     ui.add_space(2.0);
                     let newer = self.update_state.newer().map(|i| i.version.clone());
                     let (label, kind) = match &newer {
-                        Some(v) => (format!("设置 · 发现新版 v{}", v), Btn::Soft),
+                        Some(v) => (format!("设置 · 发现新版 v{}", v), Btn::Warn),
                         None => ("设置".to_string(), Btn::Ghost),
                     };
                     let w = ui.available_width();
-                    if button_w(ui, &pal, &label, kind, w).clicked() {
+                    let resp = button_w(ui, &pal, &label, kind, w);
+                    let rect = resp.rect;
+                    let resp = if let Some(v) = &newer {
+                        resp.on_hover_text(format!("发现新版本 v{}（当前 v{}），点击查看更新", v, VERSION))
+                    } else {
+                        resp
+                    };
+                    if let Some(_) = &newer {
+                        // 右上角琥珀色圆点角标
+                        let c = egui::pos2(rect.right() - 8.0, rect.top() + 7.0);
+                        let p = ui.painter();
+                        p.circle_filled(c, 5.0, pal.warn);
+                        p.circle_stroke(c, 5.0, Stroke::new(1.5, pal.panel));
+                    }
+                    if resp.clicked() {
                         self.settings_backup = self.settings.clone();
                         self.settings_open = true;
                     }
@@ -3288,12 +3333,17 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
         });
 
         if save_requested {
+            let auto_was = self.settings_backup.auto_check_update;
             self.jobs.concurrency.store(self.settings.concurrency.max(1), Ordering::SeqCst);
             self.settings.dirty = false;
             self.save_settings();
             self.refresh_theme(ctx);
             self.settings_open = false;
             self.toast("设置已保存", ToastKind::Ok);
+            // 刚打开「自动检测更新」：稍候立刻检查一次
+            if !auto_was && self.settings.auto_check_update {
+                self.next_auto_check = Some(Instant::now() + Duration::from_millis(400));
+            }
         } else if cancel_requested {
             self.settings = self.settings_backup.clone();
             self.refresh_theme(ctx);
@@ -3580,6 +3630,18 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
                             ui.label(reg(format!("检查失败：{}", e), 11.5, pal.danger));
                         });
                 }
+            }
+        });
+
+        settings_card(ui, pal, |ui| {
+            if setting_row(
+                ui,
+                pal,
+                "自动检测更新",
+                "启动约 2 秒后在后台检查 Gitee Release，之后每 6 小时检查一次；发现新版本时左下角「设置」按钮会变琥珀色并显示新版号（只提示，不会自动下载或安装）",
+                |ui| toggle_switch(ui, pal, &mut self.settings.auto_check_update),
+            ) {
+                self.settings.dirty = true;
             }
         });
 
@@ -5434,19 +5496,49 @@ impl eframe::App for App {
         let upd_res = self.update_rx.as_ref().and_then(|rx| rx.try_recv().ok());
         if let Some(res) = upd_res {
             self.update_rx = None;
+            let was_auto = self.update_check_auto;
+            self.next_auto_check = Some(Instant::now() + Duration::from_secs(AUTO_UPDATE_CHECK_SECS));
             match &res {
                 Ok(info) => {
                     if selfupdate::is_newer(&info.version, VERSION) {
+                        // 自动检查发现新版：只提示（toast + 设置按钮角标），不打断当前操作弹窗
                         self.toast(format!("发现新版本 v{}（当前 v{}）", info.version, VERSION), ToastKind::Ok);
-                        self.update_open = true;
-                    } else {
+                        if !was_auto {
+                            self.update_open = true;
+                        }
+                    } else if !was_auto {
                         self.toast(format!("已是最新版本 v{}（远端最新 {}）", VERSION, info.tag), ToastKind::Info);
                     }
                 }
-                Err(e) if e.contains("尚无") => self.toast(format!("Gitee 仓库尚无 Release 或版本标签，当前 v{} 即最新", VERSION), ToastKind::Info),
-                Err(e) => self.toast(format!("检查更新失败：{}", e), ToastKind::Err),
+                Err(e) if e.contains("尚无") => {
+                    if !was_auto {
+                        self.toast(format!("Gitee 仓库尚无 Release 或版本标签，当前 v{} 即最新", VERSION), ToastKind::Info);
+                    }
+                }
+                Err(e) => {
+                    if !was_auto {
+                        self.toast(format!("检查更新失败：{}", e), ToastKind::Err);
+                    }
+                }
             }
             self.update_state = UpdateState::Done(res);
+        }
+        // 3.55) 自动检测更新：启动约 2 秒后首次检查，之后每 6 小时一次
+        if self.settings.auto_check_update {
+            let now = Instant::now();
+            let due = match self.next_auto_check {
+                None => {
+                    self.next_auto_check = Some(now + Duration::from_millis(2000));
+                    false
+                }
+                Some(t) => now >= t,
+            };
+            if due && !matches!(self.update_state, UpdateState::Checking) {
+                self.next_auto_check = Some(now + Duration::from_secs(AUTO_UPDATE_CHECK_SECS));
+                self.start_update_check_ex(ctx, true);
+            }
+        } else {
+            self.next_auto_check = None;
         }
         // 3.55) Komi Store 卡片图标（GitHub 头像）下载结果
         while let Ok((owner, res)) = self.komi_icon_rx.try_recv() {
