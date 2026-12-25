@@ -1,6 +1,6 @@
 [package]
 name = "software-hub"
-version = "1.18.14"
+version = "1.18.15"
 edition = "2021"
 description = "Armory (藏器) - local software inventory, one-click install/update"
 repository = "https://gitee.com/luoronghui/soft-manager"
@@ -21,6 +21,10 @@ ureq = { version = "2.12", default-features = false, features = ["tls", "gzip"] 
 open = "5"
 raw-window-handle = "0.6"
 image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(windows)'.dependencies]
+# 仅用于「更改下载位置」的现代文件夹选择框（IFileOpenDialog，带左侧导航栏与全部磁盘入口）
+windows = { version = "0.58", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 winresource = "0.1"

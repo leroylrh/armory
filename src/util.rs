@@ -96,98 +96,66 @@ pub fn effective_download_root(setting: &str) -> PathBuf {
     base.join("SoftwareHub")
 }
 
-/// 打开 Windows 原生「选择文件夹」对话框（已选目录作为起点）；取消返回 None
+/// 打开 Windows 现代「选择文件夹」对话框（资源管理器风格，左侧含桌面 / 此电脑 / 各磁盘 / 下载 / 网络等全部位置）；
+/// `initial` 仅作为打开时的起始目录，不会限制可浏览范围；取消返回 None
 #[cfg(windows)]
 pub fn pick_folder(initial: Option<&std::path::Path>, title: &str) -> Option<PathBuf> {
-    use std::ffi::{c_void, OsString};
-    use std::os::windows::ffi::{OsStrExt, OsStringExt};
-
-    #[repr(C)]
-    struct BrowseInfoW {
-        hwnd_owner: isize,
-        pidl_root: *const c_void,
-        psz_display_name: *mut u16,
-        lpsz_title: *const u16,
-        ul_flags: u32,
-        lpfn: Option<unsafe extern "system" fn(isize, u32, isize, isize) -> i32>,
-        lparam: isize,
-        i_image: i32,
-    }
-
-    #[link(name = "shell32")]
-    extern "system" {
-        fn SHBrowseForFolderW(lpbi: *mut BrowseInfoW) -> *mut c_void;
-        fn SHGetPathFromIDListW(pidl: *const c_void, psz_path: *mut u16) -> i32;
-        fn SHParseDisplayName(
-            psz_name: *const u16,
-            pbc: *mut c_void,
-            ppidl: *mut *mut c_void,
-            sfgao_in: u32,
-            psfgao_out: *mut u32,
-        ) -> i32;
-    }
-    #[link(name = "ole32")]
-    extern "system" {
-        fn CoInitializeEx(pv_reserved: *mut c_void, co_init: u32) -> i32;
-        fn CoUninitialize();
-        fn CoTaskMemFree(pv: *const c_void);
-    }
-    #[link(name = "user32")]
-    extern "system" {
-        fn GetForegroundWindow() -> isize;
-    }
-
-    const BIF_RETURNONLYFSDIRS: u32 = 0x0001;
-    const BIF_EDITBOX: u32 = 0x0010;
-    const BIF_NEWDIALOGSTYLE: u32 = 0x0040;
-
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
     unsafe {
-        // COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE
-        let hr = CoInitializeEx(std::ptr::null_mut(), 0x2 | 0x4);
+        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         // S_OK / S_FALSE 需要配对 CoUninitialize；RPC_E_CHANGED_MODE（已由其它模式初始化）则不需要
-        let need_uninit = hr >= 0;
-
-        let title_w: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
-        let mut root: *mut c_void = std::ptr::null_mut();
-        if let Some(dir) = initial {
-            let w: Vec<u16> = dir.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-            let mut sfgao = 0u32;
-            if SHParseDisplayName(w.as_ptr(), std::ptr::null_mut(), &mut root, 0, &mut sfgao) != 0 {
-                root = std::ptr::null_mut();
-            }
-        }
-
-        let mut display = vec![0u16; 260];
-        let mut bi = BrowseInfoW {
-            hwnd_owner: GetForegroundWindow(),
-            pidl_root: root as *const c_void,
-            psz_display_name: display.as_mut_ptr(),
-            lpsz_title: title_w.as_ptr(),
-            ul_flags: BIF_RETURNONLYFSDIRS | BIF_EDITBOX | BIF_NEWDIALOGSTYLE,
-            lpfn: None,
-            lparam: 0,
-            i_image: 0,
-        };
-        let pidl = SHBrowseForFolderW(&mut bi);
-        let mut out = None;
-        if !pidl.is_null() {
-            let mut buf = vec![0u16; 32768];
-            if SHGetPathFromIDListW(pidl, buf.as_mut_ptr()) != 0 {
-                let len = buf.iter().position(|&c| c == 0).unwrap_or(0);
-                if len > 0 {
-                    out = Some(PathBuf::from(OsString::from_wide(&buf[..len])));
-                }
-            }
-            CoTaskMemFree(pidl);
-        }
-        if !root.is_null() {
-            CoTaskMemFree(root);
-        }
+        let need_uninit = hr.is_ok();
+        let out = pick_folder_com(initial, title);
         if need_uninit {
             CoUninitialize();
         }
         out
     }
+}
+
+#[cfg(windows)]
+unsafe fn pick_folder_com(initial: Option<&std::path::Path>, title: &str) -> Option<PathBuf> {
+    use std::ffi::{c_void, OsString};
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, IBindCtx, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, FOS_FORCEFILESYSTEM,
+        FOS_NOCHANGEDIR, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+    // 现代文件夹选择框（IFileOpenDialog + FOS_PICKFOLDERS）：
+    // 左侧导航栏可自由切到「此电脑 / 各磁盘 / 桌面 / 下载 / 网络」等，不再像 SHBrowseForFolder 那样被锁在起点目录的子树里
+    let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+    if let Ok(opts) = dialog.GetOptions() {
+        let _ = dialog.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR);
+    }
+    let title_w: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    let _ = dialog.SetTitle(PCWSTR(title_w.as_ptr()));
+    if let Some(dir) = initial {
+        // 起始目录只影响初次打开的位置；解析失败（目录不存在等）时退回系统默认位置，不阻止选择其它磁盘
+        if dir.exists() {
+            let w: Vec<u16> = dir.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+            if let Ok(item) =
+                SHCreateItemFromParsingName::<PCWSTR, Option<&IBindCtx>, IShellItem>(PCWSTR(w.as_ptr()), None)
+            {
+                let _ = dialog.SetFolder(&item);
+            }
+        }
+    }
+    // 「确定」返回 Ok；取消返回 HRESULT_FROM_WIN32(ERROR_CANCELLED)
+    dialog.Show(GetForegroundWindow()).ok()?;
+    let item = dialog.GetResult().ok()?;
+    let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+    let wide = name.as_wide();
+    let out = if wide.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(OsString::from_wide(wide)))
+    };
+    CoTaskMemFree(Some(name.0 as *const c_void));
+    out
 }
 
 #[cfg(not(windows))]

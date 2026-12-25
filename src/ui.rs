@@ -28,7 +28,7 @@ const PLAT_ICON_WINDOWS: &[u8] = include_bytes!("../assets/plat_windows.rgba");
 const PLAT_ICON_MACOS: &[u8] = include_bytes!("../assets/plat_macos.rgba");
 const PLAT_ICON_LINUX: &[u8] = include_bytes!("../assets/plat_linux.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.18.14";
+pub const VERSION: &str = "1.18.15";
 /// 自动检测更新的间隔（秒）：启动约 2 秒后首次检查，之后每 6 小时
 const AUTO_UPDATE_CHECK_SECS: u64 = 6 * 3600;
 
@@ -2148,12 +2148,15 @@ impl App {
                                         new_komi_platform = Some(p);
                                     }
                                 }
-                                ui.add_space(10.0);
-                                ui.label(reg("分类", 11.5, pal.muted));
-                                ui.add_space(2.0);
-                                for c in komi::FeedCategory::ALL {
-                                    if komi_category_row(ui, &pal, c, self.komi_category == c) && self.komi_category != c {
-                                        new_komi_category = Some(c);
+                                // 排行榜按榜单口径拉取、不吃分类，所以展示排行榜时隐藏「分类」分区；切回发现（或已安装 / 收藏）时重新显示
+                                if self.komi_tab != KOMI_TAB_RANK {
+                                    ui.add_space(10.0);
+                                    ui.label(reg("分类", 11.5, pal.muted));
+                                    ui.add_space(2.0);
+                                    for c in komi::FeedCategory::ALL {
+                                        if komi_category_row(ui, &pal, c, self.komi_category == c) && self.komi_category != c {
+                                            new_komi_category = Some(c);
+                                        }
                                     }
                                 }
                                 ui.add_space(10.0);
