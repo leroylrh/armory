@@ -11,5 +11,10 @@
 _test_*
 .DS_Store
 Thumbs.db
+# 本机 Gitee 发布令牌（跨对话复用，不要提交到仓库）
+.gitee_token
+.gitee_key
+gitee_key.txt
+tools/gitee_token.txt
 # WorkBuddy local memory
 /.workbuddy/

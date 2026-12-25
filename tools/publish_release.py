@@ -6,9 +6,12 @@
 所以需要本脚本（或网页「新建发行版」）来创建 Release 并上传附件。
 
 用法（PowerShell）：
-    $env:GITEE_TOKEN = "你的 Gitee 私人令牌"; [Console]::OutputEncoding = [Text.Encoding]::UTF8
     D:\\python\\Python312\\python.exe tools\\publish_release.py            # 版本号取自 Cargo.toml
     D:\\python\\Python312\\python.exe tools\\publish_release.py --token xxx 1.2.0
+    D:\\python\\Python312\\python.exe tools\\publish_release.py --notes-since 1.18.9 1.18.13
+
+令牌读取顺序：--token → 环境变量 GITEE_TOKEN → 项目根目录 `.gitee_token` / `.gitee_key`
+（这两个文件已写入 .gitignore，仅保存在本机，跨对话直接可用，不会提交到仓库）。
 
 令牌：gitee.com → 右上角头像 → 设置 → 安全设置 → 私人令牌 → 生成新令牌，勾选 projects 即可。
 脚本是幂等的：同名 Release 已存在则复用，同名资产已上传则跳过。
@@ -111,6 +114,59 @@ def notes_from_readme(ver):
     return "\n".join(out).strip()
 
 
+TOKEN_FILES = (".gitee_token", ".gitee_key", "gitee_key.txt", os.path.join("tools", "gitee_token.txt"))
+
+
+def load_token(cli_token):
+    """令牌读取顺序：命令行 --token → 环境变量 GITEE_TOKEN → 项目内本机令牌文件（已 gitignore）。"""
+    if cli_token and cli_token.strip():
+        return cli_token.strip()
+    env = (os.environ.get("GITEE_TOKEN") or "").strip()
+    if env:
+        return env
+    for rel in TOKEN_FILES:
+        p = os.path.join(ROOT, rel)
+        if os.path.isfile(p):
+            try:
+                with io.open(p, encoding="utf-8-sig") as f:
+                    t = f.read().strip()
+                if t:
+                    return t
+            except Exception:
+                pass
+    return ""
+
+
+def notes_range_from_readme(start_ver, end_ver):
+    """把 README 里 v<start_ver> ~ v<end_ver>（含）之间的所有「## vX.Y.Z」小节按版本顺序拼成更新说明。"""
+    def key(v):
+        return tuple(int(x) for x in re.findall(r"\d+", v))
+    try:
+        with io.open(os.path.join(ROOT, "README.md"), encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except Exception:
+        return ""
+    sections, cur, buf = [], None, []
+    for ln in lines:
+        if ln.startswith("## "):
+            if cur is not None:
+                sections.append((cur, "\n".join(buf).strip()))
+            m = re.match(r"^##\s+v([0-9][0-9A-Za-z._\-]*)", ln)
+            cur, buf = (m.group(1) if m else None), []
+        elif cur is not None:
+            buf.append(ln)
+    if cur is not None:
+        sections.append((cur, "\n".join(buf).strip()))
+    out = []
+    for v, txt in sections:
+        try:
+            if key(start_ver) <= key(v) <= key(end_ver) and txt:
+                out.append(f"## v{v}\n\n{txt}")
+        except Exception:
+            pass
+    return "\n\n".join(out).strip()
+
+
 def notes_from_git():
     try:
         out = subprocess.run(
@@ -122,7 +178,7 @@ def notes_from_git():
         return ""
 
 
-def build_body(ver, assets):
+def build_body(ver, assets, notes_since=None):
     lines = [f"## 藏器 v{ver}", "", "### 下载", ""]
     desc = {
         ".msi": "Windows Installer 简体中文安装向导（需管理员）：自动沿用旧版安装目录（找不到时默认 `Program Files\\Armory`），可在「应用和功能」中卸载/升级",
@@ -134,7 +190,10 @@ def build_body(ver, assets):
         key = ".msi" if n.endswith(".msi") else ("Setup" if "Setup" in n else "便携")
         lines.append(f"- **{n}**（{mb:.2f} MB）— {desc[key]}")
     lines += ["", "> 已安装 1.2.0 及以上版本的用户：在应用内点「检查新版」，发现新版本后会弹窗并支持多线程下载安装。", ""]
-    git_notes = notes_from_readme(ver) or notes_from_git()
+    if notes_since:
+        git_notes = notes_range_from_readme(notes_since, ver) or notes_from_readme(ver) or notes_from_git()
+    else:
+        git_notes = notes_from_readme(ver) or notes_from_git()
     if git_notes:
         lines += ["### 更新说明", "", git_notes, ""]
     return "\n".join(lines)
@@ -170,11 +229,12 @@ def upload_asset(release_id, path, token):
 def main():
     ap = argparse.ArgumentParser(description="发布 Gitee Release 并上传 dist 安装包")
     ap.add_argument("version", nargs="?", help="版本号（默认读 Cargo.toml）")
-    ap.add_argument("--token", help="Gitee 私人令牌（默认读环境变量 GITEE_TOKEN）")
+    ap.add_argument("--token", help="Gitee 私人令牌（默认依次读环境变量 GITEE_TOKEN、项目内 .gitee_token / .gitee_key）")
+    ap.add_argument("--notes-since", metavar="VER", help="把 README 里 VER ~ 当前版本的所有版本小节合并进更新说明（用于一次发布包含多个未发布版本时）")
     ap.add_argument("--dry-run", action="store_true", help="只打印将要做的事，不调用写接口")
     args = ap.parse_args()
 
-    token = (args.token or os.environ.get("GITEE_TOKEN") or "").strip()
+    token = load_token(args.token)
     ver = (args.version or read_version() or "").strip().lstrip("vV")
     if not ver:
         die("无法确定版本号")
@@ -182,7 +242,7 @@ def main():
     assets = asset_files(ver)
     if not assets:
         die(f"dist 下没有 {tag} 的产物，请先 cargo build --release 并用 ISCC / wix 打包")
-    body = build_body(ver, assets)
+    body = build_body(ver, assets, notes_since=(args.notes_since or "").strip().lstrip("vV") or None)
 
     print(f"仓库: {OWNER}/{REPO}  标签: {tag}  资产: {len(assets)} 个")
     for p in assets:
@@ -199,7 +259,7 @@ def main():
         print(body)
         return
     if not token:
-        die("缺少令牌：设置环境变量 GITEE_TOKEN，或传入 --token（gitee.com → 设置 → 私人令牌，勾选 projects）")
+        die("缺少令牌：设置环境变量 GITEE_TOKEN，或传入 --token，或在本机项目根目录放置 .gitee_token（已在 .gitignore 中）")
 
     # 2) 创建或复用 Release
     rel = find_release_by_tag(tag, token)
