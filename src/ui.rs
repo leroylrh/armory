@@ -32,7 +32,7 @@ const PLAT_ICON_WINDOWS: &[u8] = include_bytes!("../assets/plat_windows.rgba");
 const PLAT_ICON_MACOS: &[u8] = include_bytes!("../assets/plat_macos.rgba");
 const PLAT_ICON_LINUX: &[u8] = include_bytes!("../assets/plat_linux.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.21.1";
+pub const VERSION: &str = "1.21.2";
 /// 自动检测更新的间隔（秒）：启动约 2 秒后首次检查，之后每 6 小时
 const AUTO_UPDATE_CHECK_SECS: u64 = 6 * 3600;
 
@@ -4667,7 +4667,9 @@ impl App {
                                         });
                                     }
                                 });
-                                ui.label(reg(job.subtitle.clone(), 11.5, pal.muted));
+                                if job.progress.is_none() {
+                                    ui.label(reg(job.subtitle.clone(), 11.5, pal.muted));
+                                }
                                 if let Some(p) = &out_path {
                                     ui.label(reg(format!("保存到：{}", util::short_path(p, 46)), 11.0, pal.muted));
                                 }

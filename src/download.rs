@@ -450,13 +450,6 @@ pub fn download_multithread(
         return Err(format!("无法连接下载源: {}", first_err));
     };
     prog.total.store(info.total, Ordering::Relaxed);
-    prog.set_msg(&format!(
-        "总大小 {} · {} 线程 · {} 候选通道 · {}",
-        if info.total > 0 { fmt_bytes(info.total) } else { "未知".into() },
-        threads.max(1),
-        cands_in.len(),
-        if info.ranges { "Range 分块" } else { "整文件" }
-    ));
 
     // 仅一个候选且支持分块时，把镜像放到后面做失败回退
     let cands: Vec<String> = cands_in.to_vec();

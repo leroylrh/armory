@@ -1182,23 +1182,6 @@ pub fn download_resume_opts(
     let file = Arc::new(file);
     let done_now: u64 = done.iter().sum();
     prog.done.store(done_now, Ordering::Relaxed);
-    let resume_note = if resumed {
-        format!("（断点续传，已有 {}）", fmt_bytes(done_now))
-    } else {
-        "（可断点续传）".to_string()
-    };
-    prog.set_msg(&format!(
-        "总大小 {} · {} 线程 · Range 分片{} · {} 候选通道{}",
-        fmt_bytes(total),
-        threads,
-        resume_note,
-        cands_in.len(),
-        if opts.speed_limit_bps > 0 {
-            format!(" · 限速 {}", fmt_speed(opts.speed_limit_bps as f64))
-        } else {
-            String::new()
-        }
-    ));
     let done_shared = Arc::new(Mutex::new(done));
     let cands: Vec<String> = cands_in.to_vec();
     let work: Vec<usize> = (0..n_chunks)
