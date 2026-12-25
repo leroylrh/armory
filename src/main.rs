@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod download;
+mod drive;
 mod jobs;
 mod komi;
 mod model;
@@ -230,7 +231,7 @@ fn run_selftest(args: &[String]) {
         let prog = download::DlProgress::new();
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let t2 = std::time::Instant::now();
-        match download::download_multithread(&agent, &ordered, &dest, 8, &prog, &cancel) {
+        match download::download_multithread(&agent, &ordered, &dest, 8, &prog, &cancel, &[]) {
             Ok(_) => {
                 let sz = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
                 log(format!(
@@ -344,7 +345,7 @@ fn run_selftest(args: &[String]) {
                             ));
                             if let Some(i) = idx {
                                 let a = &rel.assets[i];
-                                match download::probe_size(&ag, &a.url) {
+                                match download::probe_size(&ag, &a.url, &[]) {
                                     Ok(ri) => {
                                         log(format!("    probe asset: {} size={} range={}", a.name, util::fmt_bytes(ri.total), ri.ranges));
                                         if with_dl {
@@ -354,7 +355,7 @@ fn run_selftest(args: &[String]) {
                                             let prog = download::DlProgress::new();
                                             let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
                                             let t5 = std::time::Instant::now();
-                                            match yunx::download_resume(&ag, &[a.url.clone()], &dest, 8, &prog, &cancel) {
+                                            match yunx::download_resume(&ag, &[a.url.clone()], &dest, 8, &prog, &cancel, &[]) {
                                                 Ok(_) => {
                                                     let sz = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
                                                     log(format!(

@@ -1,4 +1,5 @@
 use crate::download::{self, DlProgress};
+use crate::drive;
 use crate::komi;
 use crate::jobs::{Job, JobStatus, Jobs, Payload};
 use crate::model::*;
@@ -224,16 +225,57 @@ enum KomiRes {
 enum YunxUi {
     Idle,
     Parsing(String),
-    Listed {
-        platform: yunx::Platform,
-        url: String,
-        files: Vec<yunx::PanFile>,
-        error: String,
-    },
+    /// 分享解析结果：可进入子文件夹、勾选下载、转存到网盘
+    Share(ShareUi),
+    /// 已登录个人网盘浏览器
+    Drive(DriveUi),
     Direct {
         url: String,
     },
     Error(String),
+}
+
+#[derive(Clone)]
+struct ShareUi {
+    platform: yunx::Platform,
+    url: String,
+    ctx: drive::ShareCtx,
+    /// 当前目录路径栈：(目录 id, 显示名)，空表示分享根目录
+    trail: Vec<(String, String)>,
+    files: Vec<drive::Entry>,
+    selected: std::collections::HashSet<String>,
+    error: String,
+}
+
+#[derive(Clone)]
+struct DriveUi {
+    platform: yunx::Platform,
+    trail: Vec<(String, String)>,
+    files: Vec<drive::Entry>,
+    selected: std::collections::HashSet<String>,
+    error: String,
+}
+
+/// 网盘 / 分享后台线程回传消息
+enum DriveMsg {
+    ShareParsed {
+        platform: yunx::Platform,
+        url: String,
+        res: Result<(drive::ShareCtx, Vec<drive::Entry>), String>,
+    },
+    Listed {
+        gen: u64,
+        trail: Vec<(String, String)>,
+        res: Result<Vec<drive::Entry>, String>,
+        ctx: Option<drive::ShareCtx>,
+    },
+    Dl {
+        items: Vec<(String, Result<drive::DlSpec, String>)>,
+    },
+    Done {
+        title: String,
+        res: Result<(), String>,
+    },
 }
 
 pub struct App {
@@ -385,6 +427,18 @@ pub struct App {
     pan_verify_busy: bool,
     /// 正在进行的云盘「网页登录」窗口（内嵌 WebView2 自动获取 Cookie）
     pan_web: Option<weblogin::WebLoginSession>,
+
+    // ---- 网盘浏览 / 分享子目录 ----
+    drive_rx: Option<Receiver<DriveMsg>>,
+    drive_gen: u64,
+    drive_busy: bool,
+    /// 新建文件夹输入框
+    drive_creating: bool,
+    drive_new_name: String,
+    /// 重命名中的条目：(条目 id, 新名称)
+    drive_edit: Option<(String, String)>,
+    /// 等待确认删除的条目
+    drive_confirm_del: Vec<drive::Entry>,
 
     // ---- 调试截图（--shot=<png> / --shot-delay=<ms>）：延迟后用 eframe 截图接口保存并退出 ----
     shot_path: Option<String>,
@@ -757,6 +811,13 @@ impl App {
             pan_verify_rx: None,
             pan_verify_busy: false,
             pan_web: None,
+            drive_rx: None,
+            drive_gen: 0,
+            drive_busy: false,
+            drive_creating: false,
+            drive_new_name: String::new(),
+            drive_edit: None,
+            drive_confirm_del: Vec::new(),
             shot_path: None,
             shot_delay_ms: 3000,
             shot_at: None,
@@ -891,8 +952,8 @@ impl App {
                         app.pan_web = Some(weblogin::start(&cc.egui_ctx, spec));
                     }
                 }
-                "--demo-yunx-fav" => {
-                    // 仅用于截图验证收藏区排版：内存里放两条示例收藏，不写入磁盘
+                "--demo-yunx-fav" | "--demo-share" => {
+                    // 仅用于截图验证收藏区与分享解析排版：内存里放示例数据，不写入磁盘
                     app.view = View::Yunx;
                     app.yunx_tab = 0;
                     let sample = "https://pan.quark.cn/s/abcdef123456 提取码：ab12";
@@ -905,18 +966,85 @@ impl App {
                     .into_iter()
                     .flatten()
                     .collect();
-                    app.yunx_state = YunxUi::Listed {
+                    let sctx = drive::ShareCtx {
                         platform: yunx::Platform::Quark,
                         url: "https://pan.quark.cn/s/abcdef123456".into(),
-                        files: vec![yunx::PanFile {
-                            fid: "demo-fid-001".into(),
-                            name: "PowerToysSetup-0.103.3551.0-x64.exe".into(),
-                            size: 315_700_000,
-                            is_dir: false,
-                            token: String::new(),
-                        }],
-                        error: String::new(),
+                        pwd_id: "abcdef123456".into(),
+                        passcode: "ab12".into(),
+                        stoken: "demo".into(),
+                        extra: String::new(),
                     };
+                    app.yunx_state = YunxUi::Share(ShareUi {
+                        platform: yunx::Platform::Quark,
+                        url: "https://pan.quark.cn/s/abcdef123456".into(),
+                        ctx: sctx,
+                        trail: vec![("dir-demo-1".into(), "工具安装包".into())],
+                        files: vec![
+                            drive::Entry {
+                                id: "dir-2".into(),
+                                parent: "dir-demo-1".into(),
+                                name: "旧版本归档".into(),
+                                size: 0,
+                                is_dir: true,
+                                token: String::new(),
+                            },
+                            drive::Entry {
+                                id: "f-1".into(),
+                                parent: "dir-demo-1".into(),
+                                name: "PowerToysSetup-0.103.3551.0-x64.exe".into(),
+                                size: 315_700_000,
+                                is_dir: false,
+                                token: "tok1".into(),
+                            },
+                            drive::Entry {
+                                id: "f-2".into(),
+                                parent: "dir-demo-1".into(),
+                                name: "JetBrains.Toolbox.2.6.3.exe".into(),
+                                size: 102_400_000,
+                                is_dir: false,
+                                token: "tok2".into(),
+                            },
+                        ],
+                        selected: Default::default(),
+                        error: String::new(),
+                    });
+                }
+                "--demo-drive" => {
+                    // 截图验证网盘浏览页排版
+                    app.view = View::Yunx;
+                    app.yunx_tab = 1;
+                    app.yunx_state = YunxUi::Drive(DriveUi {
+                        platform: yunx::Platform::Quark,
+                        trail: vec![("d-root".into(), "工具安装包".into())],
+                        files: vec![
+                            drive::Entry {
+                                id: "d-1".into(),
+                                parent: "d-root".into(),
+                                name: "历史版本".into(),
+                                size: 0,
+                                is_dir: true,
+                                token: String::new(),
+                            },
+                            drive::Entry {
+                                id: "f-1".into(),
+                                parent: "d-root".into(),
+                                name: "PowerToysSetup-0.103.3551.0-x64.exe".into(),
+                                size: 315_700_000,
+                                is_dir: false,
+                                token: String::new(),
+                            },
+                            drive::Entry {
+                                id: "f-2".into(),
+                                parent: "d-root".into(),
+                                name: "设计稿备份.zip".into(),
+                                size: 86_000_000,
+                                is_dir: false,
+                                token: String::new(),
+                            },
+                        ],
+                        selected: Default::default(),
+                        error: String::new(),
+                    });
                 }
                 "--open-settings" => {
                     app.settings_open = true;
@@ -1834,36 +1962,35 @@ impl App {
                 self.yunx_filename = download::file_name_of(&parsed.url);
                 self.yunx_state = YunxUi::Direct { url: parsed.url };
             }
-            yunx::Platform::Quark => {
-                if parsed.pwd_id.is_empty() {
-                    self.yunx_state = YunxUi::Error("不是有效的夸克分享链接（缺少 /s/<id>）".into());
-                    return;
-                }
-                self.yunx_state = YunxUi::Parsing("正在请求夸克分享令牌…".into());
-                self.yunx_last_url = parsed.url.clone();
-                let (tx, rx) = channel();
-                self.yunx_rx = Some(rx);
-                let pwd_id = parsed.pwd_id.clone();
-                let passcode = parsed.passcode.clone();
-                let ui = ctx.clone();
-                std::thread::spawn(move || {
-                    let ag = yunx::browser_agent();
-                    let res = yunx::quark_list(&ag, &pwd_id, &passcode);
-                    let _ = tx.send(res);
-                    ui.request_repaint();
-                });
-            }
             yunx::Platform::Magnet => {
                 self.yunx_state = YunxUi::Error(
                     "磁力 / BT 链接需要 BT 引擎，暂未内嵌；请用 qBittorrent / 迅雷等工具打开该链接。".into(),
                 );
             }
             other => {
-                if other.embedded() {
-                    self.yunx_state = YunxUi::Error(format!("{} 暂未实现", other.label()));
+                if drive::supports_share(other) {
+                    self.yunx_state = YunxUi::Parsing(format!("正在请求{}分享令牌…", other.label()));
+                    self.yunx_last_url = parsed.url.clone();
+                    let (tx, rx) = channel();
+                    self.drive_rx = Some(rx);
+                    self.drive_busy = true;
+                    let platform = other;
+                    let text2 = text.clone();
+                    let url = parsed.url.clone();
+                    let ui = ctx.clone();
+                    std::thread::spawn(move || {
+                        let res = drive::share_parse(platform, &text2);
+                        let _ = tx.send(DriveMsg::ShareParsed { platform, url, res });
+                        ui.request_repaint();
+                    });
+                } else if matches!(other, yunx::Platform::Pan139 | yunx::Platform::Lanzou) {
+                    self.yunx_state = YunxUi::Error(format!(
+                        "{}分享解析暂未接入；请到「账号」页网页登录后点「进入网盘」浏览、下载和编辑自己的文件。",
+                        other.label()
+                    ));
                 } else {
                     self.yunx_state = YunxUi::Error(format!(
-                        "{}：暂未内嵌匿名解析（只支持直链 / GitHub / 夸克分享）。可复制链接到浏览器或对应客户端下载。",
+                        "{}：暂未内嵌解析（支持直链 / GitHub，以及夸克、UC、123 云盘、百度、115、迅雷分享）。可复制链接到浏览器或对应客户端下载。",
                         other.label()
                     ));
                 }
@@ -1872,6 +1999,10 @@ impl App {
     }
 
     fn yunx_submit_download(&mut self, name: &str, url: &str) {
+        self.yunx_submit_with_headers(name, url, Vec::new());
+    }
+
+    fn yunx_submit_with_headers(&mut self, name: &str, url: &str, headers: Vec<(String, String)>) {
         if url.trim().is_empty() {
             self.toast("没有可下载的地址", ToastKind::Warn);
             return;
@@ -1888,25 +2019,238 @@ impl App {
                 threads: self.settings.threads,
                 mirrors,
                 auto_mirror: self.settings.auto_mirror,
+                headers,
             },
             Some(prog),
         );
         self.jobs_open = true;
     }
 
-    fn yunx_resolve_quark(&mut self, ctx: &egui::Context, file: yunx::PanFile) {
-        let Some(qctx) = self.yunx_ctx.clone() else {
-            self.toast("夸克上下文已失效，请重新解析分享链接", ToastKind::Warn);
-            return;
-        };
-        self.yunx_resolving = Some(file.fid.clone());
+    fn yunx_submit_spec(&mut self, name: &str, spec: &drive::DlSpec) {
+        self.yunx_submit_with_headers(name, &spec.url, spec.headers.clone());
+    }
+
+    /// 打开已登录平台的个人网盘（根目录）
+    fn yunx_drive_open(&mut self, ctx: &egui::Context, p: yunx::Platform) {
+        self.yunx_tab = 1;
+        self.drive_gen += 1;
+        self.drive_busy = true;
+        self.drive_creating = false;
+        self.drive_new_name.clear();
+        self.drive_edit = None;
+        self.drive_confirm_del.clear();
+        self.yunx_state = YunxUi::Drive(DriveUi {
+            platform: p,
+            trail: Vec::new(),
+            files: Vec::new(),
+            selected: Default::default(),
+            error: String::new(),
+        });
+        let gen = self.drive_gen;
         let (tx, rx) = channel();
-        self.yunx_dl_rx = Some(rx);
+        self.drive_rx = Some(rx);
         let ui = ctx.clone();
         std::thread::spawn(move || {
-            let ag = yunx::browser_agent();
-            let res = yunx::quark_download_url(&ag, &qctx, &file).map(|u| (file.name.clone(), u));
-            let _ = tx.send(res);
+            let res = drive::drive_list(p, "");
+            let _ = tx.send(DriveMsg::Listed { gen, trail: Vec::new(), res, ctx: None });
+            ui.request_repaint();
+        });
+    }
+
+    /// 当前网盘 / 分享页进入某目录（trail 为目标路径栈，空 = 根目录）
+    fn yunx_enter_dir(&mut self, ctx: &egui::Context, trail: Vec<(String, String)>) {
+        let dir = trail.last().map(|t| t.0.clone()).unwrap_or_default();
+        let gen = self.drive_gen;
+        let (tx, rx) = channel();
+        self.drive_rx = Some(rx);
+        self.drive_busy = true;
+        let ui = ctx.clone();
+        match self.yunx_state.clone() {
+            YunxUi::Share(s) => {
+                let mut ns = s.clone();
+                ns.trail = trail.clone();
+                ns.selected.clear();
+                ns.error.clear();
+                let c0 = s.ctx.clone();
+                self.yunx_state = YunxUi::Share(ns);
+                std::thread::spawn(move || {
+                    let mut c = c0;
+                    let res = drive::share_list(&mut c, &dir);
+                    let _ = tx.send(DriveMsg::Listed { gen, trail, res, ctx: Some(c) });
+                    ui.request_repaint();
+                });
+            }
+            YunxUi::Drive(d) => {
+                let p = d.platform;
+                let files = d.files.clone();
+                self.yunx_state = YunxUi::Drive(DriveUi {
+                    platform: p,
+                    trail: trail.clone(),
+                    files,
+                    selected: Default::default(),
+                    error: String::new(),
+                });
+                std::thread::spawn(move || {
+                    let res = drive::drive_list(p, &dir);
+                    let _ = tx.send(DriveMsg::Listed { gen, trail, res, ctx: None });
+                    ui.request_repaint();
+                });
+            }
+            _ => {
+                self.drive_busy = false;
+            }
+        }
+    }
+
+    fn yunx_refresh(&mut self, ctx: &egui::Context) {
+        let trail = match &self.yunx_state {
+            YunxUi::Share(s) => s.trail.clone(),
+            YunxUi::Drive(d) => d.trail.clone(),
+            _ => return,
+        };
+        self.yunx_enter_dir(ctx, trail);
+    }
+
+    fn yunx_share_download(&mut self, ctx: &egui::Context, entries: Vec<drive::Entry>) {
+        let YunxUi::Share(s) = self.yunx_state.clone() else { return };
+        if entries.is_empty() {
+            self.toast("请先勾选要下载的文件", ToastKind::Warn);
+            return;
+        }
+        let (tx, rx) = channel();
+        self.drive_rx = Some(rx);
+        self.drive_busy = true;
+        let ui = ctx.clone();
+        std::thread::spawn(move || {
+            let mut items = Vec::new();
+            for e in entries {
+                let r = drive::share_download(&s.ctx, &e);
+                items.push((e.name.clone(), r));
+            }
+            let _ = tx.send(DriveMsg::Dl { items });
+            ui.request_repaint();
+        });
+    }
+
+    fn yunx_drive_download(&mut self, ctx: &egui::Context, entries: Vec<drive::Entry>) {
+        let YunxUi::Drive(d) = self.yunx_state.clone() else { return };
+        if entries.is_empty() {
+            self.toast("请先勾选要下载的文件", ToastKind::Warn);
+            return;
+        }
+        let p = d.platform;
+        let (tx, rx) = channel();
+        self.drive_rx = Some(rx);
+        self.drive_busy = true;
+        let ui = ctx.clone();
+        std::thread::spawn(move || {
+            let mut items = Vec::new();
+            for e in entries {
+                let r = drive::drive_download(p, &e);
+                items.push((e.name.clone(), r));
+            }
+            let _ = tx.send(DriveMsg::Dl { items });
+            ui.request_repaint();
+        });
+    }
+
+    fn yunx_share_save(&mut self, ctx: &egui::Context, entries: Vec<drive::Entry>) {
+        let YunxUi::Share(s) = self.yunx_state.clone() else { return };
+        if entries.is_empty() {
+            self.toast("请先勾选要转存的条目", ToastKind::Warn);
+            return;
+        }
+        if !drive::is_logged(s.platform) {
+            self.toast(
+                format!("{} 还没有登录，请先到「账号」页网页登录后再转存", s.platform.label()),
+                ToastKind::Warn,
+            );
+            return;
+        }
+        let n = entries.len();
+        let (tx, rx) = channel();
+        self.drive_rx = Some(rx);
+        self.drive_busy = true;
+        let ui = ctx.clone();
+        std::thread::spawn(move || {
+            let res = drive::share_save(&s.ctx, &entries, "");
+            let _ = tx.send(DriveMsg::Done { title: format!("转存 {} 项到网盘", n), res });
+            ui.request_repaint();
+        });
+    }
+
+    fn yunx_drive_mkdir(&mut self, ctx: &egui::Context) {
+        let YunxUi::Drive(d) = self.yunx_state.clone() else { return };
+        let name = self.drive_new_name.trim().to_string();
+        if name.is_empty() {
+            self.toast("请输入文件夹名称", ToastKind::Warn);
+            return;
+        }
+        let parent = d.trail.last().map(|t| t.0.clone()).unwrap_or_default();
+        self.drive_creating = false;
+        self.drive_new_name.clear();
+        let p = d.platform;
+        let (tx, rx) = channel();
+        self.drive_rx = Some(rx);
+        self.drive_busy = true;
+        let ui = ctx.clone();
+        std::thread::spawn(move || {
+            let res = drive::drive_mkdir(p, &parent, &name);
+            let _ = tx.send(DriveMsg::Done { title: format!("新建文件夹「{}」", name), res });
+            ui.request_repaint();
+        });
+    }
+
+    fn yunx_drive_rename(&mut self, ctx: &egui::Context) {
+        let YunxUi::Drive(d) = self.yunx_state.clone() else { return };
+        let Some((id, new_name)) = self.drive_edit.clone() else { return };
+        let Some(e) = d.files.iter().find(|f| f.id == id).cloned() else {
+            self.drive_edit = None;
+            return;
+        };
+        let new_name = new_name.trim().to_string();
+        if new_name.is_empty() || new_name == e.name {
+            self.drive_edit = None;
+            return;
+        }
+        let p = d.platform;
+        self.drive_edit = None;
+        let (tx, rx) = channel();
+        self.drive_rx = Some(rx);
+        self.drive_busy = true;
+        let ui = ctx.clone();
+        std::thread::spawn(move || {
+            let res = drive::drive_rename(p, &e, &new_name);
+            let _ = tx.send(DriveMsg::Done { title: format!("重命名为「{}」", new_name), res });
+            ui.request_repaint();
+        });
+    }
+
+    fn yunx_drive_delete(&mut self, ctx: &egui::Context) {
+        let YunxUi::Drive(d) = self.yunx_state.clone() else { return };
+        let items = std::mem::take(&mut self.drive_confirm_del);
+        if items.is_empty() {
+            return;
+        }
+        let n = items.len();
+        let p = d.platform;
+        let (tx, rx) = channel();
+        self.drive_rx = Some(rx);
+        self.drive_busy = true;
+        let ui = ctx.clone();
+        std::thread::spawn(move || {
+            let mut err: Option<String> = None;
+            for e in &items {
+                if let Err(x) = drive::drive_delete(p, e) {
+                    err = Some(format!("删除「{}」失败：{}", e.name, x));
+                    break;
+                }
+            }
+            let res = match err {
+                Some(x) => Err(x),
+                None => Ok(()),
+            };
+            let _ = tx.send(DriveMsg::Done { title: format!("删除 {} 项", n), res });
             ui.request_repaint();
         });
     }
@@ -2322,7 +2666,11 @@ impl App {
             }
             View::Yunx => {
                 if self.yunx_tab == 1 {
-                    "YunX 下载 · 账号".to_string()
+                    if let YunxUi::Drive(d) = &self.yunx_state {
+                        format!("YunX 下载 · {} 网盘", d.platform.label())
+                    } else {
+                        "YunX 下载 · 账号".to_string()
+                    }
                 } else {
                     "YunX 下载 · 解析下载".to_string()
                 }
@@ -3255,9 +3603,16 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry, btn_rows: usize) {
         let pal = pal.clone();
         let plats = yunx::account_platforms();
         if self.yunx_tab == 1 {
-            ScrollArea::vertical().auto_shrink([false; 2]).id_salt("yunx_acc_scroll").show(ui, |ui| {
-                self.yunx_accounts_view(ctx, ui, &pal, &plats);
-            });
+            if let YunxUi::Drive(d) = self.yunx_state.clone() {
+                ScrollArea::vertical().auto_shrink([false; 2]).id_salt("yunx_drive_scroll").show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    self.yunx_drive_view(ctx, ui, &pal, d);
+                });
+            } else {
+                ScrollArea::vertical().auto_shrink([false; 2]).id_salt("yunx_acc_scroll").show(ui, |ui| {
+                    self.yunx_accounts_view(ctx, ui, &pal, &plats);
+                });
+            }
             return;
         }
         ScrollArea::vertical().auto_shrink([false; 2]).id_salt("yunx_scroll").show(ui, |ui| {
@@ -3289,8 +3644,8 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry, btn_rows: usize) {
                         }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        pill(ui, "其他网盘仅识别", pal.panel_hover, pal.muted);
-                        pill(ui, "夸克分享", pal.ok_bg, pal.ok);
+                        pill(ui, "8 平台网盘", pal.ok_bg, pal.ok);
+                        pill(ui, "分享可进文件夹 / 下载 / 转存", pal.ok_bg, pal.ok);
                         pill(ui, "GitHub", pal.ok_bg, pal.ok);
                         pill(ui, "直链", pal.ok_bg, pal.ok);
                         let logged = yunx::is_logged_in();
@@ -3362,93 +3717,11 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry, btn_rows: usize) {
                         });
                     });
                 }
-                YunxUi::Listed { platform, url, files, error } => {
-                    settings_card(ui, &pal, |ui| {
-                        ui.horizontal(|ui| {
-                            let (bg, fg) = pal.chip[0];
-                            pill(ui, platform.label(), bg, fg);
-                            ui.label(mono(shorten(&url, 56), 12.0, pal.text2));
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if button(ui, &pal, "打开分享页 ↗", Btn::Ghost).clicked() {
-                                    util::open_url(&url);
-                                }
-                                let faved = self.yunx_favs.iter().any(|f| f.url == url);
-                                let fav_label = if faved { "★ 已收藏" } else { "★ 收藏" };
-                                if button_w(ui, &pal, fav_label, if faved { Btn::Ghost } else { Btn::Soft }, 92.0).clicked() {
-                                    let inp = if self.yunx_input.contains(&url) {
-                                        self.yunx_input.clone()
-                                    } else {
-                                        url.clone()
-                                    };
-                                    let t = files
-                                        .first()
-                                        .map(|f| f.name.clone())
-                                        .unwrap_or_else(|| format!("{} · {}", platform.label(), url));
-                                    self.yunx_toggle_fav(&inp, &t);
-                                }
-                                ui.label(reg(format!("共 {} 项", files.len()), 12.0, pal.muted));
-                            });
-                        });
-                        if !yunx::is_logged_in() {
-                            egui::Frame::new()
-                                .fill(pal.sky_bg)
-                                .corner_radius(CornerRadius::same(6))
-                                .inner_margin(Margin::same(8))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.horizontal(|ui| {
-                                        pill(ui, "未登录", pal.sky_bg, pal.sky);
-                                        ui.label(reg(
-                                            "夸克匿名解析通常只能列出文件；登录夸克云盘（填入 Cookie）后可直接解析下载直链。",
-                                            11.5,
-                                            pal.text2,
-                                        ));
-                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            if button_w(ui, &pal, "去登录", Btn::Soft, 72.0).clicked() {
-                                                self.yunx_tab = 1;
-                                            }
-                                        });
-                                    });
-                                });
-                        }
-                        if !error.is_empty() {
-                            egui::Frame::new()
-                                .fill(pal.danger_bg)
-                                .corner_radius(CornerRadius::same(6))
-                                .inner_margin(Margin::same(8))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.add(egui::Label::new(reg(error.clone(), 11.5, pal.danger)).wrap());
-                                });
-                        }
-                        ui.add_space(2.0);
-                        let mut pick: Option<yunx::PanFile> = None;
-                        for f in &files {
-                            ui.horizontal(|ui| {
-                                ui.add(egui::Label::new(reg(shorten(&f.name, 48), 12.5, pal.text)).truncate());
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    let resolving = self.yunx_resolving.as_deref() == Some(f.fid.as_str());
-                                    let label = if resolving { "获取直链…" } else { "下载" };
-                                    if button_w(ui, &pal, label, Btn::Primary, 88.0).clicked()
-                                        && !resolving
-                                        && !f.is_dir
-                                    {
-                                        pick = Some(f.clone());
-                                    }
-                                    ui.label(reg(yunx::human_size(f.size), 11.5, pal.muted));
-                                    if f.is_dir {
-                                        pill(ui, "文件夹", pal.panel_hover, pal.muted);
-                                    }
-                                });
-                            });
-                            ui.separator();
-                        }
-                        if let Some(f) = pick {
-                            if platform == yunx::Platform::Quark {
-                                self.yunx_resolve_quark(ctx, f);
-                            }
-                        }
-                    });
+                YunxUi::Share(s) => {
+                    self.yunx_share_view(ctx, ui, &pal, s);
+                }
+                YunxUi::Drive(d) => {
+                    self.yunx_drive_view(ctx, ui, &pal, d);
                 }
             }
             // 我的收藏
@@ -5601,6 +5874,512 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry, btn_rows: usize) {
     }
 
 // ------------------------------------------------------------------ YunX 账号页签（多平台）
+    /// 列出「分享解析」结果：面包屑进入子文件夹、勾选下载、转存到网盘
+    fn yunx_share_view(&mut self, ctx: &egui::Context, ui: &mut Ui, pal: &Palette, s: ShareUi) {
+        let pal = pal.clone();
+        let logged = drive::is_logged(s.platform);
+        let mut enter: Option<(String, String)> = None;
+        let mut goto: Option<Vec<(String, String)>> = None;
+        let mut refresh = false;
+        let mut toggle_all = false;
+        let mut sel_change: Option<(String, bool)> = None;
+        let mut dl: Vec<drive::Entry> = Vec::new();
+        let mut save_sel: Vec<drive::Entry> = Vec::new();
+        let mut open_url = false;
+        let mut go_accounts = false;
+        settings_card(ui, &pal, |ui| {
+            ui.horizontal(|ui| {
+                let (bg, fg) = pal.chip[0];
+                pill(ui, s.platform.label(), bg, fg);
+                ui.add(egui::Label::new(mono(shorten(&s.url, 52), 12.0, pal.text2)).truncate());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if button(ui, &pal, "打开分享页 ↗", Btn::Ghost).clicked() {
+                        open_url = true;
+                    }
+                    let faved = self.yunx_favs.iter().any(|f| f.url == s.url);
+                    let fav_label = if faved { "★ 已收藏" } else { "★ 收藏" };
+                    if button_w(ui, &pal, fav_label, if faved { Btn::Ghost } else { Btn::Soft }, 92.0).clicked() {
+                        let inp = if self.yunx_input.contains(&s.url) {
+                            self.yunx_input.clone()
+                        } else {
+                            s.url.clone()
+                        };
+                        let t = s
+                            .files
+                            .first()
+                            .map(|f| f.name.clone())
+                            .unwrap_or_else(|| format!("{} · {}", s.platform.label(), s.url));
+                        self.yunx_toggle_fav(&inp, &t);
+                    }
+                    ui.label(reg(format!("共 {} 项", s.files.len()), 12.0, pal.muted));
+                });
+            });
+            if !logged {
+                egui::Frame::new()
+                    .fill(pal.sky_bg)
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            pill(ui, "未登录", pal.sky_bg, pal.sky);
+                            ui.label(reg(
+                                format!("可浏览{}分享目录；下载直链与转存需要先到账号页对{}网页登录。", s.platform.label(), s.platform.label()),
+                                11.5,
+                                pal.text2,
+                            ));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if button_w(ui, &pal, "去登录", Btn::Soft, 72.0).clicked() {
+                                    go_accounts = true;
+                                }
+                            });
+                        });
+                    });
+            }
+            // 面包屑
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .selectable_label(
+                        s.trail.is_empty(),
+                        reg("分享根目录", 12.5, if s.trail.is_empty() { pal.accent } else { pal.text2 }),
+                    )
+                    .clicked()
+                    && !s.trail.is_empty()
+                {
+                    goto = Some(Vec::new());
+                }
+                for (i, (_id, name)) in s.trail.iter().enumerate() {
+                    ui.label(reg("/", 12.5, pal.muted));
+                    let last = i + 1 == s.trail.len();
+                    if ui
+                        .selectable_label(last, reg(shorten(name, 18), 12.5, if last { pal.accent } else { pal.text2 }))
+                        .clicked()
+                        && !last
+                    {
+                        goto = Some(s.trail[..=i].to_vec());
+                    }
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if button(ui, &pal, "刷新", Btn::Ghost).clicked() {
+                        refresh = true;
+                    }
+                    if !s.trail.is_empty() && button(ui, &pal, "↑ 上一级", Btn::Soft).clicked() {
+                        goto = Some(s.trail[..s.trail.len() - 1].to_vec());
+                    }
+                });
+            });
+            let sel_files: Vec<drive::Entry> = s.files.iter().filter(|f| s.selected.contains(&f.id) && !f.is_dir).cloned().collect();
+            let sel_dirs: Vec<drive::Entry> = s.files.iter().filter(|f| s.selected.contains(&f.id) && f.is_dir).cloned().collect();
+            let sel_all: Vec<drive::Entry> = s.files.iter().filter(|f| s.selected.contains(&f.id)).cloned().collect();
+            ui.horizontal(|ui| {
+                if button(ui, &pal, "全选 / 取消全选", Btn::Ghost).clicked() {
+                    toggle_all = true;
+                }
+                let dl_lbl = if sel_files.is_empty() {
+                    "下载所选".to_string()
+                } else {
+                    format!("下载所选（{} 个文件）", sel_files.len())
+                };
+                if button(ui, &pal, &dl_lbl, if sel_files.is_empty() { Btn::Soft } else { Btn::Primary }).clicked() && !sel_files.is_empty() {
+                    dl = sel_files.clone();
+                }
+                let sv_lbl = if sel_all.is_empty() {
+                    "转存所选到我的网盘（根目录）".to_string()
+                } else {
+                    format!("转存所选 {} 项到我的网盘（根目录）", sel_all.len())
+                };
+                if button(ui, &pal, &sv_lbl, if sel_all.is_empty() { Btn::Soft } else { Btn::Primary }).clicked() && !sel_all.is_empty() {
+                    save_sel = sel_all.clone();
+                }
+                if self.drive_busy {
+                    pill(ui, "处理中…", pal.accent_bg, pal.accent);
+                }
+                if !sel_dirs.is_empty() {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(reg("文件夹可勾选后转存", 11.5, pal.muted));
+                    });
+                }
+            });
+            if !s.error.is_empty() {
+                egui::Frame::new()
+                    .fill(pal.danger_bg)
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.add(egui::Label::new(reg(s.error.clone(), 11.5, pal.danger)).wrap());
+                    });
+            }
+            ui.add_space(2.0);
+            if s.files.is_empty() {
+                ui.label(reg(
+                    if self.drive_busy { "正在读取目录…" } else { "这个目录是空的" },
+                    12.5,
+                    pal.muted,
+                ));
+            }
+            for f in &s.files {
+                let mut checked = s.selected.contains(&f.id);
+                ui.horizontal(|ui| {
+                    if ui.checkbox(&mut checked, "").changed() {
+                        sel_change = Some((f.id.clone(), checked));
+                    }
+                    if f.is_dir {
+                        let r = ui.add(egui::Label::new(reg(shorten(&f.name, 40), 12.5, pal.text)).sense(egui::Sense::click()));
+                        if r.clicked() {
+                            enter = Some((f.id.clone(), f.name.clone()));
+                        }
+                        pill(ui, "文件夹", pal.panel_hover, pal.muted);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if button_w(ui, &pal, "进入", Btn::Soft, 64.0).clicked() {
+                                enter = Some((f.id.clone(), f.name.clone()));
+                            }
+                        });
+                    } else {
+                        ui.add(egui::Label::new(reg(shorten(&f.name, 44), 12.5, pal.text)).truncate());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if button_w(ui, &pal, "下载", Btn::Soft, 68.0).clicked() {
+                                dl = vec![f.clone()];
+                            }
+                            ui.label(reg(yunx::human_size(f.size), 11.5, pal.muted));
+                        });
+                    }
+                });
+                ui.separator();
+            }
+        });
+        if let Some((id, name)) = enter {
+            let mut trail = s.trail.clone();
+            trail.push((id, name));
+            self.yunx_enter_dir(ctx, trail);
+        }
+        if let Some(trail) = goto {
+            self.yunx_enter_dir(ctx, trail);
+        }
+        if let Some((id, on)) = sel_change {
+            if let YunxUi::Share(cur) = &mut self.yunx_state {
+                if on {
+                    cur.selected.insert(id);
+                } else {
+                    cur.selected.remove(&id);
+                }
+            }
+        }
+        if toggle_all {
+            if let YunxUi::Share(cur) = &mut self.yunx_state {
+                if cur.selected.len() == cur.files.len() {
+                    cur.selected.clear();
+                } else {
+                    cur.selected = cur.files.iter().map(|f| f.id.clone()).collect();
+                }
+            }
+        }
+        if refresh {
+            self.yunx_refresh(ctx);
+        }
+        if !dl.is_empty() {
+            self.yunx_share_download(ctx, dl);
+        }
+        if !save_sel.is_empty() {
+            self.yunx_share_save(ctx, save_sel);
+        }
+        if open_url {
+            util::open_url(&s.url);
+        }
+        if go_accounts {
+            self.yunx_state = YunxUi::Idle;
+            self.yunx_tab = 1;
+        }
+    }
+
+    /// 已登录个人网盘浏览：面包屑进目录、下载、重命名、删除、新建文件夹
+    fn yunx_drive_view(&mut self, ctx: &egui::Context, ui: &mut Ui, pal: &Palette, d: DriveUi) {
+        let pal = pal.clone();
+        let mut enter: Option<(String, String)> = None;
+        let mut goto: Option<Vec<(String, String)>> = None;
+        let mut refresh = false;
+        let mut toggle_all = false;
+        let mut sel_change: Option<(String, bool)> = None;
+        let mut dl: Vec<drive::Entry> = Vec::new();
+        let mut start_create = false;
+        let mut create_ok = false;
+        let mut create_cancel = false;
+        let mut start_rename: Option<drive::Entry> = None;
+        let mut rename_ok = false;
+        let mut rename_cancel = false;
+        let mut del_single: Option<drive::Entry> = None;
+        let mut del_confirm = false;
+        let mut del_cancel = false;
+        let mut back_accounts = false;
+        settings_card(ui, &pal, |ui| {
+            ui.horizontal(|ui| {
+                let (bg, fg) = pal.chip[0];
+                pill(ui, &format!("{} 网盘", d.platform.label()), bg, fg);
+                let here = if d.trail.is_empty() { "根目录" } else { d.trail.last().map(|t| t.1.as_str()).unwrap_or("根目录") };
+                ui.add(egui::Label::new(reg(format!("我的网盘 · {}", shorten(here, 30)), 12.5, pal.text2)).truncate());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if button(ui, &pal, "返回账号列表", Btn::Ghost).clicked() {
+                        back_accounts = true;
+                    }
+                    ui.label(reg(format!("共 {} 项", d.files.len()), 12.0, pal.muted));
+                });
+            });
+            // 面包屑 + 目录操作
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .selectable_label(
+                        d.trail.is_empty(),
+                        reg("我的网盘", 12.5, if d.trail.is_empty() { pal.accent } else { pal.text2 }),
+                    )
+                    .clicked()
+                    && !d.trail.is_empty()
+                {
+                    goto = Some(Vec::new());
+                }
+                for (i, (_id, name)) in d.trail.iter().enumerate() {
+                    ui.label(reg("/", 12.5, pal.muted));
+                    let last = i + 1 == d.trail.len();
+                    if ui
+                        .selectable_label(last, reg(shorten(name, 18), 12.5, if last { pal.accent } else { pal.text2 }))
+                        .clicked()
+                        && !last
+                    {
+                        goto = Some(d.trail[..=i].to_vec());
+                    }
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if button(ui, &pal, "新建文件夹", Btn::Soft).clicked() {
+                        start_create = true;
+                    }
+                    if button(ui, &pal, "刷新", Btn::Ghost).clicked() {
+                        refresh = true;
+                    }
+                    if !d.trail.is_empty() && button(ui, &pal, "↑ 上一级", Btn::Soft).clicked() {
+                        goto = Some(d.trail[..d.trail.len() - 1].to_vec());
+                    }
+                });
+            });
+            if self.drive_creating {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(reg("新文件夹名称：", 12.0, pal.muted));
+                    ui.add(egui::TextEdit::singleline(&mut self.drive_new_name).desired_width(280.0));
+                    if button(ui, &pal, "创建", Btn::Primary).clicked() {
+                        create_ok = true;
+                    }
+                    if button(ui, &pal, "取消", Btn::Ghost).clicked() {
+                        create_cancel = true;
+                    }
+                });
+            }
+            if !self.drive_confirm_del.is_empty() {
+                ui.add_space(4.0);
+                egui::Frame::new()
+                    .fill(pal.danger_bg)
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            let names: Vec<String> = self
+                                .drive_confirm_del
+                                .iter()
+                                .take(3)
+                                .map(|e| format!("「{}」", shorten(&e.name, 18)))
+                                .collect();
+                            ui.label(reg(
+                                format!("确认删除 {} 共 {} 项？删除后会移入网盘回收站。", names.join("、"), self.drive_confirm_del.len()),
+                                12.0,
+                                pal.danger,
+                            ));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if button_w(ui, &pal, "取消", Btn::Ghost, 60.0).clicked() {
+                                    del_cancel = true;
+                                }
+                                if button_w(ui, &pal, "确认删除", Btn::Primary, 88.0).clicked() {
+                                    del_confirm = true;
+                                }
+                            });
+                        });
+                    });
+            }
+            let sel_files: Vec<drive::Entry> = d.files.iter().filter(|f| d.selected.contains(&f.id) && !f.is_dir).cloned().collect();
+            let sel_all: Vec<drive::Entry> = d.files.iter().filter(|f| d.selected.contains(&f.id)).cloned().collect();
+            ui.horizontal(|ui| {
+                if button(ui, &pal, "全选 / 取消全选", Btn::Ghost).clicked() {
+                    toggle_all = true;
+                }
+                let dl_lbl = if sel_files.is_empty() {
+                    "下载所选".to_string()
+                } else {
+                    format!("下载所选（{} 个文件）", sel_files.len())
+                };
+                if button(ui, &pal, &dl_lbl, if sel_files.is_empty() { Btn::Soft } else { Btn::Primary }).clicked() && !sel_files.is_empty() {
+                    dl = sel_files.clone();
+                }
+                let del_lbl = if sel_all.is_empty() {
+                    "删除所选".to_string()
+                } else {
+                    format!("删除所选（{}）", sel_all.len())
+                };
+                if button(ui, &pal, &del_lbl, Btn::Ghost).clicked() && !sel_all.is_empty() {
+                    del_single = None;
+                    self.drive_confirm_del = sel_all.clone();
+                }
+                if self.drive_busy {
+                    pill(ui, "处理中…", pal.accent_bg, pal.accent);
+                }
+            });
+            if !d.error.is_empty() {
+                egui::Frame::new()
+                    .fill(pal.danger_bg)
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.add(egui::Label::new(reg(d.error.clone(), 11.5, pal.danger)).wrap());
+                    });
+            }
+            ui.add_space(2.0);
+            if d.files.is_empty() {
+                ui.label(reg(
+                    if self.drive_busy { "正在读取目录…" } else { "这个目录是空的" },
+                    12.5,
+                    pal.muted,
+                ));
+            }
+            for f in &d.files {
+                let editing_id = self.drive_edit.as_ref().map(|x| x.0.clone());
+                if editing_id.as_deref() == Some(f.id.as_str()) {
+                    ui.horizontal(|ui| {
+                        if f.is_dir {
+                            pill(ui, "文件夹", pal.panel_hover, pal.muted);
+                        }
+                        let mut txt = self.drive_edit.as_ref().map(|x| x.1.clone()).unwrap_or_default();
+                        let resp = ui.add(egui::TextEdit::singleline(&mut txt).desired_width(300.0));
+                        if resp.changed() {
+                            if let Some(x) = &mut self.drive_edit {
+                                x.1 = txt;
+                            }
+                        }
+                        if button(ui, &pal, "保存", Btn::Primary).clicked() {
+                            rename_ok = true;
+                        }
+                        if button(ui, &pal, "取消", Btn::Ghost).clicked() {
+                            rename_cancel = true;
+                        }
+                    });
+                    ui.separator();
+                    continue;
+                }
+                let mut checked = d.selected.contains(&f.id);
+                ui.horizontal(|ui| {
+                    if ui.checkbox(&mut checked, "").changed() {
+                        sel_change = Some((f.id.clone(), checked));
+                    }
+                    if f.is_dir {
+                        let r = ui.add(egui::Label::new(reg(shorten(&f.name, 38), 12.5, pal.text)).sense(egui::Sense::click()));
+                        if r.clicked() {
+                            enter = Some((f.id.clone(), f.name.clone()));
+                        }
+                        pill(ui, "文件夹", pal.panel_hover, pal.muted);
+                    } else {
+                        ui.add(egui::Label::new(reg(shorten(&f.name, 42), 12.5, pal.text)).truncate());
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if button_w(ui, &pal, "删除", Btn::Ghost, 56.0).clicked() {
+                            del_single = Some(f.clone());
+                        }
+                        if button_w(ui, &pal, "重命名", Btn::Ghost, 72.0).clicked() {
+                            start_rename = Some(f.clone());
+                        }
+                        if f.is_dir {
+                            if button_w(ui, &pal, "进入", Btn::Soft, 64.0).clicked() {
+                                enter = Some((f.id.clone(), f.name.clone()));
+                            }
+                        } else {
+                            if button_w(ui, &pal, "下载", Btn::Soft, 64.0).clicked() {
+                                dl = vec![f.clone()];
+                            }
+                            ui.label(reg(yunx::human_size(f.size), 11.5, pal.muted));
+                        }
+                    });
+                });
+                ui.separator();
+            }
+        });
+        if let Some((id, name)) = enter {
+            let mut trail = d.trail.clone();
+            trail.push((id, name));
+            self.yunx_enter_dir(ctx, trail);
+        }
+        if let Some(trail) = goto {
+            self.yunx_enter_dir(ctx, trail);
+        }
+        if let Some((id, on)) = sel_change {
+            if let YunxUi::Drive(cur) = &mut self.yunx_state {
+                if on {
+                    cur.selected.insert(id);
+                } else {
+                    cur.selected.remove(&id);
+                }
+            }
+        }
+        if toggle_all {
+            if let YunxUi::Drive(cur) = &mut self.yunx_state {
+                if cur.selected.len() == cur.files.len() {
+                    cur.selected.clear();
+                } else {
+                    cur.selected = cur.files.iter().map(|f| f.id.clone()).collect();
+                }
+            }
+        }
+        if start_create {
+            self.drive_creating = true;
+            self.drive_new_name.clear();
+        }
+        if create_cancel {
+            self.drive_creating = false;
+            self.drive_new_name.clear();
+        }
+        if create_ok {
+            self.yunx_drive_mkdir(ctx);
+        }
+        if let Some(e) = start_rename {
+            self.drive_edit = Some((e.id.clone(), e.name.clone()));
+        }
+        if rename_cancel {
+            self.drive_edit = None;
+        }
+        if rename_ok {
+            self.yunx_drive_rename(ctx);
+        }
+        if let Some(e) = del_single {
+            self.drive_confirm_del = vec![e];
+        }
+        if del_cancel {
+            self.drive_confirm_del.clear();
+        }
+        if del_confirm {
+            self.yunx_drive_delete(ctx);
+        }
+        if refresh {
+            self.yunx_refresh(ctx);
+        }
+        if !dl.is_empty() {
+            self.yunx_drive_download(ctx, dl);
+        }
+        if back_accounts {
+            self.yunx_state = YunxUi::Idle;
+            self.drive_busy = false;
+            self.drive_edit = None;
+            self.drive_confirm_del.clear();
+            self.drive_creating = false;
+        }
+    }
+
     fn yunx_accounts_view(&mut self, ctx: &egui::Context, ui: &mut Ui, pal: &Palette, plats: &[yunx::AccountPlatform]) {
         section_title(ui, pal, "云盘账号");
         ui.horizontal(|ui| {
@@ -5622,6 +6401,7 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry, btn_rows: usize) {
         let mut clear_p: Option<String> = None;
         let mut save_p: Option<(String, bool, String)> = None;
         let mut web_start: Option<String> = None;
+        let mut drive_open: Option<String> = None;
         let mut web_cancel = false;
         let mut cancel = false;
         let active_key = self.pan_web.as_ref().map(|s| s.key.to_string());
@@ -5629,6 +6409,7 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry, btn_rows: usize) {
             let logged = self.pan_login.logged_in(p.key);
             let editing = self.pan_edit_platform == p.key;
             let web_supported = weblogin::spec_for(p.key).is_some();
+            let can_drive = drive::platform_of_key(p.key).map(drive::is_drive_platform).unwrap_or(false);
             let web_active = active_key.as_deref() == Some(p.key);
             let other_web_active = active_key.is_some() && !web_active;
             egui::Frame::new()
@@ -5654,14 +6435,16 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry, btn_rows: usize) {
                                     pill(ui, "未登录", pal.panel_hover, pal.muted);
                                 }
                                 if p.embed {
-                                    pill(ui, "已接入解析", pal.accent_bg, pal.accent);
+                                    pill(ui, "解析 + 网盘", pal.accent_bg, pal.accent);
+                                } else if can_drive {
+                                    pill(ui, "网盘浏览", pal.accent_bg, pal.accent);
                                 } else {
                                     pill(ui, "仅保存 Cookie", pal.panel_hover, pal.muted);
                                 }
                             });
                             let desc = match (web_supported, p.embed) {
-                                (true, true) => "点「网页登录」在内嵌浏览器中登录，自动保存登录态并接入解析；也可手动填 Cookie 兜底",
-                                (true, false) => "点「网页登录」自动读取登录凭据并保存备用（该平台暂未内嵌解析）；也可手动填 Cookie 兜底",
+                                (true, true) => "点「网页登录」自动获取登录态；登录后可点「进入网盘」浏览、下载、编辑文件，也可解析分享",
+                                (true, false) => "点「网页登录」自动获取登录态；登录后可点「进入网盘」浏览、下载、编辑文件",
                                 (false, true) => "登录后可解析该网盘分享的下载直链，支持在线校验 Cookie 是否有效",
                                 (false, false) => "该平台暂不支持网页登录：Cookie 先保存备用；请求该平台时会自动附带",
                             };
@@ -5674,6 +6457,11 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry, btn_rows: usize) {
                                 }
                                 pill(ui, "等待网页登录…", pal.accent_bg, pal.accent);
                             } else {
+                                if logged && can_drive {
+                                    if button_w(ui, pal, "进入网盘", Btn::Primary, 92.0).clicked() {
+                                        drive_open = Some(p.key.to_string());
+                                    }
+                                }
                                 if web_supported {
                                     let (lbl, kind) = if logged {
                                         ("重新登录", Btn::Ghost)
@@ -5764,6 +6552,15 @@ fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry, btn_rows: usize) {
                     }
                 });
             ui.add_space(6.0);
+        }
+        if let Some(k) = drive_open {
+            if let Some(pl) = drive::platform_of_key(&k) {
+                if drive::is_logged(pl) {
+                    self.yunx_drive_open(ctx, pl);
+                } else {
+                    self.toast(format!("{} 还没有登录，请先点「网页登录」", pl.label()), ToastKind::Warn);
+                }
+            }
         }
         if let Some(k) = toggle {
             if self.pan_edit_platform == k {
@@ -7439,39 +8236,107 @@ impl eframe::App for App {
                 }
             }
         }
-        let q_res = self.yunx_rx.as_ref().and_then(|rx| rx.try_recv().ok());
-        if let Some(res) = q_res {
-            self.yunx_rx = None;
-            match res {
-                Ok((qctx, files)) => {
-                    self.yunx_ctx = Some(qctx);
-                    self.yunx_state = YunxUi::Listed {
-                        platform: yunx::Platform::Quark,
-                        url: self.yunx_last_url.clone(),
-                        files,
-                        error: String::new(),
-                    };
-                }
-                Err(e) => {
-                    self.yunx_state = YunxUi::Error(format!("夸克解析失败：{}", e));
+        // 网盘 / 分享后台消息
+        let mut dmsgs: Vec<DriveMsg> = Vec::new();
+        let mut ddisc = false;
+        if let Some(rx) = &self.drive_rx {
+            loop {
+                match rx.try_recv() {
+                    Ok(m) => dmsgs.push(m),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        ddisc = true;
+                        break;
+                    }
                 }
             }
         }
-        let dl_res = self.yunx_dl_rx.as_ref().and_then(|rx| rx.try_recv().ok());
-        if let Some(res) = dl_res {
-            self.yunx_dl_rx = None;
-            self.yunx_resolving = None;
-            match res {
-                Ok((fname, url)) => {
-                    self.yunx_submit_download(&fname, &url);
-                    self.toast(format!("已获取直链，开始下载 {}", fname), ToastKind::Ok);
-                }
-                Err(e) => {
-                    if let YunxUi::Listed { error, .. } = &mut self.yunx_state {
-                        *error = e.clone();
+        if !dmsgs.is_empty() || ddisc {
+            self.drive_rx = None;
+            self.drive_busy = false;
+        }
+        for m in dmsgs {
+            match m {
+                DriveMsg::ShareParsed { platform, url, res } => match res {
+                    Ok((sctx, files)) => {
+                        self.yunx_state = YunxUi::Share(ShareUi {
+                            platform,
+                            url,
+                            ctx: sctx,
+                            trail: Vec::new(),
+                            files,
+                            selected: Default::default(),
+                            error: String::new(),
+                        });
                     }
-                    self.toast(e, ToastKind::Err);
+                    Err(e) => {
+                        self.yunx_state = YunxUi::Error(format!("{} 分享解析失败：{}", platform.label(), e));
+                    }
+                },
+                DriveMsg::Listed { gen, trail, res, ctx: nctx } => {
+                    if gen == self.drive_gen {
+                        match &mut self.yunx_state {
+                            YunxUi::Share(s) => {
+                                if let Some(c) = nctx {
+                                    s.ctx = c;
+                                }
+                                s.trail = trail;
+                                s.selected.clear();
+                                match res {
+                                    Ok(f) => {
+                                        s.files = f;
+                                        s.error.clear();
+                                    }
+                                    Err(e) => s.error = e,
+                                }
+                            }
+                            YunxUi::Drive(d) => {
+                                d.trail = trail;
+                                d.selected.clear();
+                                match res {
+                                    Ok(f) => {
+                                        d.files = f;
+                                        d.error.clear();
+                                    }
+                                    Err(e) => d.error = e,
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
                 }
+                DriveMsg::Dl { items } => {
+                    for (name, r) in items {
+                        match r {
+                            Ok(spec) => {
+                                self.yunx_submit_spec(&name, &spec);
+                                self.toast(format!("已获取直链，开始下载 {}", name), ToastKind::Ok);
+                            }
+                            Err(e) => {
+                                match &mut self.yunx_state {
+                                    YunxUi::Share(s) => s.error = e.clone(),
+                                    YunxUi::Drive(d) => d.error = e.clone(),
+                                    _ => {}
+                                }
+                                self.toast(e, ToastKind::Err);
+                            }
+                        }
+                    }
+                }
+                DriveMsg::Done { title, res } => match res {
+                    Ok(()) => {
+                        self.toast(format!("{}成功", title), ToastKind::Ok);
+                        let trail = match &self.yunx_state {
+                            YunxUi::Share(s) => Some(s.trail.clone()),
+                            YunxUi::Drive(d) => Some(d.trail.clone()),
+                            _ => None,
+                        };
+                        if let Some(t) = trail {
+                            self.yunx_enter_dir(ctx, t);
+                        }
+                    }
+                    Err(e) => self.toast(e, ToastKind::Err),
+                },
             }
         }
         // 4) 任务完成事件 → toast
@@ -7532,7 +8397,7 @@ impl eframe::App for App {
             || self.komi_star_busy
             || matches!(self.komi_detail, Some((_, KomiDetailState::Loading)))
             || matches!(self.yunx_state, YunxUi::Parsing(_))
-            || self.yunx_resolving.is_some()
+            || self.drive_busy
             || self.pan_verify_busy
             || self.pan_web.is_some();
         ctx.request_repaint_after(Duration::from_millis(if busy { 200 } else { 500 }));

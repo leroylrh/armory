@@ -58,7 +58,15 @@ pub enum Payload {
         download_only: bool,
     },
     /// 内嵌 YunX 下载：多线程分片 + 断点续传保存到 <下载根目录>\SoftwareHub\YunX
-    YunxDownload { name: String, url: String, threads: usize, mirrors: Vec<String>, auto_mirror: bool },
+    YunxDownload {
+        name: String,
+        url: String,
+        threads: usize,
+        mirrors: Vec<String>,
+        auto_mirror: bool,
+        /// 网盘直链所需请求头（Cookie / Referer / User-Agent）
+        headers: Vec<(String, String)>,
+    },
 }
 
 pub struct Job {
@@ -258,8 +266,8 @@ impl Jobs {
             Some(Payload::UrlDownload { url, name, threads, mirrors, auto_mirror, download_only }) => {
                 run_url_download(job, &url, &name, threads, &mirrors, auto_mirror, download_only)
             }
-            Some(Payload::YunxDownload { name, url, threads, mirrors, auto_mirror }) => {
-                run_yunx_download(job, &name, &url, threads, &mirrors, auto_mirror)
+            Some(Payload::YunxDownload { name, url, threads, mirrors, auto_mirror, headers }) => {
+                run_yunx_download(job, &name, &url, threads, &mirrors, auto_mirror, &headers)
             }
             None => Err("任务内容为空".into()),
         };
@@ -439,7 +447,7 @@ fn run_gh_download(
     if prog.total.load(Ordering::Relaxed) == 0 {
         prog.total.store(asset.size, Ordering::Relaxed);
     }
-    download::download_multithread(&agent, &ordered, &dest, threads.max(1), &prog, &job.cancel)?;
+    download::download_multithread(&agent, &ordered, &dest, threads.max(1), &prog, &job.cancel, &[])?;
     let el = prog.start.elapsed().as_secs_f64().max(0.001);
     let size = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(asset.size);
     let avg = size as f64 / el;
@@ -513,7 +521,7 @@ fn run_url_download(
     };
     job.log(format!("候选通道 {} 个: {}", ordered.len(), ordered.join(", ")));
     let prog = job.progress.clone().unwrap_or_else(DlProgress::new);
-    download::download_multithread(&agent, &ordered, &dest, threads.max(1), &prog, &job.cancel)?;
+    download::download_multithread(&agent, &ordered, &dest, threads.max(1), &prog, &job.cancel, &[])?;
     let el = prog.start.elapsed().as_secs_f64().max(0.001);
     let size = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
     job.log(format!("下载完成: {} · 用时 {:.1}s · 平均 {}", fmt_bytes(size), el, fmt_speed(size as f64 / el)));
@@ -543,13 +551,14 @@ fn run_yunx_download(
     threads: usize,
     mirrors: &[String],
     auto_mirror: bool,
+    headers: &[(String, String)],
 ) -> Result<String, String> {
     let agent = download::new_agent();
     if let Some(p) = &job.progress {
         p.set_msg("正在连接下载源…");
     }
     job.log(format!("下载地址: {}", url));
-    match agent.get(url).set("Range", "bytes=0-0").call() {
+    match download::get_with(&agent, url, headers).set("Range", "bytes=0-0").call() {
         Ok(resp) => {
             let ct = resp.header("content-type").unwrap_or("").to_lowercase();
             if ct.contains("text/html") {
@@ -580,7 +589,7 @@ fn run_yunx_download(
         cands
     };
     let prog = job.progress.clone().unwrap_or_else(DlProgress::new);
-    crate::yunx::download_resume(&agent, &ordered, &dest, threads.max(1), &prog, &job.cancel)?;
+    crate::yunx::download_resume(&agent, &ordered, &dest, threads.max(1), &prog, &job.cancel, headers)?;
     let el = prog.start.elapsed().as_secs_f64().max(0.001);
     let size = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
     job.log(format!(

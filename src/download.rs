@@ -240,8 +240,19 @@ pub struct RangeInfo {
     pub ranges: bool,
 }
 
-pub fn probe_size(agent: &ureq::Agent, url: &str) -> Result<RangeInfo, String> {
-    match agent.get(url).set("Range", "bytes=0-0").call() {
+/// 构造带自定义请求头（Cookie / Referer / UA 等）的 GET 请求
+pub fn get_with(agent: &ureq::Agent, url: &str, headers: &[(String, String)]) -> ureq::Request {
+    let mut r = agent.get(url);
+    for (k, v) in headers {
+        if !k.is_empty() && !v.is_empty() {
+            r = r.set(k, v);
+        }
+    }
+    r
+}
+
+pub fn probe_size(agent: &ureq::Agent, url: &str, headers: &[(String, String)]) -> Result<RangeInfo, String> {
+    match get_with(agent, url, headers).set("Range", "bytes=0-0").call() {
         Ok(resp) => {
             let status = resp.status();
             if status == 206 {
@@ -293,6 +304,7 @@ fn single_stream(
     dest: &Path,
     prog: &Arc<DlProgress>,
     cancel: &Arc<AtomicBool>,
+    headers: &[(String, String)],
 ) -> Result<(), String> {
     ensure_parent(dest)?;
     let mut last_err = String::from("没有可用通道");
@@ -300,7 +312,7 @@ fn single_stream(
         if cancel.load(Ordering::Relaxed) {
             return Err("已取消".into());
         }
-        match agent.get(url).call() {
+        match get_with(agent, url, headers).call() {
             Ok(resp) => {
                 let cl = resp.header("content-length").and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
                 prog.total.store(cl, Ordering::Relaxed);
@@ -345,6 +357,7 @@ pub fn download_multithread(
     threads: usize,
     prog: &Arc<DlProgress>,
     cancel: &Arc<AtomicBool>,
+    headers: &[(String, String)],
 ) -> Result<(), String> {
     if cands_in.is_empty() {
         return Err("没有下载地址".into());
@@ -353,7 +366,7 @@ pub fn download_multithread(
     let mut info: Option<RangeInfo> = None;
     let mut first_err = String::new();
     for u in cands_in {
-        match probe_size(agent, u) {
+        match probe_size(agent, u, headers) {
             Ok(i) => {
                 info = Some(i);
                 break;
@@ -378,7 +391,7 @@ pub fn download_multithread(
     let threads = threads.max(1);
 
     if !info.ranges || info.total < MIN_CHUNK * 2 || threads == 1 {
-        return single_stream(agent, &cands, dest, prog, cancel);
+        return single_stream(agent, &cands, dest, prog, cancel, headers);
     }
 
     for attempt_round in 0..2 {
@@ -406,6 +419,7 @@ pub fn download_multithread(
         let fail: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let mut handles = Vec::new();
 
+        let hdrs: Vec<(String, String)> = headers.to_vec();
         for _ in 0..threads {
             let agent = agent.clone();
             let file = file.clone();
@@ -415,6 +429,7 @@ pub fn download_multithread(
             let cands = cands.clone();
             let prog = prog.clone();
             let cancel = cancel.clone();
+            let hdrs = hdrs.clone();
             handles.push(std::thread::spawn(move || {
                 let nc = cands.len();
                 loop {
@@ -436,8 +451,7 @@ pub fn download_multithread(
                         }
                         // 慢块重调度：先换下一个通道，再回头重试主通道
                         let url = &cands[(attempt as usize) % nc];
-                        let resp = agent
-                            .get(url)
+                        let resp = get_with(&agent, url, &hdrs)
                             .set("Range", &format!("bytes={}-{}", start, end))
                             .call();
                         match resp {
@@ -529,7 +543,7 @@ pub fn download_multithread(
                 drop(file);
                 if attempt_round == 0 {
                     prog.done.store(0, Ordering::Relaxed);
-                    return single_stream(agent, &cands, dest, prog, cancel);
+                    return single_stream(agent, &cands, dest, prog, cancel, headers);
                 }
                 return Err("分块与整文件下载均失败".into());
             }

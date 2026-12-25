@@ -602,6 +602,7 @@ pub fn download_resume(
     threads: usize,
     prog: &Arc<DlProgress>,
     cancel: &Arc<AtomicBool>,
+    headers: &[(String, String)],
 ) -> Result<(), String> {
     if cands_in.is_empty() {
         return Err("没有下载地址".into());
@@ -609,7 +610,7 @@ pub fn download_resume(
     let mut info: Option<download::RangeInfo> = None;
     let mut first_err = String::new();
     for u in cands_in {
-        match download::probe_size(agent, u) {
+        match download::probe_size(agent, u, headers) {
             Ok(i) => {
                 info = Some(i);
                 break;
@@ -627,7 +628,7 @@ pub fn download_resume(
         // 不支持 Range：退化为整文件多线程/单线程（无法续传）
         let _ = &mut g;
         prog.set_msg("该下载源不支持 Range 分块，改为整文件下载");
-        return download::download_multithread(agent, cands_in, dest, threads, prog, cancel);
+        return download::download_multithread(agent, cands_in, dest, threads, prog, cancel, headers);
     }
     prog.total.store(total, Ordering::Relaxed);
 
@@ -711,6 +712,7 @@ pub fn download_resume(
     let meta_url = cands_in[0].clone();
 
     let mut handles = Vec::new();
+    let hdrs: Vec<(String, String)> = headers.to_vec();
     for _ in 0..threads.min(work.len().max(1)) {
         let agent = agent.clone();
         let file = file.clone();
@@ -724,6 +726,7 @@ pub fn download_resume(
         let done_shared = done_shared.clone();
         let mpath = mpath.clone();
         let meta_url = meta_url.clone();
+        let hdrs = hdrs.clone();
         handles.push(std::thread::spawn(move || {
             let nc = cands.len().max(1);
             loop {
@@ -751,7 +754,7 @@ pub fn download_resume(
                     }
                     let pos0 = start + cur;
                     let url = &cands[(attempt as usize) % nc];
-                    match agent.get(url).set("Range", &format!("bytes={}-{}", pos0, end)).call() {
+                    match download::get_with(&agent, url, &hdrs).set("Range", &format!("bytes={}-{}", pos0, end)).call() {
                         Ok(r) if r.status() == 206 => {
                             let mut reader = r.into_reader();
                             let mut buf = vec![0u8; download::READ_BUF];
