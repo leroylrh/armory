@@ -32,7 +32,7 @@ const PLAT_ICON_WINDOWS: &[u8] = include_bytes!("../assets/plat_windows.rgba");
 const PLAT_ICON_MACOS: &[u8] = include_bytes!("../assets/plat_macos.rgba");
 const PLAT_ICON_LINUX: &[u8] = include_bytes!("../assets/plat_linux.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.21.3";
+pub const VERSION: &str = "1.21.4";
 /// 自动检测更新的间隔（秒）：启动约 2 秒后首次检查，之后每 6 小时
 const AUTO_UPDATE_CHECK_SECS: u64 = 6 * 3600;
 
@@ -564,8 +564,13 @@ fn button_w(ui: &mut Ui, pal: &Palette, label: &str, kind: Btn, width: f32) -> e
 }
 
 /// 任务日志里的紧凑按钮（可置灰）：暂停 / 开始 / 删除 / 打开 / 打开所在目录 等
+/// 统一黑白中性配色：主操作为黑底白字（深色主题自动反转为白底黑字），其余为白底描边
 fn job_btn(ui: &mut Ui, pal: &Palette, label: &str, kind: Btn, enabled: bool) -> egui::Response {
-    let (fill, stroke, fg) = btn_palette(pal, kind);
+    let (fill, stroke, fg) = match kind {
+        Btn::Primary => (pal.accent, pal.accent, pal.accent_text),
+        Btn::Soft => (pal.panel_hover, pal.border, pal.text),
+        _ => (pal.panel, pal.border, pal.text),
+    };
     let b = egui::Button::new(reg(label, 11.5, fg))
         .fill(fill)
         .stroke(Stroke::new(1.0, stroke))
@@ -4972,7 +4977,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 if file_exists {
-                    if button_w(ui, &pal, "删除记录和文件", Btn::Danger, 132.0).clicked() {
+                    if button_w(ui, &pal, "删除记录和文件", Btn::Soft, 132.0).clicked() {
                         action = 2;
                     }
                 }
