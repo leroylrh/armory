@@ -506,3 +506,9 @@ src/util.rs      时间/字节格式化、路径归一化等小工具
 
 - **README 正文高度改为与「最新 Release」正文一致**：固定最大高度 360px 内滚动（同为 `ScrollArea::vertical().max_height(360.0)`），长 README 在该区域内滚动查看
 - 验证截图：`shots/v1221-komi-readme-height.png`
+
+## v1.21.12 修复 Release / README 正文框被压扁
+
+- **根因**：正文区嵌套在外层详情滚动区里，`ScrollArea.max_height(360)` 只设了上限，实际高度会被外层当前剩余可视高度压缩，滚到页面下方时正文框只剩一百来像素
+- **修复**：Release 与 README 正文区同时设置 `max_height(360).min_scrolled_height(360)`，固定至少 360px 高，不再随外层滚动位置变矮；README 与最新 Release 高度保持一致
+- 验证截图：`shots/v1222-komi-bodies-height.png`
