@@ -479,7 +479,7 @@ fn run_selftest(args: &[String]) {
         selfupdate::is_newer("v1.1.0", "1.1.0"),
         selfupdate::is_newer("1.0.9", "1.1.0")
     ));
-    let pick_names = ["notes.txt", "藏器-1.2.0-x64.msi", "藏器-Setup-1.2.0.exe", "source.zip"];
+    let pick_names = ["notes.txt", "Armory-1.2.0-x64.msi", "Armory-Setup-1.2.0.exe", "source.zip"];
     let fake: Vec<selfupdate::Asset> = pick_names
         .iter()
         .map(|n| selfupdate::Asset { name: n.to_string(), url: String::new(), size: 1 })

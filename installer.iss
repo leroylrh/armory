@@ -26,7 +26,7 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=dist
-OutputBaseFilename=藏器-Setup-{#MyAppVersion}
+OutputBaseFilename=Armory-Setup-{#MyAppVersion}
 SetupIconFile=assets\icon.ico
 ; 安装向导品牌图（tools\make_wizard_images.py 生成）：左侧大图（欢迎/完成页）+ 右上角小图，按 DPI 各出一份（Inno 6.6+ 图像区尺寸）
 ; 不设置时 Inno 会显示默认的「纸箱+光盘」占位图

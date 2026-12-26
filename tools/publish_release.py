@@ -87,8 +87,8 @@ def read_version():
 def asset_files(ver):
     # 只发布 MSI 与 Inno Setup 安装向导；便携版不随 Release 分发
     names = [
-        f"藏器-{ver}-x64.msi",
-        f"藏器-Setup-{ver}.exe",
+        f"Armory-{ver}-x64.msi",
+        f"Armory-Setup-{ver}.exe",
     ]
     return [os.path.join(DIST, n) for n in names if os.path.isfile(os.path.join(DIST, n))]
 

@@ -37,8 +37,8 @@
 
 | 文件 | 说明 |
 | --- | --- |
-| `dist\藏器-<版本>-x64.msi` | **Windows Installer 安装包**（WiX v5 + 中文安装向导，按机器安装，需管理员），「应用和功能」显示 `藏器 <版本>`，支持同 UpgradeCode 原地升级 |
-| `dist\藏器-Setup-<版本>.exe` | Inno Setup 6.7 安装向导（LZMA2，简体中文，推荐）；按用户安装免管理员，提供桌面快捷方式 / 开机自启动选项，自带卸载 `unins000.exe` |
+| `dist\Armory-<版本>-x64.msi` | **Windows Installer 安装包**（WiX v5 + 中文安装向导，按机器安装，需管理员），「应用和功能」显示 `藏器 <版本>`，支持同 UpgradeCode 原地升级 |
+| `dist\Armory-Setup-<版本>.exe` | Inno Setup 6.7 安装向导（LZMA2，简体中文，推荐）；按用户安装免管理员，提供桌面快捷方式 / 开机自启动选项，自带卸载 `unins000.exe` |
 | `installer.wxs` / `installer.iss` | WiX 与 Inno Setup 源文件（`assets\ChineseSimplified.isl` 为 Inno 中文语言文件） |
 | `assets\catalog.json` | 清单数据（内置条目、检测规则、下载页与 GitHub 资产正则） |
 | `assets\icon.ico / icon.png / icon_256.rgba` | 应用图标（`tools\make_icon.py` 生成：石墨黑底 + 7 枚模块拼成的字母 A + 中心琥珀金模块） |
@@ -62,10 +62,10 @@ pwsh -File tools\release.ps1 -SkipPackage
 - **`tools\package.ps1`（打包）**
   - 不传 `-Version`：只校验 5 处版本号是否一致（`Cargo.toml`、`build.rs`、`src\ui.rs` 的 `VERSION`、`installer.iss`、`installer.wxs`），不一致直接报错并列出差异；传 `-Version 1.18.12`：先自动同步这 5 处，再校验、编译、打包。
   - `-SkipBuild` 复用已编译的 `target\release\software-hub.exe` 只重打包；`-SkipMsi` / `-SkipSetup` 可只打其中一种。
-  - 产物：`dist\藏器-<版本>-x64.msi`（WiX，按机器安装）与 `dist\藏器-Setup-<版本>.exe`（Inno Setup，按用户安装，推荐）；**不发布便携版**。结束时打印大小与 SHA256。
+  - 产物：`dist\Armory-<版本>-x64.msi`（WiX，按机器安装）与 `dist\Armory-Setup-<版本>.exe`（Inno Setup，按用户安装，推荐）；**不发布便携版**。结束时打印大小与 SHA256。
   - 自动定位工具：`cargo`（PATH 或 `%USERPROFILE%\.cargo\bin`）、`wix`（PATH 或 `%USERPROFILE%\.dotnet\tools`）、`ISCC.exe`（`%LOCALAPPDATA%\Programs\Inno Setup 6` 等）。目标文件被占用（如安装向导没关）时会明确提示。
 - **`tools\release.ps1`（发布）**
-  - 默认完整链路：打包 → `git add -A` → `git commit -m "release: v<版本>"` → 打带注释标签 `v<版本>` → `git push origin <分支>` 与标签 → 调 `tools\publish_release.py` 创建/更新 Gitee Release 并上传 `dist\藏器-<版本>-x64.msi` 与 `dist\藏器-Setup-<版本>.exe`（幂等：同名 Release 复用、已有同名资产跳过）。
+  - 默认完整链路：打包 → `git add -A` → `git commit -m "release: v<版本>"` → 打带注释标签 `v<版本>` → `git push origin <分支>` 与标签 → 调 `tools\publish_release.py` 创建/更新 Gitee Release 并上传 `dist\Armory-<版本>-x64.msi` 与 `dist\Armory-Setup-<版本>.exe`（幂等：同名 Release 复用、已有同名资产跳过）。
   - 常用参数：`-Version 1.18.12`（先同步版本号再打包发布）、`-Message "release: v1.18.12 · 说明"`、`-SkipPackage`（复用 dist 现有包）、`-SkipGit`（只打包上传）、`-SkipPublish`（只打包提交推送）、`-DryRun`（演练，不提交不推送不上传）、`-Yes`（跳过确认）。
   - Gitee 令牌优先级：`-Token` 参数 → 环境变量 `GITEE_TOKEN` → 应用「设置 → 项目仓库与更新」里保存的 Gitee 令牌 → 运行时输入（`gitee.com → 设置 → 安全设置 → 私人令牌`，勾选 `projects`）。令牌缺失会在改动 git **之前**报错退出；若推送成功后上传失败，修复后运行 `pwsh -File tools\release.ps1 -SkipPackage -SkipGit` 只补上传。
   - 同一版本号不能二次发布：若标签 `v<版本>` 已存在且指向旧提交/工作区还有未提交改动，脚本会在动 git 前拒绝；请升级版本号，或先删除本地与远端同名标签再重发。
@@ -107,11 +107,11 @@ D:\python\Python312\python.exe ..\软件管家\tools\build_catalog.py
 cargo build --release
 
 # 3) 打 MSI 安装包（WiX v5）
-wix build installer.wxs -arch x64 -o "dist\软件管家-1.3.0-x64.msi"
+wix build installer.wxs -arch x64 -o "dist\Armory-1.3.0-x64.msi"
 
 # 4) 打 Inno Setup 安装向导（简体中文）
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer.iss
-# 产物: dist\软件管家-Setup-1.3.0.exe
+# 产物: dist\Armory-Setup-1.3.0.exe
 ```
 
 > 版本号需同步修改 5 处：`Cargo.toml`、`build.rs`（ProductVersion/FileVersion）、`src\ui.rs`（`VERSION`）、`installer.iss`（`MyAppVersion`/`VersionInfoVersion`）与 `installer.wxs`（`Package Version`，以及 `-o` 输出名）——直接运行 `pwsh -File tools\package.ps1 -Version 1.18.12` 即可自动同步并打包（见上方「发布新版本」）。`assets\ChineseSimplified.isl` 取自 Inno Setup 官方仓库 `jrsoftware/issrc` 的 `Files/Languages/ChineseSimplified.isl`。

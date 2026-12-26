@@ -130,8 +130,8 @@ $tag = "v$ver"
 if (-not $Message) { $Message = "release: $tag" }
 Info "发布版本：$ver（标签 $tag）"
 
-$msi = Join-Path $Root "dist\藏器-$ver-x64.msi"
-$setup = Join-Path $Root "dist\藏器-Setup-$ver.exe"
+$msi = Join-Path $Root "dist\Armory-$ver-x64.msi"
+$setup = Join-Path $Root "dist\Armory-Setup-$ver.exe"
 foreach ($f in @($msi, $setup)) {
     if (-not (Test-Path -LiteralPath $f)) { Fail "缺少安装包：$f`n请去掉 -SkipPackage 重新打包，或先运行 pwsh -File tools\package.ps1" }
     Info ("{0}  {1:N2} MB" -f (Split-Path $f -Leaf), ((Get-Item -LiteralPath $f).Length / 1MB))
@@ -221,7 +221,7 @@ if (-not $Yes) {
         Write-Host '  · 跳过 git 提交/标签/推送（-SkipGit）'
     }
     if (-not $SkipPublish) {
-        Write-Host ("  · 上传 Gitee Release {0}：藏器-{0}-x64.msi + 藏器-Setup-{0}.exe" -f $ver)
+        Write-Host ("  · 上传 Gitee Release {0}：Armory-{0}-x64.msi + Armory-Setup-{0}.exe" -f $ver)
     } else {
         Write-Host '  · 跳过 Gitee Release 上传（-SkipPublish）'
     }
@@ -289,6 +289,6 @@ if (-not $SkipPublish) {
 
 # ---------------------------------------------------------------- 汇总
 Step "发布完成 · 藏器 v$ver"
-Info ("安装包：dist\藏器-{0}-x64.msi、dist\藏器-Setup-{0}.exe" -f $ver)
+Info ("安装包：dist\Armory-{0}-x64.msi、dist\Armory-Setup-{0}.exe" -f $ver)
 if (-not $SkipPublish) { Info "Release：$releaseUrl" }
 Info ("耗时 {0:N1} 秒" -f ((Get-Date) - $T0).TotalSeconds)

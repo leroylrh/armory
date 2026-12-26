@@ -486,9 +486,9 @@ impl Jobs {
         ));
         l.push(mk(
             "更新 藏器 v1.19.4",
-            "Gitee Release 多线程下载 · 8 线程 · 藏器-Setup-1.19.4.exe",
+            "Gitee Release 多线程下载 · 8 线程 · Armory-Setup-1.19.4.exe",
             JobStatus::Done,
-            "下载完成并已启动安装: 藏器-Setup-1.19.4.exe",
+            "下载完成并已启动安装: Armory-Setup-1.19.4.exe",
             Some(done_file),
             &["下载地址: https://gitee.com/...", "下载完成: 5.4 MB · 用时 1.2s", "启动安装程序"],
             prog(5_640_000, 5_640_000, ""),

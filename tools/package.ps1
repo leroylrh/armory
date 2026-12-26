@@ -5,8 +5,8 @@
 
 .DESCRIPTION
   产物（dist\ 下，不发布便携版）：
-    · dist\藏器-<版本>-x64.msi      WiX v5 安装包（按机器安装，需管理员）
-    · dist\藏器-Setup-<版本>.exe    Inno Setup 6 安装向导（按用户安装，免管理员）
+    · dist\Armory-<版本>-x64.msi      WiX v5 安装包（按机器安装，需管理员）
+    · dist\Armory-Setup-<版本>.exe    Inno Setup 6 安装向导（按用户安装，免管理员）
 
   版本号以 Cargo.toml 为准，需要同步的 5 处：
     Cargo.toml / build.rs / src\ui.rs（VERSION）/ installer.iss / installer.wxs
@@ -124,7 +124,7 @@ function Sync-Version([string]$ver) {
 
     $p = 'installer.wxs'; $t = Read-Text $p
     $n = Replace-Once $t '(?s)(<Package\b[^>]*?\bVersion=")[^"]+(")' ('${1}' + $ver + '${2}') "$p Package Version"
-    $n = Replace-Once $n '(藏器-)[0-9]+\.[0-9]+\.[0-9]+(-x64\.msi)' ('${1}' + $ver + '${2}') "$p 注释中的输出文件名"
+    $n = Replace-Once $n '(Armory-)[0-9]+\.[0-9]+\.[0-9]+(-x64\.msi)' ('${1}' + $ver + '${2}') "$p 注释中的输出文件名"
     if ($n -ne $t) { Write-Text $p $n; $changed += $p }
 
     if ($changed.Count -eq 0) {
@@ -209,8 +209,8 @@ if (-not (Test-Path -LiteralPath $dist)) { New-Item -ItemType Directory -Path $d
 
 # ---------------------------------------------------------------- 3. MSI / Setup
 $products = @()
-$msiRel = "dist\藏器-$ver-x64.msi"
-$setupRel = "dist\藏器-Setup-$ver.exe"
+$msiRel = "dist\Armory-$ver-x64.msi"
+$setupRel = "dist\Armory-Setup-$ver.exe"
 
 if (-not $SkipMsi) {
     Step "3/4 WiX MSI → $msiRel"

@@ -1495,7 +1495,7 @@ impl App {
                     // 仅用于截图验证任务日志的新按钮：伪造运行中 / 暂停 / 已完成 / 失败等状态的任务，不执行、不联网
                     let dir = std::env::temp_dir().join("softwarehub_demo");
                     let _ = std::fs::create_dir_all(&dir);
-                    let done_file = dir.join("藏器-Setup-1.19.4.exe");
+                    let done_file = dir.join("Armory-Setup-1.19.4.exe");
                     let partial_file = dir.join("电影级调色预设包.zip");
                     let _ = std::fs::write(&done_file, vec![0u8; 1024]);
                     let _ = std::fs::write(&partial_file, vec![0u8; 1024]);
@@ -1511,17 +1511,17 @@ impl App {
                         tag: "v9.9.9".into(),
                         version: "9.9.9".into(),
                         name: "藏器 v9.9.9".into(),
-                        body: "### 下载\n- **藏器-9.9.9-x64.msi**（3.19 MB）— MSI 安装包（推荐）\n- **藏器-Setup-9.9.9.exe**（4.73 MB）— Inno Setup 安装向导\n\n### 更新说明\n\n**更新内容**\n- 更新弹窗直接展示本版本的详细更新内容，Markdown 标题与列表自动排版，不再是一行行原始提交记录\n- 设置 → 更新与项目 发现新版本时同步预览更新内容\n\n**Komi 商店**\n- 自动翻译扩展到最新 Release 说明，与简介、README 一致；详情页可随时切换原文 / 译文\n\n**其他**\n- 设置界面重新归类为：外观与行为 / 下载与网络 / Komi 商店 / 更新与项目 / 本机扫描".into(),
+                        body: "### 下载\n- **Armory-9.9.9-x64.msi**（3.19 MB）— MSI 安装包（推荐）\n- **Armory-Setup-9.9.9.exe**（4.73 MB）— Inno Setup 安装向导\n\n### 更新说明\n\n**更新内容**\n- 更新弹窗直接展示本版本的详细更新内容，Markdown 标题与列表自动排版，不再是一行行原始提交记录\n- 设置 → 更新与项目 发现新版本时同步预览更新内容\n\n**Komi 商店**\n- 自动翻译扩展到最新 Release 说明，与简介、README 一致；详情页可随时切换原文 / 译文\n\n**其他**\n- 设置界面重新归类为：外观与行为 / 下载与网络 / Komi 商店 / 更新与项目 / 本机扫描".into(),
                         html_url: selfupdate::releases_page_url(),
                         published_at: "2026-12-24 15:45:00+08:00".into(),
                         assets: vec![
                             selfupdate::Asset {
-                                name: "藏器-9.9.9-x64.msi".into(),
+                                name: "Armory-9.9.9-x64.msi".into(),
                                 url: "https://example.invalid/a.msi".into(),
                                 size: 3_342_336,
                             },
                             selfupdate::Asset {
-                                name: "藏器-Setup-9.9.9.exe".into(),
+                                name: "Armory-Setup-9.9.9.exe".into(),
                                 url: "https://example.invalid/a.exe".into(),
                                 size: 4_956_449,
                             },
@@ -1539,7 +1539,7 @@ impl App {
                         tag: "v9.9.9".into(),
                         version: "9.9.9".into(),
                         name: "藏器 v9.9.9".into(),
-                        body: "### 下载\n- **藏器-9.9.9-x64.msi**（3.19 MB）— MSI 安装包（推荐）\n\n### 更新说明\n\n**更新内容**\n- 更新弹窗直接展示本版本的详细更新内容，Markdown 标题与列表自动排版\n- 设置 → 更新与项目 发现新版本时同步预览更新内容\n\n**Komi 商店**\n- 自动翻译扩展到最新 Release 说明；详情页可随时切换原文 / 译文\n\n**其他**\n- 设置界面重新归类为：外观与行为 / 下载与网络 / Komi 商店 / 更新与项目 / 本机扫描".into(),
+                        body: "### 下载\n- **Armory-9.9.9-x64.msi**（3.19 MB）— MSI 安装包（推荐）\n\n### 更新说明\n\n**更新内容**\n- 更新弹窗直接展示本版本的详细更新内容，Markdown 标题与列表自动排版\n- 设置 → 更新与项目 发现新版本时同步预览更新内容\n\n**Komi 商店**\n- 自动翻译扩展到最新 Release 说明；详情页可随时切换原文 / 译文\n\n**其他**\n- 设置界面重新归类为：外观与行为 / 下载与网络 / Komi 商店 / 更新与项目 / 本机扫描".into(),
                         html_url: selfupdate::releases_page_url(),
                         published_at: "2026-12-25 10:00:00+08:00".into(),
                         assets: Vec::new(),
