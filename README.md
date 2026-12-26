@@ -9,6 +9,8 @@
 >
 > **下载安装包**：<https://gitee.com/luoronghui/soft-manager/releases> （每个中位版本只保留最后一个补丁版本）
 
+![藏器 · Armory 主界面](assets/screenshots/main-light.png)
+
 ## 功能一览
 
 | 模块 | 说明 |
