@@ -32,7 +32,7 @@ const PLAT_ICON_WINDOWS: &[u8] = include_bytes!("../assets/plat_windows.rgba");
 const PLAT_ICON_MACOS: &[u8] = include_bytes!("../assets/plat_macos.rgba");
 const PLAT_ICON_LINUX: &[u8] = include_bytes!("../assets/plat_linux.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.21.27";
+pub const VERSION: &str = "1.21.30";
 /// 自动检测更新的间隔（秒）：启动约 2 秒后首次检查，之后每 6 小时
 const AUTO_UPDATE_CHECK_SECS: u64 = 6 * 3600;
 
@@ -179,10 +179,31 @@ type KomiKey = (usize, String, komi::FeedPlatform, komi::FeedCategory, Option<ko
 
 /// Komi Store 页签编号：0 = 发现（平台 + 分类发现流），4 = 已安装，5 = 收藏，6 = 排行榜（复刻 Komi Store Top Charts）
 const KOMI_TAB_RANK: usize = 6;
+/// 我的 · GitHub 星标仓库
+const KOMI_TAB_STARRED: usize = 7;
+/// 我的 · GitHub 仓库
+const KOMI_TAB_REPOS: usize = 8;
 
 /// 是否走 GitHub Search 列表流（发现 / 排行榜）
 fn komi_is_feed_tab(tab: usize) -> bool {
     tab == 0 || tab == KOMI_TAB_RANK
+}
+
+/// 「星标 / 仓库」页签对应的数组下标（0 = 星标，1 = 仓库）
+fn komi_gh_idx(tab: usize) -> Option<usize> {
+    match tab {
+        KOMI_TAB_STARRED => Some(0),
+        KOMI_TAB_REPOS => Some(1),
+        _ => None,
+    }
+}
+
+/// Komi Store「我的 · 星标 / 仓库」列表状态
+#[derive(Clone)]
+enum KomiGhFeed {
+    NotLoggedIn,
+    Loading,
+    Done(Result<(Vec<komi::Repo>, bool), String>),
 }
 
 /// Komi 卡片列表触底自动加载下一页的触发距离：距底部 ≤ 该像素即请求下一页
@@ -238,6 +259,13 @@ enum KomiRes {
     Star {
         full_name: String,
         res: Result<bool, String>,
+    },
+    /// 我的 · 星标 / 仓库列表：idx 0 = 星标，1 = 仓库
+    GithubList {
+        idx: usize,
+        gen: u64,
+        page: usize,
+        res: Result<(Vec<komi::Repo>, bool), String>,
     },
 }
 
@@ -407,6 +435,11 @@ pub struct App {
     /// 触底自动加载下一页：上次自动触发时的滚动偏移。None = 允许在触底时自动加载；
     /// Some(y) = 已在该偏移触发过，需用户继续滚动（偏移变化）或成功追加新条目后才再次触发，避免失败时反复请求
     komi_auto_more_y: Option<f32>,
+    /// 我的 · 星标（下标 0）/ 仓库（下标 1）列表状态与分页
+    komi_gh_feed: [KomiGhFeed; 2],
+    komi_gh_page: [usize; 2],
+    komi_gh_more_busy: [bool; 2],
+    komi_gh_gen: [u64; 2],
     /// 仅用于截图验证触底自动加载：强制把列表滚到底，直到加载到该页（0 = 关闭）
     komi_demo_bottom: usize,
     komi_tr_rx: Option<Receiver<(String, String, Result<String, String>)>>,
@@ -973,6 +1006,10 @@ impl App {
             komi_has_more: false,
             komi_more_loading: false,
             komi_auto_more_y: None,
+            komi_gh_feed: [KomiGhFeed::NotLoggedIn, KomiGhFeed::NotLoggedIn],
+            komi_gh_page: [0, 0],
+            komi_gh_more_busy: [false, false],
+            komi_gh_gen: [0, 0],
             komi_demo_bottom: 0,
             komi_tr_rx: None,
             komi_tr_busy: HashSet::new(),
@@ -2034,6 +2071,68 @@ impl App {
             let ag = komi::agent();
             let res = komi::search_page(&ag, &q, &token, sort, page);
             let _ = tx.send(KomiRes::More { key, page, res });
+            ui.request_repaint();
+        });
+    }
+
+    /// 「我的 · 星标 / 仓库」：后台拉取当前 GitHub 账号的星标仓库 / 仓库列表（第 1 页）
+    fn komi_gh_fetch(&mut self, ctx: &egui::Context, tab: usize) {
+        let Some(idx) = komi_gh_idx(tab) else { return };
+        let token = self.settings.github_token.trim().to_string();
+        self.komi_gh_gen[idx] = self.komi_gh_gen[idx].wrapping_add(1);
+        let gen = self.komi_gh_gen[idx];
+        self.komi_gh_page[idx] = 0;
+        self.komi_gh_more_busy[idx] = false;
+        if token.is_empty() {
+            self.komi_gh_feed[idx] = KomiGhFeed::NotLoggedIn;
+            self.toast(
+                "GitHub 尚未登录，请先到「设置 → Komi 商店」填写 GitHub 令牌",
+                ToastKind::Warn,
+            );
+            return;
+        }
+        self.komi_gh_feed[idx] = KomiGhFeed::Loading;
+        let tx = self.komi_res_tx.clone();
+        let ui = ctx.clone();
+        std::thread::spawn(move || {
+            let ag = komi::agent();
+            let res = if idx == 0 {
+                komi::user_starred(&ag, &token, 1)
+            } else {
+                komi::user_repos(&ag, &token, 1)
+            };
+            let _ = tx.send(KomiRes::GithubList { idx, gen, page: 1, res });
+            ui.request_repaint();
+        });
+    }
+
+    /// 「我的 · 星标 / 仓库」：加载下一页并追加
+    fn komi_gh_fetch_more(&mut self, ctx: &egui::Context, tab: usize) {
+        let Some(idx) = komi_gh_idx(tab) else { return };
+        if self.komi_gh_more_busy[idx] {
+            return;
+        }
+        let has_more = matches!(&self.komi_gh_feed[idx], KomiGhFeed::Done(Ok((_, true))));
+        if !has_more {
+            return;
+        }
+        let token = self.settings.github_token.trim().to_string();
+        if token.is_empty() {
+            return;
+        }
+        let page = self.komi_gh_page[idx] + 1;
+        let gen = self.komi_gh_gen[idx];
+        self.komi_gh_more_busy[idx] = true;
+        let tx = self.komi_res_tx.clone();
+        let ui = ctx.clone();
+        std::thread::spawn(move || {
+            let ag = komi::agent();
+            let res = if idx == 0 {
+                komi::user_starred(&ag, &token, page)
+            } else {
+                komi::user_repos(&ag, &token, page)
+            };
+            let _ = tx.send(KomiRes::GithubList { idx, gen, page, res });
             ui.request_repaint();
         });
     }
@@ -3605,11 +3704,30 @@ impl App {
                                 ui.add_space(2.0);
                                 let inst_n = self.komi_file.installed.len();
                                 let fav_n = self.komi_file.favorites.len();
+                                let gh_logged = !self.settings.github_token.trim().is_empty();
+                                let gh_trail = |feed: &KomiGhFeed| -> String {
+                                    if !gh_logged {
+                                        "未登录".into()
+                                    } else {
+                                        match feed {
+                                            KomiGhFeed::Done(Ok((v, _))) => v.len().to_string(),
+                                            _ => String::new(),
+                                        }
+                                    }
+                                };
                                 if nav_item(ui, &pal, self.komi_tab == 4, "已安装", &inst_n.to_string(), pal.ok, false) {
                                     new_komi_tab = Some(4);
                                 }
                                 if nav_item(ui, &pal, self.komi_tab == 5, "收藏", &fav_n.to_string(), pal.warn, false) {
                                     new_komi_tab = Some(5);
+                                }
+                                let star_trail = gh_trail(&self.komi_gh_feed[0]);
+                                if nav_item(ui, &pal, self.komi_tab == KOMI_TAB_STARRED, "星标", &star_trail, pal.warn, false) {
+                                    new_komi_tab = Some(KOMI_TAB_STARRED);
+                                }
+                                let repo_trail = gh_trail(&self.komi_gh_feed[1]);
+                                if nav_item(ui, &pal, self.komi_tab == KOMI_TAB_REPOS, "仓库", &repo_trail, pal.accent, false) {
+                                    new_komi_tab = Some(KOMI_TAB_REPOS);
                                 }
                             });
                     }
@@ -3674,6 +3792,9 @@ impl App {
                 self.komi_list_scroll_top = true;
                 let q = if i == 0 { self.komi_query.clone() } else { String::new() };
                 self.komi_fetch(ctx, i, q);
+            } else if komi_gh_idx(i).is_some() {
+                self.komi_list_scroll_top = true;
+                self.komi_gh_fetch(ctx, i);
             }
         }
         if let Some(p) = new_komi_platform {
@@ -3715,6 +3836,8 @@ impl App {
                     let sub = match self.komi_tab {
                         4 => "已安装".to_string(),
                         5 => "收藏".to_string(),
+                        KOMI_TAB_STARRED => "星标".to_string(),
+                        KOMI_TAB_REPOS => "仓库".to_string(),
                         KOMI_TAB_RANK => {
                             let ptxt = if self.komi_platform == komi::FeedPlatform::All {
                                 "全部平台".to_string()
@@ -3824,9 +3947,14 @@ impl App {
                         }
                         // Komi Store 列表：搜索框 + 刷新并入顶栏，与「任务日志」同行
                         if self.view == View::Komi && self.komi_detail.is_none() {
-                            if button_w(ui, &pal, "刷新", Btn::Ghost, 68.0).clicked() && komi_is_feed_tab(self.komi_tab) {
-                                let (t, q) = (self.komi_tab, self.komi_query.clone());
-                                self.komi_fetch(ctx, t, q);
+                            if button_w(ui, &pal, "刷新", Btn::Ghost, 68.0).clicked() {
+                                if komi_is_feed_tab(self.komi_tab) {
+                                    let (t, q) = (self.komi_tab, self.komi_query.clone());
+                                    self.komi_fetch(ctx, t, q);
+                                } else if komi_gh_idx(self.komi_tab).is_some() {
+                                    let t = self.komi_tab;
+                                    self.komi_gh_fetch(ctx, t);
+                                }
                             }
                             egui::Frame::new()
                                 .fill(pal.input_bg)
@@ -4096,6 +4224,16 @@ impl App {
                 "打开 Windows「安装的应用」由系统卸载".to_string()
             };
             acts.push(("卸载".into(), Btn::Soft, 11, Some(tip)));
+        }
+        // 没有任何可用操作时（未安装且未配置安装方式的条目）也保留一个「编辑」按钮，
+        // 保证每张卡片都有操作区、卡片高度一致
+        if acts.is_empty() {
+            let tip = if snap.installed {
+                "编辑：修改名称、分类、安装方式与检测规则"
+            } else {
+                "暂未配置安装方式，点「编辑」填写 winget ID、安装命令或下载页"
+            };
+            acts.push(("编辑".into(), Btn::Ghost, 9, Some(tip.into())));
         }
         acts
     }
@@ -4454,6 +4592,10 @@ impl App {
                 self.komi_favorites_list(ctx, ui, &pal);
                 return;
             }
+            if komi_gh_idx(self.komi_tab).is_some() {
+                self.komi_gh_list(ctx, ui, &pal, self.komi_tab);
+                return;
+            }
             match self.komi_feed.clone() {
                 KomiFeed::Idle | KomiFeed::Loading => {
                     ui.horizontal(|ui| {
@@ -4609,17 +4751,23 @@ impl App {
         }
     }
 
-    fn komi_favorites_list(&mut self, ctx: &egui::Context, ui: &mut Ui, pal: &Palette) {
-        let favs = self.komi_file.favorites.clone();
-        if favs.is_empty() {
-            pill(ui, "暂无收藏", pal.panel_hover, pal.muted);
-            return;
+    /// Komi 仓库卡片网格（收藏 / 我的星标 / 我的仓库 共用）：返回被点击进入详情的仓库
+    fn komi_repo_grid(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut Ui,
+        pal: &Palette,
+        repos: &[komi::Repo],
+        all_faved: bool,
+    ) -> Option<komi::Repo> {
+        if repos.is_empty() {
+            return None;
         }
-        self.ensure_owner_icons(ctx, favs.iter().map(|r| r.full_name.clone()));
-        // 文本级翻译缓存命中：收藏列表里之前译过的同一段简介直接回填（暂停期间也能显示中文、不耗额度）
+        self.ensure_owner_icons(ctx, repos.iter().map(|r| r.full_name.clone()));
+        // 文本级翻译缓存命中：之前译过的同一段简介直接回填（暂停期间也能显示中文、不耗额度）
         if self.settings.auto_translate_komi {
             let mut hit = false;
-            for r in favs.iter() {
+            for r in repos.iter() {
                 if !r.description.trim().is_empty()
                     && !self.komi_file.translations.contains_key(&r.full_name)
                     && !r.description.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
@@ -4634,9 +4782,9 @@ impl App {
                 komi::save(&self.komi_file);
             }
         }
-        // 设置里开启「自动翻译」：收藏列表里没有译文的英文简介也排队翻译（额度用完暂停期间不再入队）
+        // 设置里开启「自动翻译」：列表里没有译文的英文简介也排队翻译（额度用完暂停期间不再入队）
         if self.settings.auto_translate_komi && !self.komi_tr_paused() {
-            let need: Vec<(String, String)> = favs
+            let need: Vec<(String, String)> = repos
                 .iter()
                 .filter(|r| {
                     !r.description.trim().is_empty()
@@ -4658,7 +4806,7 @@ impl App {
         let cols = (((avail + gap) / (330.0 + gap)).floor() as usize).clamp(1, 4);
         let cell_w = ((avail - gap * (cols - 1) as f32) / cols as f32).floor();
         let mut clicked_detail: Option<komi::Repo> = None;
-        for row in favs.chunks(cols) {
+        for row in repos.chunks(cols) {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 for r in row {
@@ -4673,6 +4821,12 @@ impl App {
                     } else {
                         self.komi_file.translations.get(&r.full_name).cloned()
                     };
+                    let faved = all_faved
+                        || self
+                            .komi_file
+                            .favorites
+                            .iter()
+                            .any(|f| f.full_name.eq_ignore_ascii_case(&r.full_name));
                     let mut clicked = false;
                     let mut tr_clicked = false;
                     let tr_busy = self.komi_tr_busy.contains(&r.full_name)
@@ -4685,7 +4839,7 @@ impl App {
                         |ui| {
                             ui.set_width(cell_w);
                             ui.set_max_width(cell_w);
-                            let c = komi_card(ui, pal, cell_w, r, icon.as_ref(), installed_ver.as_deref(), translated.as_deref(), true, tr_busy, None);
+                            let c = komi_card(ui, pal, cell_w, r, icon.as_ref(), installed_ver.as_deref(), translated.as_deref(), faved, tr_busy, None);
                             clicked = c.0;
                             tr_clicked = c.1;
                         },
@@ -4700,8 +4854,111 @@ impl App {
             });
             ui.add_space(gap - 4.0);
         }
-        if let Some(repo) = clicked_detail {
+        clicked_detail
+    }
+
+    fn komi_favorites_list(&mut self, ctx: &egui::Context, ui: &mut Ui, pal: &Palette) {
+        let favs = self.komi_file.favorites.clone();
+        if favs.is_empty() {
+            pill(ui, "暂无收藏", pal.panel_hover, pal.muted);
+            return;
+        }
+        if let Some(repo) = self.komi_repo_grid(ctx, ui, pal, &favs, true) {
             self.komi_open_detail(ctx, repo);
+        }
+    }
+
+    /// Komi Store「我的 · 星标 / 仓库」：读取当前 GitHub 账号的星标仓库 / 仓库
+    fn komi_gh_list(&mut self, ctx: &egui::Context, ui: &mut Ui, pal: &Palette, tab: usize) {
+        let Some(idx) = komi_gh_idx(tab) else { return };
+        let is_starred = idx == 0;
+        let title = if is_starred { "星标仓库" } else { "我的仓库" };
+        let logged = !self.settings.github_token.trim().is_empty();
+        if !logged {
+            egui::Frame::new()
+                .fill(pal.panel)
+                .stroke(Stroke::new(1.0, pal.border))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::same(14))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        pill(ui, "未登录", pal.panel_hover, pal.muted);
+                        ui.label(reg(
+                            format!("GitHub 尚未登录，填写 GitHub 令牌后可查看{}。", title),
+                            12.5,
+                            pal.text2,
+                        ));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if button_w(ui, pal, "去填写令牌", Btn::Soft, 96.0).clicked() {
+                                self.settings_backup = self.settings.clone();
+                                self.settings_tab = SettingsTab::Komi;
+                                self.settings_open = true;
+                            }
+                        });
+                    });
+                });
+            return;
+        }
+        if matches!(self.komi_gh_feed[idx], KomiGhFeed::NotLoggedIn) {
+            self.komi_gh_fetch(ctx, tab);
+        }
+        match self.komi_gh_feed[idx].clone() {
+            KomiGhFeed::NotLoggedIn => {
+                ui.horizontal(|ui| {
+                    pill(ui, "加载中", pal.sky_bg, pal.sky);
+                    ui.label(reg("正在读取 GitHub 账号信息…", 12.5, pal.muted));
+                });
+            }
+            KomiGhFeed::Loading => {
+                ui.horizontal(|ui| {
+                    pill(ui, "加载中", pal.sky_bg, pal.sky);
+                    ui.label(reg(format!("正在从 GitHub 读取{}…", title), 12.5, pal.muted));
+                });
+            }
+            KomiGhFeed::Done(Err(e)) => {
+                egui::Frame::new()
+                    .fill(pal.danger_bg)
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(reg(format!("加载失败：{}", e), 12.0, pal.danger));
+                        ui.horizontal(|ui| {
+                            if button(ui, pal, "重试", Btn::Ghost).clicked() {
+                                self.komi_gh_fetch(ctx, tab);
+                            }
+                            if button(ui, pal, "去设置填写令牌", Btn::Ghost).clicked() {
+                                self.settings_backup = self.settings.clone();
+                                self.settings_tab = SettingsTab::Komi;
+                                self.settings_open = true;
+                            }
+                        });
+                    });
+            }
+            KomiGhFeed::Done(Ok((repos, has_more))) => {
+                if repos.is_empty() {
+                    pill(
+                        ui,
+                        if is_starred { "这个 GitHub 账号还没有星标仓库" } else { "这个 GitHub 账号还没有仓库" },
+                        pal.panel_hover,
+                        pal.muted,
+                    );
+                } else if let Some(repo) = self.komi_repo_grid(ctx, ui, pal, &repos, false) {
+                    self.komi_open_detail(ctx, repo);
+                }
+                if has_more {
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        let more_busy = self.komi_gh_more_busy[idx];
+                        let label = if more_busy { "加载中…" } else { "加载更多" };
+                        if button_w(ui, pal, label, Btn::Soft, 96.0).clicked() && !more_busy {
+                            self.komi_gh_fetch_more(ctx, tab);
+                        }
+                        ui.label(reg(format!("已加载 {} 个仓库", repos.len()), 11.5, pal.muted));
+                    });
+                }
+            }
         }
     }
 
@@ -11307,6 +11564,32 @@ impl eframe::App for App {
                             }
                         }
                         Err(e) => self.toast(format!("Star 失败：{}", e), ToastKind::Err),
+                    }
+                }
+                KomiRes::GithubList { idx, gen, page, res } => {
+                    if idx < 2 && gen == self.komi_gh_gen[idx] {
+                        if page <= 1 {
+                            self.komi_gh_page[idx] = 1;
+                            self.komi_gh_more_busy[idx] = false;
+                            self.komi_gh_feed[idx] = KomiGhFeed::Done(res);
+                        } else {
+                            self.komi_gh_more_busy[idx] = false;
+                            match res {
+                                Ok((repos, more)) => {
+                                    self.komi_gh_page[idx] = page;
+                                    if let KomiGhFeed::Done(Ok((list, has_more))) = &mut self.komi_gh_feed[idx] {
+                                        let before = list.len();
+                                        for r in repos {
+                                            if !list.iter().any(|x| x.full_name.eq_ignore_ascii_case(&r.full_name)) {
+                                                list.push(r);
+                                            }
+                                        }
+                                        *has_more = more && list.len() > before;
+                                    }
+                                }
+                                Err(e) => self.toast(format!("加载更多失败：{}", e), ToastKind::Err),
+                            }
+                        }
                     }
                 }
             }

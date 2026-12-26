@@ -3206,7 +3206,7 @@ fn qk_account_info(agent: &ureq::Agent, p: Platform, cookie: &str) -> AccountInf
         }
         Err(e) => info.err = e,
     }
-    let qurl = format!("{}/1/clouddrive/member?{}&fetch_subscribe=true&_ch=home", q.api, q.prfr);
+    let qurl = format!("{}/member?{}&fetch_subscribe=true&_ch=home", q.api, q.prfr);
     let qh = vec![
         hdr("Cookie", cookie),
         hdr("User-Agent", q.ua),
@@ -3623,7 +3623,14 @@ fn xl_account_info(agent: &ureq::Agent, cred: &str) -> AccountInfo {
                 info.err = if m.is_empty() { "迅雷登录态已失效，请重新登录".into() } else { m };
             }
         }
-        Err(e) => info.err = e,
+        Err(e) => {
+            if e.contains("HTTP 401") || e.contains("unauthenticated") {
+                info.valid = Some(false);
+                info.err = "迅雷登录态已失效，请重新网页登录".into();
+            } else {
+                info.err = e;
+            }
+        }
     }
     info
 }

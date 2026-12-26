@@ -738,6 +738,68 @@ fn is_rate_limited(e: &str) -> bool {
     e.contains("限流") || e.contains("403") || e.contains("429") || e.contains("拒绝访问")
 }
 
+fn raw_repo_to_repo(raw: RawRepo) -> Repo {
+    Repo {
+        full_name: raw.full_name,
+        name: raw.name,
+        description: raw.description.unwrap_or_default().replace('\n', " "),
+        html_url: raw.html_url,
+        stars: raw.stargazers_count,
+        language: raw.language.unwrap_or_default(),
+        topics: raw.topics,
+        pushed_at: raw.pushed_at,
+    }
+}
+
+fn parse_repo_array(body: &str) -> Result<Vec<Repo>, String> {
+    let arr: Vec<serde_json::Value> = serde_json::from_str(body).map_err(|e| format!("解析仓库列表失败: {}", e))?;
+    let mut out = Vec::new();
+    for it in arr {
+        if let Ok(raw) = serde_json::from_value::<RawRepo>(it) {
+            out.push(raw_repo_to_repo(raw));
+        }
+    }
+    Ok(out)
+}
+
+/// 读取当前 GitHub 令牌对应账号的列表接口（分页）：返回 (仓库列表, 是否有下一页)
+fn github_user_page(agent: &ureq::Agent, token: &str, url: &str) -> Result<(Vec<Repo>, bool), String> {
+    if token.trim().is_empty() {
+        return Err("GitHub 尚未登录，请先到「设置 → Komi 商店」填写 GitHub 令牌".into());
+    }
+    match with_auth(agent.get(url), token).call() {
+        Ok(resp) => {
+            let link = resp.header("link").unwrap_or("").to_string();
+            let body = resp.into_string().map_err(|e| format!("读取响应失败: {}", e))?;
+            let repos = parse_repo_array(&body)?;
+            let has_more = link.contains("rel=\"next\"");
+            Ok((repos, has_more))
+        }
+        Err(ureq::Error::Status(401, _)) => Err("GitHub 登录态无效或令牌已过期，请到「设置 → Komi 商店」重新填写".into()),
+        Err(ureq::Error::Status(code, resp)) => {
+            let body = resp.into_string().unwrap_or_default();
+            Err(status_msg(code, &body))
+        }
+        Err(e) => Err(format!("网络请求失败: {}", e)),
+    }
+}
+
+/// 当前 GitHub 账号已 Star 的仓库（按 Star 时间倒序，每页 100 个）
+pub fn user_starred(agent: &ureq::Agent, token: &str, page: usize) -> Result<(Vec<Repo>, bool), String> {
+    let url = format!("{}/user/starred?per_page=100&sort=created&direction=desc&page={}", API, page.max(1));
+    github_user_page(agent, token, &url)
+}
+
+/// 当前 GitHub 账号可访问的仓库（自己的 / 协作 / 组织仓库，按最近更新倒序，每页 100 个）
+pub fn user_repos(agent: &ureq::Agent, token: &str, page: usize) -> Result<(Vec<Repo>, bool), String> {
+    let url = format!(
+        "{}/user/repos?per_page=100&sort=updated&direction=desc&affiliation=owner,collaborator,organization_member&page={}",
+        API,
+        page.max(1)
+    );
+    github_user_page(agent, token, &url)
+}
+
 /// 搜索仓库（分页）：返回 (当前页仓库, 是否还有下一页)；API 限流时回退到内置推荐（仅第 1 页）
 pub fn search_page(agent: &ureq::Agent, q: &str, token: &str, sort: &str, page: usize) -> Result<(Vec<Repo>, bool), String> {
     let page = page.max(1);
@@ -769,16 +831,7 @@ pub fn search_page(agent: &ureq::Agent, q: &str, token: &str, sort: &str, page: 
             Ok(r) => r,
             Err(_) => continue,
         };
-        out.push(Repo {
-            full_name: raw.full_name,
-            name: raw.name,
-            description: raw.description.unwrap_or_default().replace('\n', " "),
-            html_url: raw.html_url,
-            stars: raw.stargazers_count,
-            language: raw.language.unwrap_or_default(),
-            topics: raw.topics,
-            pushed_at: raw.pushed_at,
-        });
+        out.push(raw_repo_to_repo(raw));
     }
     if out.is_empty() {
         if page > 1 {
