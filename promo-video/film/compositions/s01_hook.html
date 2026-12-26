@@ -1,0 +1,153 @@
+﻿<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #0c0c0b;
+      color: #f5f5f2;
+      font-family: "MiSans", sans-serif;
+    }
+    #s01-bg {
+      position: absolute;
+      inset: -120px;
+    }
+    #s01-glow {
+      position: absolute;
+      left: 50%;
+      top: 44%;
+      width: 1500px;
+      height: 1100px;
+      margin-left: -750px;
+      margin-top: -550px;
+      border-radius: 50%;
+      background: radial-gradient(closest-side, rgba(251, 191, 36, 0.28), rgba(251, 191, 36, 0.07) 46%, rgba(251, 191, 36, 0) 72%);
+    }
+    #s01-glow2 {
+      position: absolute;
+      left: 12%;
+      top: 62%;
+      width: 900px;
+      height: 700px;
+      border-radius: 50%;
+      background: radial-gradient(closest-side, rgba(245, 245, 242, 0.1), rgba(245, 245, 242, 0) 70%);
+    }
+    #s01-grid {
+      position: absolute;
+      inset: 0;
+      background-image: radial-gradient(rgba(245, 245, 242, 0.11) 1.2px, transparent 1.2px);
+      background-size: 46px 46px;
+      -webkit-mask-image: radial-gradient(ellipse at 50% 46%, #000 20%, transparent 76%);
+      mask-image: radial-gradient(ellipse at 50% 46%, #000 20%, transparent 76%);
+    }
+    #s01-wrap {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+    #s01-iconbox {
+      position: relative;
+      margin-top: 132px;
+      width: 168px;
+      height: 168px;
+    }
+    #s01-ring {
+      position: absolute;
+      left: -42px;
+      top: -42px;
+      width: 252px;
+      height: 252px;
+      border-radius: 50%;
+      border: 2px solid rgba(251, 191, 36, 0.7);
+    }
+    #s01-icon {
+      position: absolute;
+      inset: 0;
+      width: 168px;
+      height: 168px;
+      border-radius: 40px;
+      box-shadow: 0 30px 90px rgba(251, 191, 36, 0.28), 0 16px 40px rgba(0, 0, 0, 0.6);
+    }
+    #s01-l1 {
+      margin-top: 92px;
+      font-size: 74px;
+      font-weight: 500;
+      letter-spacing: 0.04em;
+      color: #b9b7b0;
+      line-height: 1;
+    }
+    #s01-l2 {
+      position: relative;
+      margin-top: 34px;
+      font-size: 138px;
+      font-weight: 900;
+      letter-spacing: 0.01em;
+      line-height: 1.04;
+      white-space: nowrap;
+    }
+    #s01-amber {
+      color: #fbbf24;
+    }
+    #s01-rule {
+      position: absolute;
+      left: 4px;
+      right: 4px;
+      bottom: -14px;
+      height: 8px;
+      border-radius: 999px;
+      background: linear-gradient(90deg, rgba(251, 191, 36, 0), #fbbf24 18%, #fbbf24 82%, rgba(251, 191, 36, 0));
+      transform-origin: 0 50%;
+    }
+    #s01-l3 {
+      margin-top: 58px;
+      font-size: 74px;
+      font-weight: 500;
+      letter-spacing: 0.04em;
+      color: #8f8d86;
+      line-height: 1;
+    }
+  </style>
+  <div id="root" data-composition-id="s01" data-width="1920" data-height="1080">
+    <div id="s01-bg" data-layout-allow-overflow>
+      <div id="s01-glow2"></div>
+      <div id="s01-glow"></div>
+    </div>
+    <div id="s01-grid"></div>
+    <div id="s01-wrap">
+      <div id="s01-iconbox">
+        <div id="s01-ring"></div>
+        <img id="s01-icon" src="assets/img/app_icon.png" alt="藏器图标" />
+      </div>
+      <div id="s01-l1">每台电脑里，都藏着</div>
+      <div id="s01-l2">几十件趁手的<span id="s01-amber">兵器</span><span id="s01-rule"></span></div>
+      <div id="s01-l3">只是，很难一眼看清</div>
+    </div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    // 背景光晕随呼吸缓慢漂移
+    tl.fromTo("#s01-glow", { scale: 0.5, opacity: 0 }, { scale: 1, opacity: 1, duration: 1.4, ease: "power2.out" }, 0);
+    tl.to("#s01-glow", { y: -46, duration: 6.4, ease: "sine.inOut" }, 0.6);
+    tl.fromTo("#s01-glow2", { x: 0, y: 0 }, { x: 160, y: -90, duration: 7.0, ease: "sine.inOut" }, 0);
+    tl.fromTo("#s01-grid", { opacity: 0 }, { opacity: 1, duration: 1.2, ease: "power2.out" }, 0.1);
+
+    // 图标落位 + 光环扩散
+    tl.fromTo("#s01-icon", { opacity: 0, scale: 0.5, y: 36, filter: "blur(26px)" }, { opacity: 1, scale: 1, y: 0, filter: "blur(0px)", duration: 0.95, ease: "expo.out" }, 0.28);
+    tl.fromTo("#s01-ring", { scale: 0.72, opacity: 0.85 }, { scale: 1.9, opacity: 0, duration: 1.3, ease: "power2.out" }, 0.32);
+    tl.to("#s01-icon", { scale: 1.04, duration: 5.6, ease: "sine.inOut" }, 1.3);
+
+    // 三句钩子，跟着旁白逐句落下
+    tl.fromTo("#s01-l1", { opacity: 0, y: 20, filter: "blur(10px)" }, { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.55, ease: "expo.out" }, 0.92);
+    tl.fromTo("#s01-l2", { opacity: 0, scale: 0.93, filter: "blur(18px)" }, { opacity: 1, scale: 1, filter: "blur(0px)", duration: 0.6, ease: "expo.out" }, 1.98);
+    tl.fromTo("#s01-rule", { scaleX: 0, opacity: 0 }, { scaleX: 1, opacity: 1, duration: 0.55, ease: "power3.out" }, 2.4);
+    tl.fromTo("#s01-l3", { opacity: 0, y: 16, filter: "blur(8px)" }, { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.5, ease: "expo.out" }, 4.42);
+
+    // 冲入下一幕：放大 + 虚化
+    tl.to("#s01-wrap", { scale: 1.14, filter: "blur(14px)", opacity: 0, duration: 0.72, ease: "power2.in" }, 6.42);
+    tl.to("#s01-glow", { scale: 1.5, opacity: 1, duration: 0.72, ease: "power2.in" }, 6.42);
+
+    window.__timelines["s01"] = tl;
+  </script>
+</template>

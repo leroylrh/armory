@@ -1,0 +1,4717 @@
+{
+  "ok": false,
+  "strict": false,
+  "browserSkipped": false,
+  "lint": {
+    "ok": true,
+    "errorCount": 0,
+    "warningCount": 0,
+    "infoCount": 1,
+    "findings": [
+      {
+        "code": "timeline_track_too_dense",
+        "severity": "info",
+        "message": "This HTML file has 42 timed elements. Smaller sub-compositions keep timelines easier to read, iterate on, and diff.",
+        "selector": "[data-composition-id]",
+        "dataAttributes": {},
+        "sourceFile": "K:\\workspace\\soft-manager\\promo-video\\film\\compositions\\captions.html",
+        "bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "time": 0,
+        "fixHint": "Move coherent scene groups into smaller .html files and mount them from the parent with data-composition-src so the timeline stays easier to inspect, revise, and validate."
+      }
+    ],
+    "filesScanned": 14
+  },
+  "runtime": {
+    "ok": true,
+    "errorCount": 0,
+    "warningCount": 4,
+    "infoCount": 0,
+    "findings": [
+      {
+        "code": "gsap_tween_tail",
+        "severity": "warning",
+        "message": "In timeline \"main\", a tween on opacity of #s12-sp1 ends at 109.240 s, 0.160 s after a later tween on opacity ends at 109.080 s. For that tail the earlier tween takes opacity back and leaves its own end value on screen, so the later tween's end never shows. End the earlier tween by 108.180 s, or add overwrite: \"auto\" to the later tween.",
+        "selector": "[data-composition-id]",
+        "dataAttributes": {
+          "data-composition-id": "main",
+          "data-start": "0",
+          "data-duration": "120",
+          "data-width": "1920",
+          "data-height": "1080"
+        },
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 1920,
+          "height": 1080
+        },
+        "time": 109.08000000000001
+      },
+      {
+        "code": "gsap_tween_tail",
+        "severity": "warning",
+        "message": "In timeline \"main\", a tween on opacity of #s12-sp2 ends at 109.290 s, 0.160 s after a later tween on opacity ends at 109.130 s. For that tail the earlier tween takes opacity back and leaves its own end value on screen, so the later tween's end never shows. End the earlier tween by 108.230 s, or add overwrite: \"auto\" to the later tween.",
+        "selector": "[data-composition-id]",
+        "dataAttributes": {
+          "data-composition-id": "main",
+          "data-start": "0",
+          "data-duration": "120",
+          "data-width": "1920",
+          "data-height": "1080"
+        },
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 1920,
+          "height": 1080
+        },
+        "time": 109.13000000000001
+      },
+      {
+        "code": "gsap_tween_tail",
+        "severity": "warning",
+        "message": "In timeline \"main\", a tween on opacity of #s12-sp3 ends at 109.340 s, 0.160 s after a later tween on opacity ends at 109.180 s. For that tail the earlier tween takes opacity back and leaves its own end value on screen, so the later tween's end never shows. End the earlier tween by 108.280 s, or add overwrite: \"auto\" to the later tween.",
+        "selector": "[data-composition-id]",
+        "dataAttributes": {
+          "data-composition-id": "main",
+          "data-start": "0",
+          "data-duration": "120",
+          "data-width": "1920",
+          "data-height": "1080"
+        },
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 1920,
+          "height": 1080
+        },
+        "time": 109.18
+      },
+      {
+        "code": "gsap_tween_tail",
+        "severity": "warning",
+        "message": "In timeline \"main\", a tween on opacity of #s12-sp4 ends at 109.390 s, 0.160 s after a later tween on opacity ends at 109.230 s. For that tail the earlier tween takes opacity back and leaves its own end value on screen, so the later tween's end never shows. End the earlier tween by 108.330 s, or add overwrite: \"auto\" to the later tween.",
+        "selector": "[data-composition-id]",
+        "dataAttributes": {
+          "data-composition-id": "main",
+          "data-start": "0",
+          "data-duration": "120",
+          "data-width": "1920",
+          "data-height": "1080"
+        },
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 1920,
+          "height": 1080
+        },
+        "time": 109.23
+      }
+    ]
+  },
+  "layout": {
+    "ok": false,
+    "errorCount": 39,
+    "warningCount": 1,
+    "infoCount": 30,
+    "findings": [
+      {
+        "code": "content_overlap",
+        "severity": "error",
+        "time": 12.343,
+        "selector": "#s02-h1b",
+        "message": "Two text blocks overlap and may render unreadable.",
+        "rect": {
+          "left": 214,
+          "top": 560,
+          "right": 844.25,
+          "bottom": 767,
+          "width": 630.25,
+          "height": 207
+        },
+        "containerSelector": "#s02-sub",
+        "text": "待时而动",
+        "fixHint": "Give each block its own zone, or put data-layout-allow-overlap on the text or on a container inside the scene. A marker on the scene root does not apply. Decoration nobody needs to read can take data-layout-ignore.",
+        "dataAttributes": {},
+        "sourceFile": "compositions/s02_brand.html",
+        "bbox": {
+          "x": 214,
+          "y": 560,
+          "width": 630.25,
+          "height": 207
+        },
+        "firstSeen": 12.343,
+        "lastSeen": 18.514,
+        "occurrences": 10,
+        "heldMs": 6170.999999999999,
+        "times": [
+          12.343,
+          13.029,
+          13.714,
+          14.4,
+          15.086,
+          15.771,
+          16.457,
+          17.143,
+          17.829,
+          18.514
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "error",
+        "time": 46.667,
+        "selector": "div.s05-brand > span:nth-of-type(1)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 116,
+          "top": 46,
+          "right": 292.73,
+          "bottom": 80,
+          "width": 176.73,
+          "height": 34
+        },
+        "containerSelector": "#s05-win > img:nth-of-type(1)",
+        "text": "藏器 · Armory",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 37.4,
+          "end": 49.099999999999994
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s05_jobs.html",
+        "bbox": {
+          "x": 116,
+          "y": 46,
+          "width": 176.73,
+          "height": 34
+        },
+        "firstSeen": 46.667,
+        "lastSeen": 46.667,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          46.667
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "error",
+        "time": 46.667,
+        "selector": "div.s05-sec",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 1636.38,
+          "top": 48,
+          "right": 1856,
+          "bottom": 80,
+          "width": 219.62,
+          "height": 32
+        },
+        "containerSelector": "#s05-win > img:nth-of-type(1)",
+        "text": "05 / 12 · 任务队列",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 0.33,
+        "lifetime": {
+          "start": 37.4,
+          "end": 49.099999999999994
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s05_jobs.html",
+        "bbox": {
+          "x": 1636.38,
+          "y": 48,
+          "width": 219.62,
+          "height": 32
+        },
+        "firstSeen": 46.667,
+        "lastSeen": 46.667,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          46.667
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "error",
+        "time": 46.667,
+        "selector": "div.s05-idx",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 64,
+          "top": 998,
+          "right": 165.53,
+          "bottom": 1030,
+          "width": 101.53,
+          "height": 32
+        },
+        "containerSelector": "#s05-win > img:nth-of-type(1)",
+        "text": "QUEUE",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 37.4,
+          "end": 49.099999999999994
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s05_jobs.html",
+        "bbox": {
+          "x": 64,
+          "y": 998,
+          "width": 101.53,
+          "height": 32
+        },
+        "firstSeen": 46.667,
+        "lastSeen": 46.667,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          46.667
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "error",
+        "time": 46.667,
+        "selector": "#s05-eyebrow > span:nth-of-type(1)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 162,
+          "top": 276,
+          "right": 623.11,
+          "bottom": 315,
+          "width": 461.11,
+          "height": 39
+        },
+        "containerSelector": "#s05-win > img:nth-of-type(1)",
+        "text": "本机软件 · 一键操作与任务队列",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 37.4,
+          "end": 49.099999999999994
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s05_jobs.html",
+        "bbox": {
+          "x": 162,
+          "y": 276,
+          "width": 461.11,
+          "height": 39
+        },
+        "firstSeen": 46.667,
+        "lastSeen": 46.667,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          46.667
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "error",
+        "time": 46.667,
+        "selector": "#s05-h1a",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 106,
+          "top": 318,
+          "right": 542.33,
+          "bottom": 461,
+          "width": 436.33,
+          "height": 143
+        },
+        "containerSelector": "#s05-win > img:nth-of-type(1)",
+        "text": "一键更新",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 37.4,
+          "end": 49.099999999999994
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s05_jobs.html",
+        "bbox": {
+          "x": 106,
+          "y": 318,
+          "width": 436.33,
+          "height": 143
+        },
+        "firstSeen": 46.667,
+        "lastSeen": 46.667,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          46.667
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "error",
+        "time": 46.667,
+        "selector": "#s05-h1b",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 324.17,
+          "top": 438,
+          "right": 651.42,
+          "bottom": 581,
+          "width": 327.25,
+          "height": 143
+        },
+        "containerSelector": "#s05-win > img:nth-of-type(1)",
+        "text": "全速跑",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 37.4,
+          "end": 49.099999999999994
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s05_jobs.html",
+        "bbox": {
+          "x": 324.17,
+          "y": 438,
+          "width": 327.25,
+          "height": 143
+        },
+        "firstSeen": 46.667,
+        "lastSeen": 46.667,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          46.667
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "error",
+        "time": 46.667,
+        "selector": "#s05-h1b > em:nth-of-type(1)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 106,
+          "top": 438,
+          "right": 324.17,
+          "bottom": 581,
+          "width": 218.17,
+          "height": 143
+        },
+        "containerSelector": "#s05-win > img:nth-of-type(1)",
+        "text": "队列",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 37.4,
+          "end": 49.099999999999994
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s05_jobs.html",
+        "bbox": {
+          "x": 106,
+          "y": 438,
+          "width": 218.17,
+          "height": 143
+        },
+        "firstSeen": 46.667,
+        "lastSeen": 46.667,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          46.667
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "error",
+        "time": 46.667,
+        "selector": "#s05-sub",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 112,
+          "top": 613,
+          "right": 680.27,
+          "bottom": 655,
+          "width": 568.27,
+          "height": 42
+        },
+        "containerSelector": "#s05-win > img:nth-of-type(1)",
+        "text": "批量下发 · 8 个常驻 Worker · 并发可调",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 37.4,
+          "end": 49.099999999999994
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s05_jobs.html",
+        "bbox": {
+          "x": 112,
+          "y": 613,
+          "width": 568.27,
+          "height": 42
+        },
+        "firstSeen": 46.667,
+        "lastSeen": 46.667,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          46.667
+        ]
+      },
+      {
+        "code": "content_overlap",
+        "severity": "error",
+        "time": 52.8,
+        "selector": "#s06-race > div:nth-of-type(3) > span:nth-of-type(3)",
+        "message": "Two text blocks overlap and may render unreadable.",
+        "rect": {
+          "left": 771.14,
+          "top": 622.5,
+          "right": 822,
+          "bottom": 672.5,
+          "width": 50.86,
+          "height": 50
+        },
+        "containerSelector": "#s06-race > div:nth-of-type(4) > span:nth-of-type(3)",
+        "text": "7.9 MB/s",
+        "fixHint": "Give each block its own zone, or put data-layout-allow-overlap on the text or on a container inside the scene. A marker on the scene root does not apply. Decoration nobody needs to read can take data-layout-ignore.",
+        "dataAttributes": {},
+        "sourceFile": "compositions/s06_engine.html",
+        "bbox": {
+          "x": 771.14,
+          "y": 622.5,
+          "width": 50.86,
+          "height": 50
+        },
+        "firstSeen": 52.8,
+        "lastSeen": 57.6,
+        "occurrences": 8,
+        "heldMs": 4800.000000000005,
+        "times": [
+          52.8,
+          53.486,
+          54.171,
+          54.857,
+          55.543,
+          56.229,
+          56.914,
+          57.6
+        ]
+      },
+      {
+        "code": "content_overlap",
+        "severity": "error",
+        "time": 52.8,
+        "selector": "#s06-race > div:nth-of-type(4) > span:nth-of-type(3)",
+        "message": "Two text blocks overlap and may render unreadable.",
+        "rect": {
+          "left": 771.14,
+          "top": 649.5,
+          "right": 822,
+          "bottom": 699.5,
+          "width": 50.86,
+          "height": 50
+        },
+        "containerSelector": "#s06-race > div:nth-of-type(5) > span:nth-of-type(3)",
+        "text": "6.8 MB/s",
+        "fixHint": "Give each block its own zone, or put data-layout-allow-overlap on the text or on a container inside the scene. A marker on the scene root does not apply. Decoration nobody needs to read can take data-layout-ignore.",
+        "dataAttributes": {},
+        "sourceFile": "compositions/s06_engine.html",
+        "bbox": {
+          "x": 771.14,
+          "y": 649.5,
+          "width": 50.86,
+          "height": 50
+        },
+        "firstSeen": 52.8,
+        "lastSeen": 57.6,
+        "occurrences": 8,
+        "heldMs": 4800.000000000005,
+        "times": [
+          52.8,
+          53.486,
+          54.171,
+          54.857,
+          55.543,
+          56.229,
+          56.914,
+          57.6
+        ]
+      },
+      {
+        "code": "content_overlap",
+        "severity": "error",
+        "time": 52.8,
+        "selector": "#s06-race > div:nth-of-type(5) > span:nth-of-type(3)",
+        "message": "Two text blocks overlap and may render unreadable.",
+        "rect": {
+          "left": 771.14,
+          "top": 676.5,
+          "right": 822,
+          "bottom": 726.5,
+          "width": 50.86,
+          "height": 50
+        },
+        "containerSelector": "#s06-race > div:nth-of-type(6) > span:nth-of-type(3)",
+        "text": "6.1 MB/s",
+        "fixHint": "Give each block its own zone, or put data-layout-allow-overlap on the text or on a container inside the scene. A marker on the scene root does not apply. Decoration nobody needs to read can take data-layout-ignore.",
+        "dataAttributes": {},
+        "sourceFile": "compositions/s06_engine.html",
+        "bbox": {
+          "x": 771.14,
+          "y": 676.5,
+          "width": 50.86,
+          "height": 50
+        },
+        "firstSeen": 52.8,
+        "lastSeen": 57.6,
+        "occurrences": 8,
+        "heldMs": 4800.000000000005,
+        "times": [
+          52.8,
+          53.486,
+          54.171,
+          54.857,
+          55.543,
+          56.229,
+          56.914,
+          57.6
+        ]
+      },
+      {
+        "code": "content_overlap",
+        "severity": "error",
+        "time": 52.8,
+        "selector": "#s06-race > div:nth-of-type(6) > span:nth-of-type(3)",
+        "message": "Two text blocks overlap and may render unreadable.",
+        "rect": {
+          "left": 771.14,
+          "top": 703.5,
+          "right": 822,
+          "bottom": 753.5,
+          "width": 50.86,
+          "height": 50
+        },
+        "containerSelector": "#s06-race > div:nth-of-type(7) > span:nth-of-type(3)",
+        "text": "5.4 MB/s",
+        "fixHint": "Give each block its own zone, or put data-layout-allow-overlap on the text or on a container inside the scene. A marker on the scene root does not apply. Decoration nobody needs to read can take data-layout-ignore.",
+        "dataAttributes": {},
+        "sourceFile": "compositions/s06_engine.html",
+        "bbox": {
+          "x": 771.14,
+          "y": 703.5,
+          "width": 50.86,
+          "height": 50
+        },
+        "firstSeen": 52.8,
+        "lastSeen": 57.6,
+        "occurrences": 8,
+        "heldMs": 4800.000000000005,
+        "times": [
+          52.8,
+          53.486,
+          54.171,
+          54.857,
+          55.543,
+          56.229,
+          56.914,
+          57.6
+        ]
+      },
+      {
+        "code": "content_overlap",
+        "severity": "error",
+        "time": 52.8,
+        "selector": "#s06-race > div:nth-of-type(7) > span:nth-of-type(3)",
+        "message": "Two text blocks overlap and may render unreadable.",
+        "rect": {
+          "left": 771.14,
+          "top": 730.5,
+          "right": 822,
+          "bottom": 780.5,
+          "width": 50.86,
+          "height": 50
+        },
+        "containerSelector": "#s06-race > div:nth-of-type(8) > span:nth-of-type(3)",
+        "text": "4.7 MB/s",
+        "fixHint": "Give each block its own zone, or put data-layout-allow-overlap on the text or on a container inside the scene. A marker on the scene root does not apply. Decoration nobody needs to read can take data-layout-ignore.",
+        "dataAttributes": {},
+        "sourceFile": "compositions/s06_engine.html",
+        "bbox": {
+          "x": 771.14,
+          "y": 730.5,
+          "width": 50.86,
+          "height": 50
+        },
+        "firstSeen": 52.8,
+        "lastSeen": 57.6,
+        "occurrences": 8,
+        "heldMs": 4800.000000000005,
+        "times": [
+          52.8,
+          53.486,
+          54.171,
+          54.857,
+          55.543,
+          56.229,
+          56.914,
+          57.6
+        ]
+      },
+      {
+        "code": "content_overlap",
+        "severity": "error",
+        "time": 52.8,
+        "selector": "#s06-race > div:nth-of-type(8) > span:nth-of-type(3)",
+        "message": "Two text blocks overlap and may render unreadable.",
+        "rect": {
+          "left": 771.14,
+          "top": 757.5,
+          "right": 822,
+          "bottom": 807.5,
+          "width": 50.86,
+          "height": 50
+        },
+        "containerSelector": "#s06-race > div:nth-of-type(9) > span:nth-of-type(3)",
+        "text": "4.1 MB/s",
+        "fixHint": "Give each block its own zone, or put data-layout-allow-overlap on the text or on a container inside the scene. A marker on the scene root does not apply. Decoration nobody needs to read can take data-layout-ignore.",
+        "dataAttributes": {},
+        "sourceFile": "compositions/s06_engine.html",
+        "bbox": {
+          "x": 771.14,
+          "y": 757.5,
+          "width": 50.86,
+          "height": 50
+        },
+        "firstSeen": 52.8,
+        "lastSeen": 57.6,
+        "occurrences": 8,
+        "heldMs": 4800.000000000005,
+        "times": [
+          52.8,
+          53.486,
+          54.171,
+          54.857,
+          55.543,
+          56.229,
+          56.914,
+          57.6
+        ]
+      },
+      {
+        "code": "content_overlap",
+        "severity": "error",
+        "time": 52.8,
+        "selector": "#s06-race > div:nth-of-type(9) > span:nth-of-type(3)",
+        "message": "Two text blocks overlap and may render unreadable.",
+        "rect": {
+          "left": 771.14,
+          "top": 784.5,
+          "right": 822,
+          "bottom": 834.5,
+          "width": 50.86,
+          "height": 50
+        },
+        "containerSelector": "#s06-race > div:nth-of-type(10) > span:nth-of-type(3)",
+        "text": "3.2 MB/s",
+        "fixHint": "Give each block its own zone, or put data-layout-allow-overlap on the text or on a container inside the scene. A marker on the scene root does not apply. Decoration nobody needs to read can take data-layout-ignore.",
+        "dataAttributes": {},
+        "sourceFile": "compositions/s06_engine.html",
+        "bbox": {
+          "x": 771.14,
+          "y": 784.5,
+          "width": 50.86,
+          "height": 50
+        },
+        "firstSeen": 52.8,
+        "lastSeen": 57.6,
+        "occurrences": 8,
+        "heldMs": 4800.000000000005,
+        "times": [
+          52.8,
+          53.486,
+          54.171,
+          54.857,
+          55.543,
+          56.229,
+          56.914,
+          57.6
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "error",
+        "time": 73.333,
+        "selector": "#s08-b > div:nth-of-type(6)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 64,
+          "top": 998,
+          "right": 169.44,
+          "bottom": 1030,
+          "width": 105.44,
+          "height": 32
+        },
+        "containerSelector": "#s08-b-win > img:nth-of-type(1)",
+        "text": "DETAIL",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 65.4,
+          "end": 79.10000000000001
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s08_komi.html",
+        "bbox": {
+          "x": 64,
+          "y": 998,
+          "width": 105.44,
+          "height": 32
+        },
+        "firstSeen": 73.333,
+        "lastSeen": 73.333,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          73.333
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "error",
+        "time": 73.333,
+        "selector": "#s08-b-eyebrow > span:nth-of-type(1)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 156,
+          "top": 236,
+          "right": 480,
+          "bottom": 275,
+          "width": 324,
+          "height": 39
+        },
+        "containerSelector": "#s08-b-win > img:nth-of-type(1)",
+        "text": "Komi Store · 详情页",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 65.4,
+          "end": 79.10000000000001
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s08_komi.html",
+        "bbox": {
+          "x": 156,
+          "y": 236,
+          "width": 324,
+          "height": 39
+        },
+        "firstSeen": 73.333,
+        "lastSeen": 73.333,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          73.333
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "error",
+        "time": 73.333,
+        "selector": "#s08-b-h1a",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 106,
+          "top": 285,
+          "right": 756.45,
+          "bottom": 407,
+          "width": 650.45,
+          "height": 122
+        },
+        "containerSelector": "#s08-b-win > img:nth-of-type(1)",
+        "text": "自动挑好安装包",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 65.4,
+          "end": 79.10000000000001
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s08_komi.html",
+        "bbox": {
+          "x": 106,
+          "y": 285,
+          "width": 650.45,
+          "height": 122
+        },
+        "firstSeen": 73.333,
+        "lastSeen": 73.333,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          73.333
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "error",
+        "time": 73.333,
+        "selector": "#s08-b-h1b",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 106,
+          "top": 405.44,
+          "right": 570.61,
+          "bottom": 625.88,
+          "width": 464.61,
+          "height": 220.44
+        },
+        "containerSelector": "#s08-b-win > img:nth-of-type(1)",
+        "text": "连 都译成中文",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 65.4,
+          "end": 79.10000000000001
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s08_komi.html",
+        "bbox": {
+          "x": 106,
+          "y": 405.44,
+          "width": 464.61,
+          "height": 220.44
+        },
+        "firstSeen": 73.333,
+        "lastSeen": 73.333,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          73.333
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "error",
+        "time": 73.333,
+        "selector": "#s08-b-h1b > em:nth-of-type(1)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 227.45,
+          "top": 405.44,
+          "right": 654.16,
+          "bottom": 527.44,
+          "width": 426.71,
+          "height": 122
+        },
+        "containerSelector": "#s08-b-win > img:nth-of-type(1)",
+        "text": "README",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 65.4,
+          "end": 79.10000000000001
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s08_komi.html",
+        "bbox": {
+          "x": 227.45,
+          "y": 405.44,
+          "width": 426.71,
+          "height": 122
+        },
+        "firstSeen": 73.333,
+        "lastSeen": 73.333,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          73.333
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "error",
+        "time": 73.333,
+        "selector": "#s08-br1 > b:nth-of-type(1)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 132,
+          "top": 633.5,
+          "right": 166,
+          "bottom": 670.5,
+          "width": 34,
+          "height": 37
+        },
+        "containerSelector": "#s08-b-win > img:nth-of-type(1)",
+        "text": "01",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 65.4,
+          "end": 79.10000000000001
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s08_komi.html",
+        "bbox": {
+          "x": 132,
+          "y": 633.5,
+          "width": 34,
+          "height": 37
+        },
+        "firstSeen": 73.333,
+        "lastSeen": 73.333,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          73.333
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "error",
+        "time": 73.333,
+        "selector": "#s08-br1 > span:nth-of-type(1)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 186,
+          "top": 633.5,
+          "right": 354,
+          "bottom": 670.5,
+          "width": 168,
+          "height": 37
+        },
+        "containerSelector": "#s08-b-win > img:nth-of-type(1)",
+        "text": "按系统挑资产",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 65.4,
+          "end": 79.10000000000001
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s08_komi.html",
+        "bbox": {
+          "x": 186,
+          "y": 633.5,
+          "width": 168,
+          "height": 37
+        },
+        "firstSeen": 73.333,
+        "lastSeen": 73.333,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          73.333
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "error",
+        "time": 73.333,
+        "selector": "#s08-br1 > small:nth-of-type(1)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 529.81,
+          "top": 637.5,
+          "right": 708,
+          "bottom": 666.5,
+          "width": 178.19,
+          "height": 29
+        },
+        "containerSelector": "#s08-b-win > img:nth-of-type(1)",
+        "text": ".msi > .exe > .zip",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 65.4,
+          "end": 79.10000000000001
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s08_komi.html",
+        "bbox": {
+          "x": 529.81,
+          "y": 637.5,
+          "width": 178.19,
+          "height": 29
+        },
+        "firstSeen": 73.333,
+        "lastSeen": 73.333,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          73.333
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "error",
+        "time": 86.667,
+        "selector": "div.s09-brand > span:nth-of-type(1)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 116,
+          "top": 46,
+          "right": 292.73,
+          "bottom": 80,
+          "width": 176.73,
+          "height": 34
+        },
+        "containerSelector": "#s09-win > img:nth-of-type(1)",
+        "text": "藏器 · Armory",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 79.1,
+          "end": 87.6
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s09_yunx.html",
+        "bbox": {
+          "x": 116,
+          "y": 46,
+          "width": 176.73,
+          "height": 34
+        },
+        "firstSeen": 86.667,
+        "lastSeen": 86.667,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          86.667
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "error",
+        "time": 86.667,
+        "selector": "div.s09-sec",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 1534.48,
+          "top": 48,
+          "right": 1856,
+          "bottom": 80,
+          "width": 321.52,
+          "height": 32
+        },
+        "containerSelector": "#s09-win > img:nth-of-type(1)",
+        "text": "09 / 12 · YunX 下载 · 网盘",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 0.67,
+        "lifetime": {
+          "start": 79.1,
+          "end": 87.6
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s09_yunx.html",
+        "bbox": {
+          "x": 1534.48,
+          "y": 48,
+          "width": 321.52,
+          "height": 32
+        },
+        "firstSeen": 86.667,
+        "lastSeen": 86.667,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          86.667
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "error",
+        "time": 86.667,
+        "selector": "#s09-eyebrow > span:nth-of-type(1)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 162,
+          "top": 232,
+          "right": 428.98,
+          "bottom": 271,
+          "width": 266.98,
+          "height": 39
+        },
+        "containerSelector": "#s09-win > img:nth-of-type(1)",
+        "text": "YunX 下载 · 网盘",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 79.1,
+          "end": 87.6
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s09_yunx.html",
+        "bbox": {
+          "x": 162,
+          "y": 232,
+          "width": 266.98,
+          "height": 39
+        },
+        "firstSeen": 86.667,
+        "lastSeen": 86.667,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          86.667
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "error",
+        "time": 86.667,
+        "selector": "#s09-h1a > em:nth-of-type(1)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 106,
+          "top": 274,
+          "right": 542.33,
+          "bottom": 417,
+          "width": 436.33,
+          "height": 143
+        },
+        "containerSelector": "#s09-win > img:nth-of-type(1)",
+        "text": "八大网盘",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 79.1,
+          "end": 87.6
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s09_yunx.html",
+        "bbox": {
+          "x": 106,
+          "y": 274,
+          "width": 436.33,
+          "height": 143
+        },
+        "firstSeen": 86.667,
+        "lastSeen": 86.667,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          86.667
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "error",
+        "time": 86.667,
+        "selector": "#s09-h1b",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 106,
+          "top": 394,
+          "right": 760.48,
+          "bottom": 537,
+          "width": 654.48,
+          "height": 143
+        },
+        "containerSelector": "#s09-win > img:nth-of-type(1)",
+        "text": "一个窗口收好",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 79.1,
+          "end": 87.6
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s09_yunx.html",
+        "bbox": {
+          "x": 106,
+          "y": 394,
+          "width": 654.48,
+          "height": 143
+        },
+        "firstSeen": 86.667,
+        "lastSeen": 86.667,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          86.667
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "error",
+        "time": 86.667,
+        "selector": "span.s09-pf.hot",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 158,
+          "top": 577,
+          "right": 212,
+          "bottom": 613,
+          "width": 54,
+          "height": 36
+        },
+        "containerSelector": "#s09-win > img:nth-of-type(1)",
+        "text": "夸克",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 79.1,
+          "end": 87.6
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s09_yunx.html",
+        "bbox": {
+          "x": 158,
+          "y": 577,
+          "width": 54,
+          "height": 36
+        },
+        "firstSeen": 86.667,
+        "lastSeen": 86.667,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          86.667
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "error",
+        "time": 86.667,
+        "selector": "#s09-platforms > span:nth-of-type(2)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 326.63,
+          "top": 577,
+          "right": 367.38,
+          "bottom": 613,
+          "width": 40.75,
+          "height": 36
+        },
+        "containerSelector": "#s09-win > img:nth-of-type(1)",
+        "text": "UC",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 79.1,
+          "end": 87.6
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s09_yunx.html",
+        "bbox": {
+          "x": 326.63,
+          "y": 577,
+          "width": 40.75,
+          "height": 36
+        },
+        "firstSeen": 86.667,
+        "lastSeen": 86.667,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          86.667
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "error",
+        "time": 86.667,
+        "selector": "#s09-platforms > span:nth-of-type(3)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 482,
+          "top": 577,
+          "right": 536,
+          "bottom": 613,
+          "width": 54,
+          "height": 36
+        },
+        "containerSelector": "#s09-win > img:nth-of-type(1)",
+        "text": "百度",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 79.1,
+          "end": 87.6
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s09_yunx.html",
+        "bbox": {
+          "x": 482,
+          "y": 577,
+          "width": 54,
+          "height": 36
+        },
+        "firstSeen": 86.667,
+        "lastSeen": 86.667,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          86.667
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "error",
+        "time": 86.667,
+        "selector": "#s09-platforms > span:nth-of-type(4)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 647.45,
+          "top": 577,
+          "right": 694.55,
+          "bottom": 613,
+          "width": 47.1,
+          "height": 36
+        },
+        "containerSelector": "#s09-win > img:nth-of-type(1)",
+        "text": "123",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 79.1,
+          "end": 87.6
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s09_yunx.html",
+        "bbox": {
+          "x": 647.45,
+          "y": 577,
+          "width": 47.1,
+          "height": 36
+        },
+        "firstSeen": 86.667,
+        "lastSeen": 86.667,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          86.667
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "error",
+        "time": 86.667,
+        "selector": "#s09-platforms > span:nth-of-type(5)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 162.78,
+          "top": 647,
+          "right": 207.2,
+          "bottom": 683,
+          "width": 44.42,
+          "height": 36
+        },
+        "containerSelector": "#s09-win > img:nth-of-type(1)",
+        "text": "115",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 79.1,
+          "end": 87.6
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s09_yunx.html",
+        "bbox": {
+          "x": 162.78,
+          "y": 647,
+          "width": 44.42,
+          "height": 36
+        },
+        "firstSeen": 86.667,
+        "lastSeen": 86.667,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          86.667
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "error",
+        "time": 86.667,
+        "selector": "#s09-platforms > span:nth-of-type(6)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 320,
+          "top": 647,
+          "right": 374,
+          "bottom": 683,
+          "width": 54,
+          "height": 36
+        },
+        "containerSelector": "#s09-win > img:nth-of-type(1)",
+        "text": "迅雷",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 79.1,
+          "end": 87.6
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s09_yunx.html",
+        "bbox": {
+          "x": 320,
+          "y": 647,
+          "width": 54,
+          "height": 36
+        },
+        "firstSeen": 86.667,
+        "lastSeen": 86.667,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          86.667
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "error",
+        "time": 86.667,
+        "selector": "#s09-platforms > span:nth-of-type(7)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 484.86,
+          "top": 647,
+          "right": 533.14,
+          "bottom": 683,
+          "width": 48.28,
+          "height": 36
+        },
+        "containerSelector": "#s09-win > img:nth-of-type(1)",
+        "text": "139",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 79.1,
+          "end": 87.6
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s09_yunx.html",
+        "bbox": {
+          "x": 484.86,
+          "y": 647,
+          "width": 48.28,
+          "height": 36
+        },
+        "firstSeen": 86.667,
+        "lastSeen": 86.667,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          86.667
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "error",
+        "time": 86.667,
+        "selector": "#s09-platforms > span:nth-of-type(8)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 630.5,
+          "top": 647,
+          "right": 711.5,
+          "bottom": 683,
+          "width": 81,
+          "height": 36
+        },
+        "containerSelector": "#s09-win > img:nth-of-type(1)",
+        "text": "蓝奏云",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 79.1,
+          "end": 87.6
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s09_yunx.html",
+        "bbox": {
+          "x": 630.5,
+          "y": 647,
+          "width": 81,
+          "height": 36
+        },
+        "firstSeen": 86.667,
+        "lastSeen": 86.667,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          86.667
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "error",
+        "time": 86.667,
+        "selector": "#s09-sub",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 112,
+          "top": 724,
+          "right": 592.16,
+          "bottom": 761,
+          "width": 480.16,
+          "height": 37
+        },
+        "containerSelector": "#s09-win > img:nth-of-type(1)",
+        "text": "网页登录 · 多账号 · 浏览 / 转存 / 下载",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 79.1,
+          "end": 87.6
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s09_yunx.html",
+        "bbox": {
+          "x": 112,
+          "y": 724,
+          "width": 480.16,
+          "height": 37
+        },
+        "firstSeen": 86.667,
+        "lastSeen": 86.667,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          86.667
+        ]
+      },
+      {
+        "code": "content_overlap",
+        "severity": "error",
+        "time": 95.314,
+        "selector": "#s10-sub",
+        "message": "Two text blocks overlap and may render unreadable.",
+        "rect": {
+          "left": 1196,
+          "top": 580.53,
+          "right": 1616,
+          "bottom": 664.53,
+          "width": 420,
+          "height": 84
+        },
+        "containerSelector": "#s10-toast-tag > span:nth-of-type(1)",
+        "text": "视频 · 图文 · 清晰度可选 复制分享链接，右下角悄悄提醒",
+        "fixHint": "Give each block its own zone, or put data-layout-allow-overlap on the text or on a container inside the scene. A marker on the scene root does not apply. Decoration nobody needs to read can take data-layout-ignore.",
+        "dataAttributes": {},
+        "sourceFile": "compositions/s10_video.html",
+        "bbox": {
+          "x": 1196,
+          "y": 580.53,
+          "width": 420,
+          "height": 84
+        },
+        "firstSeen": 95.314,
+        "lastSeen": 97.371,
+        "occurrences": 4,
+        "heldMs": 2057.0000000000023,
+        "times": [
+          95.314,
+          96,
+          96.686,
+          97.371
+        ]
+      },
+      {
+        "code": "container_overflow",
+        "severity": "warning",
+        "time": 113.333,
+        "selector": "#s12-bg",
+        "message": "Element extends outside a clipping layout container.",
+        "rect": {
+          "left": -140,
+          "top": -140,
+          "right": 2060,
+          "bottom": 1220,
+          "width": 2200,
+          "height": 1360
+        },
+        "containerSelector": "#s12 > div:nth-of-type(1)",
+        "fixHint": "Resize/reposition the child or container, or mark intentional overflow with data-layout-allow-overflow.",
+        "containerRect": {
+          "left": 0,
+          "top": 0,
+          "right": 1920,
+          "bottom": 1080,
+          "width": 1920,
+          "height": 1080
+        },
+        "overflow": {
+          "left": 140,
+          "right": 140,
+          "top": 140,
+          "bottom": 140
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s12_end.html",
+        "bbox": {
+          "x": -140,
+          "y": -140,
+          "width": 2200,
+          "height": 1360
+        },
+        "firstSeen": 113.333,
+        "lastSeen": 119.967,
+        "occurrences": 2,
+        "heldMs": 0,
+        "times": [
+          113.333,
+          119.967
+        ]
+      },
+      {
+        "code": "container_overflow",
+        "severity": "info",
+        "time": 6.667,
+        "selector": "#s01-bg",
+        "message": "Element extends outside a clipping layout container.",
+        "rect": {
+          "left": -120,
+          "top": -120,
+          "right": 2040,
+          "bottom": 1200,
+          "width": 2160,
+          "height": 1320
+        },
+        "containerSelector": "#s01 > div:nth-of-type(1)",
+        "fixHint": "Resize/reposition the child or container, or mark intentional overflow with data-layout-allow-overflow.",
+        "containerRect": {
+          "left": 0,
+          "top": 0,
+          "right": 1920,
+          "bottom": 1080,
+          "width": 1920,
+          "height": 1080
+        },
+        "overflow": {
+          "left": 120,
+          "right": 120,
+          "top": 120,
+          "bottom": 120
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s01_hook.html",
+        "bbox": {
+          "x": -120,
+          "y": -120,
+          "width": 2160,
+          "height": 1320
+        },
+        "firstSeen": 6.667,
+        "lastSeen": 6.667,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          6.667
+        ]
+      },
+      {
+        "code": "container_overflow",
+        "severity": "info",
+        "time": 6.667,
+        "selector": "#s01-wrap",
+        "message": "Element extends outside a clipping layout container.",
+        "rect": {
+          "left": -5.38,
+          "top": -3.02,
+          "right": 1925.38,
+          "bottom": 1083.02,
+          "width": 1930.75,
+          "height": 1086.05
+        },
+        "containerSelector": "#s01 > div:nth-of-type(1)",
+        "fixHint": "Resize/reposition the child or container, or mark intentional overflow with data-layout-allow-overflow.",
+        "containerRect": {
+          "left": 0,
+          "top": 0,
+          "right": 1920,
+          "bottom": 1080,
+          "width": 1920,
+          "height": 1080
+        },
+        "overflow": {
+          "left": 5.38,
+          "right": 5.38,
+          "top": 3.02,
+          "bottom": 3.02
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s01_hook.html",
+        "bbox": {
+          "x": -5.38,
+          "y": -3.02,
+          "width": 1930.75,
+          "height": 1086.05
+        },
+        "firstSeen": 6.667,
+        "lastSeen": 6.667,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          6.667
+        ]
+      },
+      {
+        "code": "container_overflow",
+        "severity": "info",
+        "time": 20,
+        "selector": "#s03-bg",
+        "message": "Element extends outside a clipping layout container.",
+        "rect": {
+          "left": -120,
+          "top": -120,
+          "right": 2040,
+          "bottom": 1200,
+          "width": 2160,
+          "height": 1320
+        },
+        "containerSelector": "#s03 > div:nth-of-type(1)",
+        "fixHint": "Resize/reposition the child or container, or mark intentional overflow with data-layout-allow-overflow.",
+        "containerRect": {
+          "left": 0,
+          "top": 0,
+          "right": 1920,
+          "bottom": 1080,
+          "width": 1920,
+          "height": 1080
+        },
+        "overflow": {
+          "left": 120,
+          "right": 120,
+          "top": 120,
+          "bottom": 120
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s03_three.html",
+        "bbox": {
+          "x": -120,
+          "y": -120,
+          "width": 2160,
+          "height": 1320
+        },
+        "firstSeen": 20,
+        "lastSeen": 20,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          20
+        ]
+      },
+      {
+        "code": "container_overflow",
+        "severity": "info",
+        "time": 20,
+        "selector": "#s03-scan",
+        "message": "Element extends outside a clipping layout container.",
+        "rect": {
+          "left": 800,
+          "top": 782.55,
+          "right": 1860,
+          "bottom": 958.3,
+          "width": 1060,
+          "height": 175.75
+        },
+        "containerSelector": "#s03-win",
+        "fixHint": "Resize/reposition the child or container, or mark intentional overflow with data-layout-allow-overflow.",
+        "containerRect": {
+          "left": 800,
+          "top": 178,
+          "right": 1860,
+          "bottom": 854,
+          "width": 1060,
+          "height": 676
+        },
+        "overflow": {
+          "bottom": 104.3
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s03_three.html",
+        "bbox": {
+          "x": 800,
+          "y": 782.55,
+          "width": 1060,
+          "height": 175.75
+        },
+        "firstSeen": 20,
+        "lastSeen": 20,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          20
+        ]
+      },
+      {
+        "code": "container_overflow",
+        "severity": "info",
+        "time": 33.333,
+        "selector": "#s04-bg",
+        "message": "Element extends outside a clipping layout container.",
+        "rect": {
+          "left": -120,
+          "top": -120,
+          "right": 2040,
+          "bottom": 1200,
+          "width": 2160,
+          "height": 1320
+        },
+        "containerSelector": "#s04 > div:nth-of-type(1)",
+        "fixHint": "Resize/reposition the child or container, or mark intentional overflow with data-layout-allow-overflow.",
+        "containerRect": {
+          "left": 0,
+          "top": 0,
+          "right": 1920,
+          "bottom": 1080,
+          "width": 1920,
+          "height": 1080
+        },
+        "overflow": {
+          "left": 120,
+          "right": 120,
+          "top": 120,
+          "bottom": 120
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s04_local.html",
+        "bbox": {
+          "x": -120,
+          "y": -120,
+          "width": 2160,
+          "height": 1320
+        },
+        "firstSeen": 33.333,
+        "lastSeen": 33.333,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          33.333
+        ]
+      },
+      {
+        "code": "panel_out_of_canvas",
+        "severity": "info",
+        "time": 33.333,
+        "selector": "#s04-win",
+        "message": "Painted panel extends outside the composition canvas.",
+        "rect": {
+          "left": 748,
+          "top": 144,
+          "right": 1977.6,
+          "bottom": 928.16,
+          "width": 1229.6,
+          "height": 784.16
+        },
+        "containerSelector": "#root",
+        "text": "",
+        "fixHint": "Move the panel inward, or mark intentional off-canvas animation with data-layout-allow-overflow.",
+        "containerRect": {
+          "left": 0,
+          "top": 0,
+          "right": 1920,
+          "bottom": 1080,
+          "width": 1920,
+          "height": 1080
+        },
+        "overflow": {
+          "right": 57.6
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s04_local.html",
+        "bbox": {
+          "x": 748,
+          "y": 144,
+          "width": 1229.6,
+          "height": 784.16
+        },
+        "firstSeen": 33.333,
+        "lastSeen": 33.333,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          33.333
+        ]
+      },
+      {
+        "code": "container_overflow",
+        "severity": "info",
+        "time": 46.667,
+        "selector": "#s05-bg",
+        "message": "Element extends outside a clipping layout container.",
+        "rect": {
+          "left": -120,
+          "top": -120,
+          "right": 2040,
+          "bottom": 1200,
+          "width": 2160,
+          "height": 1320
+        },
+        "containerSelector": "#s05 > div:nth-of-type(1)",
+        "fixHint": "Resize/reposition the child or container, or mark intentional overflow with data-layout-allow-overflow.",
+        "containerRect": {
+          "left": 0,
+          "top": 0,
+          "right": 1920,
+          "bottom": 1080,
+          "width": 1920,
+          "height": 1080
+        },
+        "overflow": {
+          "left": 120,
+          "right": 120,
+          "top": 120,
+          "bottom": 120
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s05_jobs.html",
+        "bbox": {
+          "x": -120,
+          "y": -120,
+          "width": 2160,
+          "height": 1320
+        },
+        "firstSeen": 46.667,
+        "lastSeen": 46.667,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          46.667
+        ]
+      },
+      {
+        "code": "container_overflow",
+        "severity": "info",
+        "time": 60,
+        "selector": "#s07-blob1",
+        "message": "Element extends outside a clipping layout container.",
+        "rect": {
+          "left": 197.12,
+          "top": -481.74,
+          "right": 1722.88,
+          "bottom": 471.86,
+          "width": 1525.76,
+          "height": 953.6
+        },
+        "containerSelector": "#s07-bg",
+        "fixHint": "Resize/reposition the child or container, or mark intentional overflow with data-layout-allow-overflow.",
+        "containerRect": {
+          "left": 0,
+          "top": 0,
+          "right": 1920,
+          "bottom": 1080,
+          "width": 1920,
+          "height": 1080
+        },
+        "overflow": {
+          "top": 481.74
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s07_env.html",
+        "bbox": {
+          "x": 197.12,
+          "y": -481.74,
+          "width": 1525.76,
+          "height": 953.6
+        },
+        "firstSeen": 60,
+        "lastSeen": 60,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          60
+        ]
+      },
+      {
+        "code": "container_overflow",
+        "severity": "info",
+        "time": 60,
+        "selector": "#s07-blob2",
+        "message": "Element extends outside a clipping layout container.",
+        "rect": {
+          "left": 87.41,
+          "top": 740,
+          "right": 1787.41,
+          "bottom": 1640,
+          "width": 1700,
+          "height": 900
+        },
+        "containerSelector": "#s07-bg",
+        "fixHint": "Resize/reposition the child or container, or mark intentional overflow with data-layout-allow-overflow.",
+        "containerRect": {
+          "left": 0,
+          "top": 0,
+          "right": 1920,
+          "bottom": 1080,
+          "width": 1920,
+          "height": 1080
+        },
+        "overflow": {
+          "bottom": 560
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s07_env.html",
+        "bbox": {
+          "x": 87.41,
+          "y": 740,
+          "width": 1700,
+          "height": 900
+        },
+        "firstSeen": 60,
+        "lastSeen": 60,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          60
+        ]
+      },
+      {
+        "code": "container_overflow",
+        "severity": "info",
+        "time": 60,
+        "selector": "#s07-rows",
+        "message": "Element extends outside a clipping layout container.",
+        "rect": {
+          "left": 344,
+          "top": 424,
+          "right": 1576,
+          "bottom": 922,
+          "width": 1232,
+          "height": 498
+        },
+        "containerSelector": "#s07-panel",
+        "fixHint": "Resize/reposition the child or container, or mark intentional overflow with data-layout-allow-overflow.",
+        "containerRect": {
+          "left": 300,
+          "top": 312,
+          "right": 1620,
+          "bottom": 872,
+          "width": 1320,
+          "height": 560
+        },
+        "overflow": {
+          "bottom": 50
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s07_env.html",
+        "bbox": {
+          "x": 344,
+          "y": 424,
+          "width": 1232,
+          "height": 498
+        },
+        "firstSeen": 60,
+        "lastSeen": 60,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          60
+        ]
+      },
+      {
+        "code": "content_overlap",
+        "severity": "info",
+        "time": 62.4,
+        "selector": "#s07-rows > div:nth-of-type(3) > span:nth-of-type(2) > span:nth-of-type(1)",
+        "message": "Two text blocks overlap and may render unreadable.",
+        "rect": {
+          "left": 867,
+          "top": 588.36,
+          "right": 911,
+          "bottom": 617.36,
+          "width": 44,
+          "height": 29
+        },
+        "containerSelector": "#s07-rows > div:nth-of-type(3) > span:nth-of-type(2) > span:nth-of-type(2)",
+        "text": "缺失",
+        "fixHint": "Give each block its own zone, or put data-layout-allow-overlap on the text or on a container inside the scene. A marker on the scene root does not apply. Decoration nobody needs to read can take data-layout-ignore.",
+        "dataAttributes": {},
+        "sourceFile": "compositions/s07_env.html",
+        "bbox": {
+          "x": 867,
+          "y": 588.36,
+          "width": 44,
+          "height": 29
+        },
+        "firstSeen": 62.4,
+        "lastSeen": 62.4,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          62.4
+        ]
+      },
+      {
+        "code": "container_overflow",
+        "severity": "info",
+        "time": 73.333,
+        "selector": "#s08-b-glow2",
+        "message": "Element extends outside a clipping layout container.",
+        "rect": {
+          "left": -260,
+          "top": 520,
+          "right": 700,
+          "bottom": 1380,
+          "width": 960,
+          "height": 860
+        },
+        "containerSelector": "#s08-b",
+        "fixHint": "Resize/reposition the child or container, or mark intentional overflow with data-layout-allow-overflow.",
+        "containerRect": {
+          "left": 0,
+          "top": 0,
+          "right": 1920,
+          "bottom": 1080,
+          "width": 1920,
+          "height": 1080
+        },
+        "overflow": {
+          "left": 260,
+          "bottom": 300
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s08_komi.html",
+        "bbox": {
+          "x": -260,
+          "y": 520,
+          "width": 960,
+          "height": 860
+        },
+        "firstSeen": 73.333,
+        "lastSeen": 73.333,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          73.333
+        ]
+      },
+      {
+        "code": "container_overflow",
+        "severity": "info",
+        "time": 73.333,
+        "selector": "#s08-b-glow",
+        "message": "Element extends outside a clipping layout container.",
+        "rect": {
+          "left": 857.53,
+          "top": -273.77,
+          "right": 2157.53,
+          "bottom": 726.23,
+          "width": 1300,
+          "height": 1000
+        },
+        "containerSelector": "#s08-b",
+        "fixHint": "Resize/reposition the child or container, or mark intentional overflow with data-layout-allow-overflow.",
+        "containerRect": {
+          "left": 0,
+          "top": 0,
+          "right": 1920,
+          "bottom": 1080,
+          "width": 1920,
+          "height": 1080
+        },
+        "overflow": {
+          "right": 237.53,
+          "top": 273.77
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s08_komi.html",
+        "bbox": {
+          "x": 857.53,
+          "y": -273.77,
+          "width": 1300,
+          "height": 1000
+        },
+        "firstSeen": 73.333,
+        "lastSeen": 73.333,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          73.333
+        ]
+      },
+      {
+        "code": "panel_out_of_canvas",
+        "severity": "info",
+        "time": 73.333,
+        "selector": "#s08-b-win",
+        "message": "Painted panel extends outside the composition canvas.",
+        "rect": {
+          "left": 58.27,
+          "top": 119.44,
+          "right": 1759.68,
+          "bottom": 1204.49,
+          "width": 1701.41,
+          "height": 1085.05
+        },
+        "containerSelector": "#root",
+        "text": "",
+        "fixHint": "Move the panel inward, or mark intentional off-canvas animation with data-layout-allow-overflow.",
+        "containerRect": {
+          "left": 0,
+          "top": 0,
+          "right": 1920,
+          "bottom": 1080,
+          "width": 1920,
+          "height": 1080
+        },
+        "overflow": {
+          "bottom": 124.49
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s08_komi.html",
+        "bbox": {
+          "x": 58.27,
+          "y": 119.44,
+          "width": 1701.41,
+          "height": 1085.05
+        },
+        "firstSeen": 73.333,
+        "lastSeen": 73.333,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          73.333
+        ]
+      },
+      {
+        "code": "container_overflow",
+        "severity": "info",
+        "time": 86.667,
+        "selector": "#s09-blob1",
+        "message": "Element extends outside a clipping layout container.",
+        "rect": {
+          "left": -263.24,
+          "top": -291.47,
+          "right": 936.76,
+          "bottom": 708.53,
+          "width": 1200,
+          "height": 1000
+        },
+        "containerSelector": "#s09-bg",
+        "fixHint": "Resize/reposition the child or container, or mark intentional overflow with data-layout-allow-overflow.",
+        "containerRect": {
+          "left": 0,
+          "top": 0,
+          "right": 1920,
+          "bottom": 1080,
+          "width": 1920,
+          "height": 1080
+        },
+        "overflow": {
+          "left": 263.24,
+          "top": 291.47
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s09_yunx.html",
+        "bbox": {
+          "x": -263.24,
+          "y": -291.47,
+          "width": 1200,
+          "height": 1000
+        },
+        "firstSeen": 86.667,
+        "lastSeen": 86.667,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          86.667
+        ]
+      },
+      {
+        "code": "container_overflow",
+        "severity": "info",
+        "time": 86.667,
+        "selector": "#s09-blob2",
+        "message": "Element extends outside a clipping layout container.",
+        "rect": {
+          "left": 1102.06,
+          "top": 520,
+          "right": 2202.06,
+          "bottom": 1460,
+          "width": 1100,
+          "height": 940
+        },
+        "containerSelector": "#s09-bg",
+        "fixHint": "Resize/reposition the child or container, or mark intentional overflow with data-layout-allow-overflow.",
+        "containerRect": {
+          "left": 0,
+          "top": 0,
+          "right": 1920,
+          "bottom": 1080,
+          "width": 1920,
+          "height": 1080
+        },
+        "overflow": {
+          "right": 282.06,
+          "bottom": 380
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s09_yunx.html",
+        "bbox": {
+          "x": 1102.06,
+          "y": 520,
+          "width": 1100,
+          "height": 940
+        },
+        "firstSeen": 86.667,
+        "lastSeen": 86.667,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          86.667
+        ]
+      },
+      {
+        "code": "panel_out_of_canvas",
+        "severity": "info",
+        "time": 86.667,
+        "selector": "#s09-win",
+        "message": "Painted panel extends outside the composition canvas.",
+        "rect": {
+          "left": 114,
+          "top": -227,
+          "right": 1757,
+          "bottom": 820.8,
+          "width": 1643,
+          "height": 1047.8
+        },
+        "containerSelector": "#root",
+        "text": "",
+        "fixHint": "Move the panel inward, or mark intentional off-canvas animation with data-layout-allow-overflow.",
+        "containerRect": {
+          "left": 0,
+          "top": 0,
+          "right": 1920,
+          "bottom": 1080,
+          "width": 1920,
+          "height": 1080
+        },
+        "overflow": {
+          "top": 227
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s09_yunx.html",
+        "bbox": {
+          "x": 114,
+          "y": -227,
+          "width": 1643,
+          "height": 1047.8
+        },
+        "firstSeen": 86.667,
+        "lastSeen": 86.667,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          86.667
+        ]
+      },
+      {
+        "code": "container_overflow",
+        "severity": "info",
+        "time": 100,
+        "selector": "#s11-blob1",
+        "message": "Element extends outside a clipping layout container.",
+        "rect": {
+          "left": 1074.67,
+          "top": -357.58,
+          "right": 2274.67,
+          "bottom": 642.42,
+          "width": 1200,
+          "height": 1000
+        },
+        "containerSelector": "#s11-bg",
+        "fixHint": "Resize/reposition the child or container, or mark intentional overflow with data-layout-allow-overflow.",
+        "containerRect": {
+          "left": 0,
+          "top": 0,
+          "right": 1920,
+          "bottom": 1080,
+          "width": 1920,
+          "height": 1080
+        },
+        "overflow": {
+          "right": 354.67,
+          "top": 357.58
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s11_style.html",
+        "bbox": {
+          "x": 1074.67,
+          "y": -357.58,
+          "width": 1200,
+          "height": 1000
+        },
+        "firstSeen": 100,
+        "lastSeen": 100,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          100
+        ]
+      },
+      {
+        "code": "container_overflow",
+        "severity": "info",
+        "time": 100,
+        "selector": "#s11-blob2",
+        "message": "Element extends outside a clipping layout container.",
+        "rect": {
+          "left": -346.61,
+          "top": 560,
+          "right": 733.39,
+          "bottom": 1460,
+          "width": 1080,
+          "height": 900
+        },
+        "containerSelector": "#s11-bg",
+        "fixHint": "Resize/reposition the child or container, or mark intentional overflow with data-layout-allow-overflow.",
+        "containerRect": {
+          "left": 0,
+          "top": 0,
+          "right": 1920,
+          "bottom": 1080,
+          "width": 1920,
+          "height": 1080
+        },
+        "overflow": {
+          "left": 346.61,
+          "bottom": 380
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s11_style.html",
+        "bbox": {
+          "x": -346.61,
+          "y": 560,
+          "width": 1080,
+          "height": 900
+        },
+        "firstSeen": 100,
+        "lastSeen": 100,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          100
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "info",
+        "time": 119.967,
+        "selector": "#s12-tag",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 682.8,
+          "top": 470,
+          "right": 1237.2,
+          "bottom": 526,
+          "width": 554.4,
+          "height": 56
+        },
+        "containerSelector": "#s12-fade",
+        "text": "君子藏器于身，待时而动",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 107.9,
+          "end": 120
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s12_end.html",
+        "bbox": {
+          "x": 682.8,
+          "y": 470,
+          "width": 554.4,
+          "height": 56
+        },
+        "firstSeen": 119.967,
+        "lastSeen": 119.967,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          119.967
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "info",
+        "time": 119.967,
+        "selector": "#s12-mark",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 499.06,
+          "top": 268,
+          "right": 834.19,
+          "bottom": 456,
+          "width": 335.13,
+          "height": 188
+        },
+        "containerSelector": "#s12-fade",
+        "text": "藏器",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 107.9,
+          "end": 120
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s12_end.html",
+        "bbox": {
+          "x": 499.06,
+          "y": 268,
+          "width": 335.13,
+          "height": 188
+        },
+        "firstSeen": 119.967,
+        "lastSeen": 119.967,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          119.967
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "info",
+        "time": 119.967,
+        "selector": "#s12-mark > em:nth-of-type(1)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 834.19,
+          "top": 268,
+          "right": 1420.94,
+          "bottom": 456,
+          "width": 586.75,
+          "height": 188
+        },
+        "containerSelector": "#s12-fade",
+        "text": "Armory",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 107.9,
+          "end": 120
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s12_end.html",
+        "bbox": {
+          "x": 834.19,
+          "y": 268,
+          "width": 586.75,
+          "height": 188
+        },
+        "firstSeen": 119.967,
+        "lastSeen": 119.967,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          119.967
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "info",
+        "time": 119.967,
+        "selector": "#s12-repo-url",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 789.56,
+          "top": 598,
+          "right": 1360.53,
+          "bottom": 646,
+          "width": 570.97,
+          "height": 48
+        },
+        "containerSelector": "#s12-fade",
+        "text": "luoronghui / soft-manager",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 107.9,
+          "end": 120
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s12_end.html",
+        "bbox": {
+          "x": 789.56,
+          "y": 598,
+          "width": 570.97,
+          "height": 48
+        },
+        "firstSeen": 119.967,
+        "lastSeen": 119.967,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          119.967
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "info",
+        "time": 119.967,
+        "selector": "#s12-repo-url > span:nth-of-type(1)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 548,
+          "top": 598,
+          "right": 789.56,
+          "bottom": 646,
+          "width": 241.56,
+          "height": 48
+        },
+        "containerSelector": "#s12-fade",
+        "text": "gitee.com /",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 107.9,
+          "end": 120
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s12_end.html",
+        "bbox": {
+          "x": 548,
+          "y": 598,
+          "width": 241.56,
+          "height": 48
+        },
+        "firstSeen": 119.967,
+        "lastSeen": 119.967,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          119.967
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "info",
+        "time": 119.967,
+        "selector": "#s12-star",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 1408.53,
+          "top": 602.5,
+          "right": 1514.27,
+          "bottom": 641.5,
+          "width": 105.74,
+          "height": 39
+        },
+        "containerSelector": "#s12-fade",
+        "text": "★ Star",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 107.9,
+          "end": 120
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s12_end.html",
+        "bbox": {
+          "x": 1408.53,
+          "y": 602.5,
+          "width": 105.74,
+          "height": 39
+        },
+        "firstSeen": 119.967,
+        "lastSeen": 119.967,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          119.967
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "info",
+        "time": 119.967,
+        "selector": "#s12-cta-main",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 585.61,
+          "top": 738,
+          "right": 816.45,
+          "bottom": 786,
+          "width": 230.84,
+          "height": 48
+        },
+        "containerSelector": "#s12-fade",
+        "text": "来 Gitee 下载",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 107.9,
+          "end": 120
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s12_end.html",
+        "bbox": {
+          "x": 585.61,
+          "y": 738,
+          "width": 230.84,
+          "height": 48
+        },
+        "firstSeen": 119.967,
+        "lastSeen": 119.967,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          119.967
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "info",
+        "time": 119.967,
+        "selector": "#s12-cta-main > b:nth-of-type(1)",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 830.45,
+          "top": 734,
+          "right": 870.45,
+          "bottom": 787,
+          "width": 40,
+          "height": 53
+        },
+        "containerSelector": "#s12-fade",
+        "text": "→",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 107.9,
+          "end": 120
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s12_end.html",
+        "bbox": {
+          "x": 830.45,
+          "y": 734,
+          "width": 40,
+          "height": 53
+        },
+        "firstSeen": 119.967,
+        "lastSeen": 119.967,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          119.967
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "info",
+        "time": 119.967,
+        "selector": "#s12-cta-ghost",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 970.45,
+          "top": 741.5,
+          "right": 1342.38,
+          "bottom": 782.5,
+          "width": 371.93,
+          "height": 41
+        },
+        "containerSelector": "#s12-fade",
+        "text": "免费开源 · 单文件 ≈ 8 MB",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 107.9,
+          "end": 120
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s12_end.html",
+        "bbox": {
+          "x": 970.45,
+          "y": 741.5,
+          "width": 371.93,
+          "height": 41
+        },
+        "firstSeen": 119.967,
+        "lastSeen": 119.967,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          119.967
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "info",
+        "time": 119.967,
+        "selector": "#s12-meta",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 597.13,
+          "top": 836,
+          "right": 1322.86,
+          "bottom": 872,
+          "width": 725.73,
+          "height": 36
+        },
+        "containerSelector": "#s12-fade",
+        "text": "RUST 原生 · 内置 128 条清单 · 本地存储，数据不上云",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 1,
+        "lifetime": {
+          "start": 107.9,
+          "end": 120
+        },
+        "dataAttributes": {},
+        "sourceFile": "compositions/s12_end.html",
+        "bbox": {
+          "x": 597.13,
+          "y": 836,
+          "width": 725.73,
+          "height": 36
+        },
+        "firstSeen": 119.967,
+        "lastSeen": 119.967,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          119.967
+        ]
+      },
+      {
+        "code": "canvas_covered",
+        "severity": "info",
+        "time": 119.967,
+        "selector": "#s12 > div:nth-of-type(1)",
+        "message": "An opaque element covers the canvas above every other visible clip, so the frame shows only it.",
+        "rect": {
+          "left": 0,
+          "top": 0,
+          "right": 1920,
+          "bottom": 1080,
+          "width": 1920,
+          "height": 1080
+        },
+        "fixHint": "Move the full-frame element below the content (earlier in the DOM or a lower z-index / track), or mark a deliberate full-frame card with data-layout-allow-occlusion.",
+        "dataAttributes": {
+          "data-hf-inner-root": "true",
+          "data-hf-authored-id": "root",
+          "data-width": "1920",
+          "data-height": "1080"
+        },
+        "sourceFile": "compositions/s12_end.html",
+        "bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 1920,
+          "height": 1080
+        },
+        "firstSeen": 119.967,
+        "lastSeen": 119.967,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          119.967
+        ]
+      }
+    ],
+    "duration": 120,
+    "samples": [
+      6.667,
+      20,
+      33.333,
+      46.667,
+      60,
+      73.333,
+      86.667,
+      100,
+      113.333,
+      119.967
+    ],
+    "transitionSamples": [],
+    "transitionSamplesDropped": 0,
+    "tolerance": 2,
+    "totalIssueCount": 70,
+    "truncated": false,
+    "faceCheck": {
+      "ran": true,
+      "candidates": 0,
+      "faces": 0
+    }
+  },
+  "motion": {
+    "ok": true,
+    "errorCount": 0,
+    "warningCount": 0,
+    "infoCount": 0,
+    "findings": [],
+    "enabled": false,
+    "samples": 0
+  },
+  "contrast": {
+    "ok": true,
+    "errorCount": 0,
+    "warningCount": 8,
+    "infoCount": 0,
+    "findings": [
+      {
+        "code": "contrast_aa_failure",
+        "severity": "warning",
+        "message": "Contrast is 2.73:1; WCAG AA requires 3:1.",
+        "text": "不动原配置",
+        "fg": "rgb(217,119,6)",
+        "bg": "rgb(245,237,219)",
+        "ratio": 2.73,
+        "requiredRatio": 3,
+        "suggestedColor": "rgb(206,113,6)",
+        "large": true,
+        "selector": "#s07-h1 > em",
+        "dataAttributes": {},
+        "sourceFile": "compositions/s07_env.html",
+        "bbox": {
+          "x": 960,
+          "y": 137,
+          "width": 464.609375,
+          "height": 122
+        },
+        "time": 60,
+        "times": [
+          60
+        ]
+      },
+      {
+        "code": "contrast_aa_failure",
+        "severity": "warning",
+        "message": "Contrast is 4.2:1; WCAG AA requires 4.5:1.",
+        "text": "C:\\Program Files\\Java\\jdk-17",
+        "fg": "rgb(121,118,110)",
+        "bg": "rgb(246,246,246)",
+        "ratio": 4.2,
+        "requiredRatio": 4.5,
+        "suggestedColor": "rgb(116,113,106)",
+        "large": false,
+        "selector": "#s07-rows > div:nth-of-type(1) > div > span:nth-of-type(2)",
+        "dataAttributes": {},
+        "sourceFile": "compositions/s07_env.html",
+        "bbox": {
+          "x": 366,
+          "y": 484.515625,
+          "width": 265.265625,
+          "height": 27
+        },
+        "time": 60,
+        "times": [
+          60
+        ]
+      },
+      {
+        "code": "contrast_aa_failure",
+        "severity": "warning",
+        "message": "Contrast is 4.2:1; WCAG AA requires 4.5:1.",
+        "text": "C:\\Maven\\apache-maven-3.9.9",
+        "fg": "rgb(121,118,110)",
+        "bg": "rgb(246,246,246)",
+        "ratio": 4.2,
+        "requiredRatio": 4.5,
+        "suggestedColor": "rgb(116,113,106)",
+        "large": false,
+        "selector": "#s07-rows > div:nth-of-type(2) > div > span:nth-of-type(2)",
+        "dataAttributes": {},
+        "sourceFile": "compositions/s07_env.html",
+        "bbox": {
+          "x": 993,
+          "y": 484.515625,
+          "width": 283.625,
+          "height": 27
+        },
+        "time": 60,
+        "times": [
+          60
+        ]
+      },
+      {
+        "code": "contrast_aa_failure",
+        "severity": "warning",
+        "message": "Contrast is 4.2:1; WCAG AA requires 4.5:1.",
+        "text": "C:\\Android\\Sdk",
+        "fg": "rgb(121,118,110)",
+        "bg": "rgb(246,246,246)",
+        "ratio": 4.2,
+        "requiredRatio": 4.5,
+        "suggestedColor": "rgb(116,113,106)",
+        "large": false,
+        "selector": "#s07-rows > div:nth-of-type(3) > div > span:nth-of-type(2)",
+        "dataAttributes": {},
+        "sourceFile": "compositions/s07_env.html",
+        "bbox": {
+          "x": 366,
+          "y": 612.515625,
+          "width": 141.453125,
+          "height": 27
+        },
+        "time": 60,
+        "times": [
+          60
+        ]
+      },
+      {
+        "code": "contrast_aa_failure",
+        "severity": "warning",
+        "message": "Contrast is 4.2:1; WCAG AA requires 4.5:1.",
+        "text": "C:\\Python\\Python312",
+        "fg": "rgb(121,118,110)",
+        "bg": "rgb(246,246,246)",
+        "ratio": 4.2,
+        "requiredRatio": 4.5,
+        "suggestedColor": "rgb(116,113,106)",
+        "large": false,
+        "selector": "#s07-rows > div:nth-of-type(4) > div > span:nth-of-type(2)",
+        "dataAttributes": {},
+        "sourceFile": "compositions/s07_env.html",
+        "bbox": {
+          "x": 993,
+          "y": 612.515625,
+          "width": 196.953125,
+          "height": 27
+        },
+        "time": 60,
+        "times": [
+          60
+        ]
+      },
+      {
+        "code": "contrast_aa_failure",
+        "severity": "warning",
+        "message": "Contrast is 4.2:1; WCAG AA requires 4.5:1.",
+        "text": "C:\\Program Files\\nodejs",
+        "fg": "rgb(121,118,110)",
+        "bg": "rgb(246,246,246)",
+        "ratio": 4.2,
+        "requiredRatio": 4.5,
+        "suggestedColor": "rgb(116,113,106)",
+        "large": false,
+        "selector": "#s07-rows > div:nth-of-type(5) > div > span:nth-of-type(2)",
+        "dataAttributes": {},
+        "sourceFile": "compositions/s07_env.html",
+        "bbox": {
+          "x": 366,
+          "y": 740.515625,
+          "width": 222.765625,
+          "height": 27
+        },
+        "time": 60,
+        "times": [
+          60
+        ]
+      },
+      {
+        "code": "contrast_aa_failure",
+        "severity": "warning",
+        "message": "Contrast is 4.2:1; WCAG AA requires 4.5:1.",
+        "text": "C:\\Program Files\\dotnet",
+        "fg": "rgb(121,118,110)",
+        "bg": "rgb(246,246,246)",
+        "ratio": 4.2,
+        "requiredRatio": 4.5,
+        "suggestedColor": "rgb(116,113,106)",
+        "large": false,
+        "selector": "#s07-rows > div:nth-of-type(6) > div > span:nth-of-type(2)",
+        "dataAttributes": {},
+        "sourceFile": "compositions/s07_env.html",
+        "bbox": {
+          "x": 993,
+          "y": 740.515625,
+          "width": 222.8125,
+          "height": 27
+        },
+        "time": 60,
+        "times": [
+          60
+        ]
+      },
+      {
+        "code": "contrast_aa_failure",
+        "severity": "warning",
+        "message": "Contrast is 1.41:1; WCAG AA requires 3:1.",
+        "text": "分享链接粘进来就能解析",
+        "fg": "rgb(247,247,245)",
+        "bg": "rgb(211,210,206)",
+        "ratio": 1.41,
+        "requiredRatio": 3,
+        "suggestedColor": "rgb(118,118,117)",
+        "large": true,
+        "selector": "#cap-33 > div > span:nth-of-type(2)",
+        "dataAttributes": {},
+        "sourceFile": "compositions/captions.html",
+        "bbox": {
+          "x": 739.375,
+          "y": 929,
+          "width": 471.25,
+          "height": 56
+        },
+        "time": 86.667,
+        "times": [
+          86.667
+        ]
+      }
+    ],
+    "enabled": true,
+    "samples": [
+      6.667,
+      33.333,
+      60,
+      86.667,
+      113.333
+    ],
+    "checked": 95,
+    "passed": 87
+  },
+  "craft": {
+    "ok": true,
+    "errorCount": 0,
+    "warningCount": 11,
+    "infoCount": 0,
+    "findings": [
+      {
+        "code": "text_below_floor",
+        "severity": "warning",
+        "message": "Type floor is 28 px (2.6% of the 1080 px short side, what a phone can read) and 9 text elements stay under it for 0.5 s or more, the smallest \"02 / 12 · 品牌\" at 24 px: set reading text to at least 28 px, or put data-layout-ignore on text that is texture rather than reading; see references/look.md.",
+        "text": "02 / 12 · 品牌",
+        "selector": "div.s02-sec",
+        "dataAttributes": {},
+        "sourceFile": "compositions/s02_brand.html",
+        "bbox": {
+          "x": 1688.47,
+          "y": 48,
+          "width": 167.53,
+          "height": 32
+        },
+        "time": 7.212,
+        "times": [
+          7.212,
+          7.212,
+          7.212,
+          13.022,
+          13.222,
+          13.422,
+          15.025,
+          15.426,
+          15.626
+        ],
+        "fontPx": 24,
+        "floorPx": 28,
+        "seconds": 11.819,
+        "elements": [
+          {
+            "selector": "div.s02-sec",
+            "text": "02 / 12 · 品牌",
+            "fontPx": 24,
+            "time": 7.212,
+            "seconds": 11.819
+          },
+          {
+            "selector": "div.s02-idx",
+            "text": "ARMORY",
+            "fontPx": 24,
+            "time": 7.212,
+            "seconds": 11.819
+          },
+          {
+            "selector": "div.s02-brand > span:nth-of-type(1)",
+            "text": "藏器 · Armory",
+            "fontPx": 26,
+            "time": 7.212,
+            "seconds": 11.819
+          },
+          {
+            "selector": "#s02-pills > div:nth-of-type(1)",
+            "text": "Rust 原生",
+            "fontPx": 26.62,
+            "time": 13.022,
+            "seconds": 5.809
+          },
+          {
+            "selector": "#s02-pills > div:nth-of-type(2)",
+            "text": "单文件 ≈ 8 MB",
+            "fontPx": 26.88,
+            "time": 13.222,
+            "seconds": 5.609
+          },
+          {
+            "selector": "#s02-pills > div:nth-of-type(3)",
+            "text": "Windows 10 / 11",
+            "fontPx": 27,
+            "time": 13.422,
+            "seconds": 5.409
+          },
+          {
+            "selector": "#s02-trio > div:nth-of-type(1)",
+            "text": "本机软件",
+            "fontPx": 27,
+            "time": 15.025,
+            "seconds": 3.806
+          },
+          {
+            "selector": "div.s02-mini.amber",
+            "text": "Komi Store",
+            "fontPx": 27,
+            "time": 15.426,
+            "seconds": 3.405
+          },
+          {
+            "selector": "#s02-trio > div:nth-of-type(3)",
+            "text": "YunX 下载",
+            "fontPx": 27,
+            "time": 15.626,
+            "seconds": 3.205
+          }
+        ]
+      },
+      {
+        "code": "text_below_floor",
+        "severity": "warning",
+        "message": "Type floor is 28 px (2.6% of the 1080 px short side, what a phone can read) and 7 text elements stay under it for 0.5 s or more, the smallest \"1\" at 19 px: set reading text to at least 28 px, or put data-layout-ignore on text that is texture rather than reading; see references/look.md.",
+        "text": "1",
+        "selector": "#s03-t1 > b:nth-of-type(1)",
+        "dataAttributes": {},
+        "sourceFile": "compositions/s03_three.html",
+        "bbox": {
+          "x": 839.65,
+          "y": 114.72,
+          "width": 10.26,
+          "height": 26.22
+        },
+        "time": 21.235,
+        "times": [
+          19.032,
+          19.032,
+          19.032,
+          21.235,
+          21.235,
+          22.037,
+          22.037
+        ],
+        "fontPx": 19.43,
+        "floorPx": 28,
+        "seconds": 2.003,
+        "elements": [
+          {
+            "selector": "#s03-t1 > b:nth-of-type(1)",
+            "text": "1",
+            "fontPx": 19.43,
+            "time": 21.235,
+            "seconds": 2.003
+          },
+          {
+            "selector": "#s03-t2 > b:nth-of-type(1)",
+            "text": "2",
+            "fontPx": 19.88,
+            "time": 22.037,
+            "seconds": 1.201
+          },
+          {
+            "selector": "div.s03-sec",
+            "text": "03 / 12 · 三大工作区",
+            "fontPx": 24,
+            "time": 19.032,
+            "seconds": 6.21
+          },
+          {
+            "selector": "div.s03-idx",
+            "text": "WORKSPACES",
+            "fontPx": 24,
+            "time": 19.032,
+            "seconds": 6.21
+          },
+          {
+            "selector": "#s03-t1 > span:nth-of-type(1)",
+            "text": "本机软件",
+            "fontPx": 25.25,
+            "time": 21.235,
+            "seconds": 2.003
+          },
+          {
+            "selector": "#s03-t2 > span:nth-of-type(1)",
+            "text": "Komi Store",
+            "fontPx": 25.85,
+            "time": 22.037,
+            "seconds": 1.201
+          },
+          {
+            "selector": "div.s03-brand > span:nth-of-type(1)",
+            "text": "藏器 · Armory",
+            "fontPx": 26,
+            "time": 19.032,
+            "seconds": 6.21
+          }
+        ]
+      },
+      {
+        "code": "text_below_floor",
+        "severity": "warning",
+        "message": "Type floor is 28 px (2.6% of the 1080 px short side, what a phone can read) and 16 text elements stay under it for 0.5 s or more, the smallest \"+28 条\" at 21 px: set reading text to at least 28 px, or put data-layout-ignore on text that is texture rather than reading; see references/look.md.",
+        "text": "+28 条",
+        "selector": "#s04-badge > small:nth-of-type(1)",
+        "dataAttributes": {},
+        "sourceFile": "compositions/s04_local.html",
+        "bbox": {
+          "x": 1785.36,
+          "y": 162.61,
+          "width": 69.17,
+          "height": 28.01
+        },
+        "time": 28.047,
+        "times": [
+          25.242,
+          25.242,
+          25.242,
+          26.444,
+          28.047,
+          29.649,
+          31.853,
+          31.853,
+          32.254,
+          32.254,
+          32.654,
+          32.654,
+          33.255,
+          33.255,
+          33.656,
+          33.656
+        ],
+        "fontPx": 21.24,
+        "floorPx": 28,
+        "seconds": 9.215,
+        "elements": [
+          {
+            "selector": "#s04-badge > small:nth-of-type(1)",
+            "text": "+28 条",
+            "fontPx": 21.24,
+            "time": 28.047,
+            "seconds": 9.215
+          },
+          {
+            "selector": "#s04-r1 > span:nth-of-type(3)",
+            "text": "精确匹配",
+            "fontPx": 22,
+            "time": 31.853,
+            "seconds": 5.409
+          },
+          {
+            "selector": "#s04-r2 > span:nth-of-type(3)",
+            "text": "宽松正则",
+            "fontPx": 22,
+            "time": 32.254,
+            "seconds": 5.008
+          },
+          {
+            "selector": "#s04-r3 > span:nth-of-type(3)",
+            "text": "目录存在",
+            "fontPx": 22,
+            "time": 32.654,
+            "seconds": 4.608
+          },
+          {
+            "selector": "#s04-r4 > span:nth-of-type(3)",
+            "text": "关键字命中",
+            "fontPx": 22,
+            "time": 33.255,
+            "seconds": 4.007
+          },
+          {
+            "selector": "#s04-r5 > span:nth-of-type(3)",
+            "text": "Appx 兜底",
+            "fontPx": 22,
+            "time": 33.656,
+            "seconds": 3.606
+          },
+          {
+            "selector": "div.s04-sec",
+            "text": "04 / 12 · 本机软件",
+            "fontPx": 24,
+            "time": 25.242,
+            "seconds": 12.22
+          },
+          {
+            "selector": "div.s04-idx",
+            "text": "SCAN",
+            "fontPx": 24,
+            "time": 25.242,
+            "seconds": 12.22
+          },
+          {
+            "selector": "#s04-ringtag",
+            "text": "真实图标 · 版本 0.4.13 · 来源 注册表",
+            "fontPx": 24.36,
+            "time": 29.649,
+            "seconds": 4.207
+          },
+          {
+            "selector": "div.s04-brand > span:nth-of-type(1)",
+            "text": "藏器 · Armory",
+            "fontPx": 26,
+            "time": 25.242,
+            "seconds": 12.22
+          },
+          {
+            "selector": "#s04-sub",
+            "text": "检测来源，依次尝试",
+            "fontPx": 26,
+            "time": 26.444,
+            "seconds": 10.818
+          },
+          {
+            "selector": "#s04-r1 > span:nth-of-type(2)",
+            "text": "winget list",
+            "fontPx": 26,
+            "time": 31.853,
+            "seconds": 5.409
+          },
+          {
+            "selector": "#s04-r2 > span:nth-of-type(2)",
+            "text": "注册表匹配",
+            "fontPx": 26,
+            "time": 32.254,
+            "seconds": 5.008
+          },
+          {
+            "selector": "#s04-r3 > span:nth-of-type(2)",
+            "text": "安装路径",
+            "fontPx": 26,
+            "time": 32.654,
+            "seconds": 4.608
+          },
+          {
+            "selector": "#s04-r4 > span:nth-of-type(2)",
+            "text": "PATH 目录",
+            "fontPx": 26,
+            "time": 33.255,
+            "seconds": 4.007
+          },
+          {
+            "selector": "#s04-r5 > span:nth-of-type(2)",
+            "text": "商店应用",
+            "fontPx": 26,
+            "time": 33.656,
+            "seconds": 3.606
+          }
+        ]
+      },
+      {
+        "code": "text_below_floor",
+        "severity": "warning",
+        "message": "Type floor is 28 px (2.6% of the 1080 px short side, what a phone can read) and 4 text elements stay under it for 0.5 s or more, the smallest \"并发 1 – 8\" at 22 px: set reading text to at least 28 px, or put data-layout-ignore on text that is texture rather than reading; see references/look.md.",
+        "text": "并发 1 – 8",
+        "selector": "#s05-c1 > small:nth-of-type(1)",
+        "dataAttributes": {},
+        "sourceFile": "compositions/s05_jobs.html",
+        "bbox": {
+          "x": 1070.97,
+          "y": 257.5,
+          "width": 97.49,
+          "height": 29
+        },
+        "time": 41.269,
+        "times": [
+          37.462,
+          37.462,
+          37.462,
+          41.269
+        ],
+        "fontPx": 22,
+        "floorPx": 28,
+        "seconds": 7.612,
+        "elements": [
+          {
+            "selector": "#s05-c1 > small:nth-of-type(1)",
+            "text": "并发 1 – 8",
+            "fontPx": 22,
+            "time": 41.269,
+            "seconds": 7.612
+          },
+          {
+            "selector": "div.s05-sec",
+            "text": "05 / 12 · 任务队列",
+            "fontPx": 24,
+            "time": 37.462,
+            "seconds": 11.82
+          },
+          {
+            "selector": "div.s05-idx",
+            "text": "QUEUE",
+            "fontPx": 24,
+            "time": 37.462,
+            "seconds": 11.82
+          },
+          {
+            "selector": "div.s05-brand > span:nth-of-type(1)",
+            "text": "藏器 · Armory",
+            "fontPx": 26,
+            "time": 37.462,
+            "seconds": 11.82
+          }
+        ]
+      },
+      {
+        "code": "text_below_floor",
+        "severity": "warning",
+        "message": "Type floor is 28 px (2.6% of the 1080 px short side, what a phone can read) and 30 text elements stay under it for 0.5 s or more, the smallest \"最快\" at 17 px: set reading text to at least 28 px, or put data-layout-ignore on text that is texture rather than reading; see references/look.md.",
+        "text": "最快",
+        "selector": "#s06-fast",
+        "dataAttributes": {},
+        "sourceFile": "compositions/s06_engine.html",
+        "bbox": {
+          "x": 777.14,
+          "y": 608.42,
+          "width": 35.72,
+          "height": 24.16
+        },
+        "time": 54.691,
+        "times": [
+          49.282,
+          49.282,
+          49.282,
+          52.287,
+          52.287,
+          52.287,
+          52.287,
+          52.287,
+          52.287,
+          52.287,
+          52.287,
+          52.287,
+          52.287,
+          52.287,
+          52.287,
+          52.287,
+          52.287,
+          52.287,
+          52.287,
+          52.287,
+          52.287,
+          52.287,
+          52.688,
+          54.691,
+          55.693,
+          55.693,
+          55.693,
+          55.893,
+          56.093,
+          56.294
+        ],
+        "fontPx": 17,
+        "floorPx": 28,
+        "seconds": 3.606,
+        "elements": [
+          {
+            "selector": "#s06-fast",
+            "text": "最快",
+            "fontPx": 17,
+            "time": 54.691,
+            "seconds": 3.606
+          },
+          {
+            "selector": "#s06-win1 > span:nth-of-type(1)",
+            "text": "gh-proxy.org",
+            "fontPx": 18.74,
+            "time": 52.287,
+            "seconds": 6.01
+          },
+          {
+            "selector": "#s06-win1 > span:nth-of-type(3)",
+            "text": "8.6 MB/s",
+            "fontPx": 18.74,
+            "time": 52.287,
+            "seconds": 6.01
+          },
+          {
+            "selector": "#s06-race > div:nth-of-type(3) > span:nth-of-type(1)",
+            "text": "v4.gh-proxy.org",
+            "fontPx": 18.74,
+            "time": 52.287,
+            "seconds": 6.01
+          },
+          {
+            "selector": "#s06-race > div:nth-of-type(3) > span:nth-of-type(3)",
+            "text": "7.9 MB/s",
+            "fontPx": 18.74,
+            "time": 52.287,
+            "seconds": 6.01
+          },
+          {
+            "selector": "#s06-race > div:nth-of-type(4) > span:nth-of-type(1)",
+            "text": "ghproxy.net",
+            "fontPx": 18.74,
+            "time": 52.287,
+            "seconds": 6.01
+          },
+          {
+            "selector": "#s06-race > div:nth-of-type(4) > span:nth-of-type(3)",
+            "text": "6.8 MB/s",
+            "fontPx": 18.74,
+            "time": 52.287,
+            "seconds": 6.01
+          },
+          {
+            "selector": "#s06-race > div:nth-of-type(5) > span:nth-of-type(1)",
+            "text": "gh-proxy.com",
+            "fontPx": 18.74,
+            "time": 52.287,
+            "seconds": 6.01
+          },
+          {
+            "selector": "#s06-race > div:nth-of-type(5) > span:nth-of-type(3)",
+            "text": "6.1 MB/s",
+            "fontPx": 18.74,
+            "time": 52.287,
+            "seconds": 6.01
+          },
+          {
+            "selector": "#s06-race > div:nth-of-type(6) > span:nth-of-type(1)",
+            "text": "ghfast.top",
+            "fontPx": 18.74,
+            "time": 52.287,
+            "seconds": 6.01
+          },
+          {
+            "selector": "#s06-race > div:nth-of-type(6) > span:nth-of-type(3)",
+            "text": "5.4 MB/s",
+            "fontPx": 18.74,
+            "time": 52.287,
+            "seconds": 6.01
+          },
+          {
+            "selector": "#s06-race > div:nth-of-type(7) > span:nth-of-type(1)",
+            "text": "mirror.ghproxy.com",
+            "fontPx": 18.74,
+            "time": 52.287,
+            "seconds": 6.01
+          },
+          {
+            "selector": "#s06-race > div:nth-of-type(7) > span:nth-of-type(3)",
+            "text": "4.7 MB/s",
+            "fontPx": 18.74,
+            "time": 52.287,
+            "seconds": 6.01
+          },
+          {
+            "selector": "#s06-race > div:nth-of-type(8) > span:nth-of-type(1)",
+            "text": "cdn.gh-proxy.org",
+            "fontPx": 18.74,
+            "time": 52.287,
+            "seconds": 6.01
+          },
+          {
+            "selector": "#s06-race > div:nth-of-type(8) > span:nth-of-type(3)",
+            "text": "4.1 MB/s",
+            "fontPx": 18.74,
+            "time": 52.287,
+            "seconds": 6.01
+          },
+          {
+            "selector": "#s06-race > div:nth-of-type(9) > span:nth-of-type(1)",
+            "text": "v6.gh-proxy.org",
+            "fontPx": 18.74,
+            "time": 52.287,
+            "seconds": 6.01
+          },
+          {
+            "selector": "#s06-race > div:nth-of-type(9) > span:nth-of-type(3)",
+            "text": "3.2 MB/s",
+            "fontPx": 18.74,
+            "time": 52.287,
+            "seconds": 6.01
+          },
+          {
+            "selector": "#s06-race > div:nth-of-type(10) > span:nth-of-type(1)",
+            "text": "axisnow.gh-proxy.org",
+            "fontPx": 18.74,
+            "time": 52.287,
+            "seconds": 6.01
+          },
+          {
+            "selector": "#s06-race > div:nth-of-type(10) > span:nth-of-type(3)",
+            "text": "2.4 MB/s",
+            "fontPx": 18.74,
+            "time": 52.287,
+            "seconds": 6.01
+          },
+          {
+            "selector": "#s06-count",
+            "text": "9 条通道",
+            "fontPx": 20.65,
+            "time": 52.688,
+            "seconds": 5.609
+          },
+          {
+            "selector": "div.s06-sec",
+            "text": "06 / 12 · 下载引擎",
+            "fontPx": 24,
+            "time": 49.282,
+            "seconds": 9.215
+          },
+          {
+            "selector": "div.s06-idx",
+            "text": "ENGINE",
+            "fontPx": 24,
+            "time": 49.282,
+            "seconds": 9.215
+          },
+          {
+            "selector": "#s06-pipeline > span:nth-of-type(1)",
+            "text": "Range 探测",
+            "fontPx": 24.41,
+            "time": 55.693,
+            "seconds": 2.604
+          },
+          {
+            "selector": "#s06-racetitle",
+            "text": "GitHub 镜像 · 并发测速",
+            "fontPx": 24.65,
+            "time": 52.287,
+            "seconds": 6.01
+          },
+          {
+            "selector": "#s06-pipeline > span:nth-of-type(2)",
+            "text": "每块独立写入",
+            "fontPx": 24.75,
+            "time": 55.893,
+            "seconds": 2.404
+          },
+          {
+            "selector": "#s06-pipeline > span:nth-of-type(3)",
+            "text": "进度原子累加",
+            "fontPx": 24.96,
+            "time": 56.093,
+            "seconds": 2.204
+          },
+          {
+            "selector": "#s06-toast > span:nth-of-type(1)",
+            "text": "某条通道超时",
+            "fontPx": 25,
+            "time": 55.693,
+            "seconds": 2.604
+          },
+          {
+            "selector": "#s06-toast > b:nth-of-type(1)",
+            "text": "→ 自动换下一条，每块最多 4 次",
+            "fontPx": 25,
+            "time": 55.693,
+            "seconds": 2.604
+          },
+          {
+            "selector": "#s06-pipeline > span:nth-of-type(4)",
+            "text": ".shxmeta 续传",
+            "fontPx": 25,
+            "time": 56.294,
+            "seconds": 2.003
+          },
+          {
+            "selector": "div.s06-brand > span:nth-of-type(1)",
+            "text": "藏器 · Armory",
+            "fontPx": 26,
+            "time": 49.282,
+            "seconds": 9.215
+          }
+        ]
+      },
+      {
+        "code": "text_below_floor",
+        "severity": "warning",
+        "message": "Type floor is 28 px (2.6% of the 1080 px short side, what a phone can read) and 39 text elements stay under it for 0.5 s or more, the smallest \"C:\\Python\\Python312\" at 20 px: set reading text to at least 28 px, or put data-layout-ignore on text that is texture rather than reading; see references/look.md.",
+        "text": "C:\\Python\\Python312",
+        "selector": "#s07-rows > div:nth-of-type(4) > div:nth-of-type(1) > span:nth-of-type(2)",
+        "dataAttributes": {},
+        "sourceFile": "compositions/s07_env.html",
+        "bbox": {
+          "x": 995.61,
+          "y": 620.57,
+          "width": 195.12,
+          "height": 26.75
+        },
+        "time": 59.098,
+        "times": [
+          58.497,
+          58.497,
+          58.497,
+          58.698,
+          58.698,
+          58.698,
+          58.698,
+          58.698,
+          58.698,
+          58.698,
+          59.098,
+          59.098,
+          59.098,
+          59.098,
+          59.098,
+          59.098,
+          59.098,
+          59.098,
+          59.098,
+          59.098,
+          59.098,
+          59.098,
+          59.299,
+          59.299,
+          59.299,
+          59.299,
+          59.299,
+          59.299,
+          59.299,
+          59.299,
+          59.299,
+          59.299,
+          59.499,
+          59.499,
+          62.304,
+          62.504,
+          62.705,
+          62.705,
+          62.705
+        ],
+        "fontPx": 19.81,
+        "floorPx": 28,
+        "seconds": 6.211,
+        "elements": [
+          {
+            "selector": "#s07-rows > div:nth-of-type(4) > div:nth-of-type(1) > span:nth-of-type(2)",
+            "text": "C:\\Python\\Python312",
+            "fontPx": 19.81,
+            "time": 59.098,
+            "seconds": 6.211
+          },
+          {
+            "selector": "#s07-rows > div:nth-of-type(3) > div:nth-of-type(1) > span:nth-of-type(2)",
+            "text": "C:\\Android\\Sdk",
+            "fontPx": 19.92,
+            "time": 59.098,
+            "seconds": 6.211
+          },
+          {
+            "selector": "#s07-rows > div:nth-of-type(6) > div:nth-of-type(1) > span:nth-of-type(2)",
+            "text": "C:\\Program Files\\dotnet",
+            "fontPx": 19.95,
+            "time": 59.299,
+            "seconds": 6.01
+          },
+          {
+            "selector": "#s07-rows > div:nth-of-type(2) > div:nth-of-type(1) > span:nth-of-type(2)",
+            "text": "C:\\Maven\\apache-maven-3.9.9",
+            "fontPx": 19.97,
+            "time": 59.098,
+            "seconds": 6.211
+          },
+          {
+            "selector": "#s07-rows > div:nth-of-type(5) > div:nth-of-type(1) > span:nth-of-type(2)",
+            "text": "C:\\Program Files\\nodejs",
+            "fontPx": 19.98,
+            "time": 59.299,
+            "seconds": 6.01
+          },
+          {
+            "selector": "#s07-rows > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(2)",
+            "text": "C:\\Program Files\\Java\\jdk-17",
+            "fontPx": 19.99,
+            "time": 59.098,
+            "seconds": 6.211
+          },
+          {
+            "selector": "#s07-rows > div:nth-of-type(8) > div:nth-of-type(1) > span:nth-of-type(2)",
+            "text": "C:\\Users\\Administrator\\.cargo",
+            "fontPx": 19.99,
+            "time": 59.499,
+            "seconds": 5.81
+          },
+          {
+            "selector": "#s07-rows > div:nth-of-type(7) > div:nth-of-type(1) > span:nth-of-type(2)",
+            "text": "C:\\Go",
+            "fontPx": 20,
+            "time": 59.499,
+            "seconds": 5.81
+          },
+          {
+            "selector": "#s07-rows > div:nth-of-type(8) > span:nth-of-type(2) > span:nth-of-type(2)",
+            "text": "已就绪 ✓",
+            "fontPx": 21.38,
+            "time": 62.705,
+            "seconds": 2.604
+          },
+          {
+            "selector": "#s07-rows > div:nth-of-type(8) > span:nth-of-type(2) > span:nth-of-type(1)",
+            "text": "缺失",
+            "fontPx": 21.73,
+            "time": 59.299,
+            "seconds": 3.606
+          },
+          {
+            "selector": "#s07-rows > div:nth-of-type(4) > span:nth-of-type(2) > span:nth-of-type(2)",
+            "text": "已就绪 ✓",
+            "fontPx": 21.8,
+            "time": 59.098,
+            "seconds": 6.211
+          },
+          {
+            "selector": "#s07-rows > div:nth-of-type(7) > span:nth-of-type(2) > span:nth-of-type(2)",
+            "text": "已就绪 ✓",
+            "fontPx": 21.88,
+            "time": 59.299,
+            "seconds": 6.01
+          },
+          {
+            "selector": "#s07-rows > div:nth-of-type(3) > span:nth-of-type(2) > span:nth-of-type(1)",
+            "text": "缺失",
+            "fontPx": 21.91,
+            "time": 59.098,
+            "seconds": 3.406
+          },
+          {
+            "selector": "#s07-rows > div:nth-of-type(6) > span:nth-of-type(2) > span:nth-of-type(2)",
+            "text": "已就绪 ✓",
+            "fontPx": 21.95,
+            "time": 59.299,
+            "seconds": 6.01
+          },
+          {
+            "selector": "#s07-rows > div:nth-of-type(2) > span:nth-of-type(2) > span:nth-of-type(1)",
+            "text": "待修复",
+            "fontPx": 21.96,
+            "time": 59.098,
+            "seconds": 3.206
+          },
+          {
+            "selector": "#s07-rows > div:nth-of-type(5) > span:nth-of-type(2) > span:nth-of-type(1)",
+            "text": "不一致",
+            "fontPx": 21.98,
+            "time": 59.299,
+            "seconds": 3.405
+          },
+          {
+            "selector": "#s07-rows > div:nth-of-type(1) > span:nth-of-type(2) > span:nth-of-type(2)",
+            "text": "已就绪 ✓",
+            "fontPx": 21.99,
+            "time": 59.098,
+            "seconds": 6.211
+          },
+          {
+            "selector": "#s07-rows > div:nth-of-type(2) > span:nth-of-type(2) > span:nth-of-type(2)",
+            "text": "已就绪 ✓",
+            "fontPx": 22,
+            "time": 62.304,
+            "seconds": 3.005
+          },
+          {
+            "selector": "#s07-rows > div:nth-of-type(3) > span:nth-of-type(2) > span:nth-of-type(2)",
+            "text": "已就绪 ✓",
+            "fontPx": 22,
+            "time": 62.504,
+            "seconds": 2.805
+          },
+          {
+            "selector": "#s07-rows > div:nth-of-type(5) > span:nth-of-type(2) > span:nth-of-type(2)",
+            "text": "已就绪 ✓",
+            "fontPx": 22,
+            "time": 62.705,
+            "seconds": 2.604
+          },
+          {
+            "selector": "#s07-foot > span:nth-of-type(1)",
+            "text": "写入位置：",
+            "fontPx": 22.86,
+            "time": 58.698,
+            "seconds": 6.611
+          },
+          {
+            "selector": "#s07-foot > span:nth-of-type(1) > b:nth-of-type(1)",
+            "text": "HKCU\\Environment",
+            "fontPx": 22.86,
+            "time": 58.698,
+            "seconds": 6.611
+          },
+          {
+            "selector": "#s07-foot > span:nth-of-type(3)",
+            "text": "PATH 以 追加，、",
+            "fontPx": 22.86,
+            "time": 58.698,
+            "seconds": 6.611
+          },
+          {
+            "selector": "#s07-foot > span:nth-of-type(3) > b:nth-of-type(1)",
+            "text": "%VAR%",
+            "fontPx": 22.86,
+            "time": 58.698,
+            "seconds": 6.611
+          },
+          {
+            "selector": "#s07-foot > span:nth-of-type(3) > b:nth-of-type(2)",
+            "text": "不重复",
+            "fontPx": 22.86,
+            "time": 58.698,
+            "seconds": 6.611
+          },
+          {
+            "selector": "#s07-foot > span:nth-of-type(3) > b:nth-of-type(3)",
+            "text": "不破坏原有顺序",
+            "fontPx": 22.86,
+            "time": 58.698,
+            "seconds": 6.611
+          },
+          {
+            "selector": "div.s07-sec",
+            "text": "07 / 12 · 环境配置",
+            "fontPx": 24,
+            "time": 58.497,
+            "seconds": 7.012
+          },
+          {
+            "selector": "div.s07-idx",
+            "text": "ENV",
+            "fontPx": 24,
+            "time": 58.497,
+            "seconds": 7.012
+          },
+          {
+            "selector": "#s07-count-a",
+            "text": "已就绪 5 / 8",
+            "fontPx": 25.84,
+            "time": 58.698,
+            "seconds": 4.006
+          },
+          {
+            "selector": "div.s07-brand > span:nth-of-type(1)",
+            "text": "藏器 · Armory",
+            "fontPx": 26,
+            "time": 58.497,
+            "seconds": 7.012
+          },
+          {
+            "selector": "#s07-count-b",
+            "text": "已就绪 8 / 8",
+            "fontPx": 26,
+            "time": 62.705,
+            "seconds": 2.604
+          },
+          {
+            "selector": "#s07-rows > div:nth-of-type(8) > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "CARGO_HOME",
+            "fontPx": 26.67,
+            "time": 59.299,
+            "seconds": 6.01
+          },
+          {
+            "selector": "#s07-rows > div:nth-of-type(4) > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "PYTHON_HOME",
+            "fontPx": 26.75,
+            "time": 59.098,
+            "seconds": 6.211
+          },
+          {
+            "selector": "#s07-rows > div:nth-of-type(7) > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "GOROOT",
+            "fontPx": 26.85,
+            "time": 59.299,
+            "seconds": 6.01
+          },
+          {
+            "selector": "#s07-rows > div:nth-of-type(3) > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "ANDROID_SDK_ROOT",
+            "fontPx": 26.89,
+            "time": 59.098,
+            "seconds": 6.211
+          },
+          {
+            "selector": "#s07-rows > div:nth-of-type(6) > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "DOTNET_ROOT",
+            "fontPx": 26.94,
+            "time": 59.299,
+            "seconds": 6.01
+          },
+          {
+            "selector": "#s07-rows > div:nth-of-type(2) > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "MAVEN_HOME",
+            "fontPx": 26.95,
+            "time": 59.098,
+            "seconds": 6.211
+          },
+          {
+            "selector": "#s07-rows > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "JAVA_HOME",
+            "fontPx": 26.98,
+            "time": 59.098,
+            "seconds": 6.211
+          },
+          {
+            "selector": "#s07-rows > div:nth-of-type(5) > div:nth-of-type(1) > span:nth-of-type(1)",
+            "text": "NODE_HOME",
+            "fontPx": 26.98,
+            "time": 59.299,
+            "seconds": 6.01
+          }
+        ]
+      },
+      {
+        "code": "text_below_floor",
+        "severity": "warning",
+        "message": "Type floor is 28 px (2.6% of the 1080 px short side, what a phone can read) and 14 text elements stay under it for 0.5 s or more, the smallest \".msi > .exe > .zip\" at 22 px: set reading text to at least 28 px, or put data-layout-ignore on text that is texture rather than reading; see references/look.md.",
+        "text": ".msi > .exe > .zip",
+        "selector": "#s08-br1 > small:nth-of-type(1)",
+        "dataAttributes": {},
+        "sourceFile": "compositions/s08_komi.html",
+        "bbox": {
+          "x": 522.8,
+          "y": 637.5,
+          "width": 178.19,
+          "height": 29
+        },
+        "time": 72.12,
+        "times": [
+          65.509,
+          65.509,
+          65.509,
+          65.509,
+          65.509,
+          65.509,
+          69.316,
+          69.316,
+          69.516,
+          69.716,
+          69.917,
+          72.12,
+          74.324,
+          75.927
+        ],
+        "fontPx": 22,
+        "floorPx": 28,
+        "seconds": 7.012,
+        "elements": [
+          {
+            "selector": "#s08-br1 > small:nth-of-type(1)",
+            "text": ".msi > .exe > .zip",
+            "fontPx": 22,
+            "time": 72.12,
+            "seconds": 7.012
+          },
+          {
+            "selector": "#s08-br2 > small:nth-of-type(1)",
+            "text": "一键翻译",
+            "fontPx": 22,
+            "time": 74.324,
+            "seconds": 4.808
+          },
+          {
+            "selector": "#s08-br3 > small:nth-of-type(1)",
+            "text": "不重复消耗额度",
+            "fontPx": 22,
+            "time": 75.927,
+            "seconds": 3.205
+          },
+          {
+            "selector": "#s08-a > div:nth-of-type(5)",
+            "text": "08 / 12 · Komi Store",
+            "fontPx": 24,
+            "time": 65.509,
+            "seconds": 6.611
+          },
+          {
+            "selector": "#s08-a > div:nth-of-type(6)",
+            "text": "KOMI STORE",
+            "fontPx": 24,
+            "time": 65.509,
+            "seconds": 6.611
+          },
+          {
+            "selector": "#s08-b > div:nth-of-type(5)",
+            "text": "08 / 12 · Komi Store · 详情",
+            "fontPx": 24,
+            "time": 65.509,
+            "seconds": 13.623
+          },
+          {
+            "selector": "#s08-b > div:nth-of-type(6)",
+            "text": "DETAIL",
+            "fontPx": 24,
+            "time": 65.509,
+            "seconds": 13.623
+          },
+          {
+            "selector": "#s08-tag2",
+            "text": "实用工具",
+            "fontPx": 25.01,
+            "time": 69.316,
+            "seconds": 2.804
+          },
+          {
+            "selector": "#s08-tag3",
+            "text": "开发工具",
+            "fontPx": 25.47,
+            "time": 69.516,
+            "seconds": 2.604
+          },
+          {
+            "selector": "#s08-tag4",
+            "text": "Star 最多",
+            "fontPx": 25.79,
+            "time": 69.716,
+            "seconds": 2.404
+          },
+          {
+            "selector": "#s08-a > div:nth-of-type(4) > span:nth-of-type(1)",
+            "text": "藏器 · Armory",
+            "fontPx": 26,
+            "time": 65.509,
+            "seconds": 6.611
+          },
+          {
+            "selector": "#s08-b > div:nth-of-type(4) > span:nth-of-type(1)",
+            "text": "藏器 · Armory",
+            "fontPx": 26,
+            "time": 65.509,
+            "seconds": 13.623
+          },
+          {
+            "selector": "#s08-tag1",
+            "text": "Windows 热门",
+            "fontPx": 26,
+            "time": 69.316,
+            "seconds": 2.804
+          },
+          {
+            "selector": "#s08-tag5",
+            "text": "最近更新",
+            "fontPx": 26,
+            "time": 69.917,
+            "seconds": 2.203
+          }
+        ]
+      },
+      {
+        "code": "text_below_floor",
+        "severity": "warning",
+        "message": "Type floor is 28 px (2.6% of the 1080 px short side, what a phone can read) and 12 text elements stay under it for 0.5 s or more, the smallest \"09 / 12 · YunX 下载 · 网盘\" at 24 px: set reading text to at least 28 px, or put data-layout-ignore on text that is texture rather than reading; see references/look.md.",
+        "text": "09 / 12 · YunX 下载 · 网盘",
+        "selector": "div.s09-sec",
+        "dataAttributes": {},
+        "sourceFile": "compositions/s09_yunx.html",
+        "bbox": {
+          "x": 1534.48,
+          "y": 48,
+          "width": 321.52,
+          "height": 32
+        },
+        "time": 79.132,
+        "times": [
+          79.132,
+          79.132,
+          79.132,
+          80.134,
+          80.334,
+          80.534,
+          80.534,
+          80.735,
+          80.735,
+          80.935,
+          80.935,
+          84.741
+        ],
+        "fontPx": 24,
+        "floorPx": 28,
+        "seconds": 8.614,
+        "elements": [
+          {
+            "selector": "div.s09-sec",
+            "text": "09 / 12 · YunX 下载 · 网盘",
+            "fontPx": 24,
+            "time": 79.132,
+            "seconds": 8.614
+          },
+          {
+            "selector": "div.s09-idx",
+            "text": "PAN",
+            "fontPx": 24,
+            "time": 79.132,
+            "seconds": 8.614
+          },
+          {
+            "selector": "span.s09-pf.hot",
+            "text": "夸克",
+            "fontPx": 25.89,
+            "time": 80.134,
+            "seconds": 7.412
+          },
+          {
+            "selector": "div.s09-brand > span:nth-of-type(1)",
+            "text": "藏器 · Armory",
+            "fontPx": 26,
+            "time": 79.132,
+            "seconds": 8.614
+          },
+          {
+            "selector": "#s09-platforms > span:nth-of-type(8)",
+            "text": "蓝奏云",
+            "fontPx": 26.48,
+            "time": 80.935,
+            "seconds": 6.611
+          },
+          {
+            "selector": "#s09-badge2 > span:nth-of-type(1)",
+            "text": "粘贴分享链接 → 自动识别平台与提取码",
+            "fontPx": 26.73,
+            "time": 84.741,
+            "seconds": 2.805
+          },
+          {
+            "selector": "#s09-platforms > span:nth-of-type(6)",
+            "text": "迅雷",
+            "fontPx": 26.77,
+            "time": 80.735,
+            "seconds": 6.811
+          },
+          {
+            "selector": "#s09-platforms > span:nth-of-type(4)",
+            "text": "123",
+            "fontPx": 26.98,
+            "time": 80.534,
+            "seconds": 7.012
+          },
+          {
+            "selector": "#s09-platforms > span:nth-of-type(2)",
+            "text": "UC",
+            "fontPx": 27,
+            "time": 80.334,
+            "seconds": 7.212
+          },
+          {
+            "selector": "#s09-platforms > span:nth-of-type(3)",
+            "text": "百度",
+            "fontPx": 27,
+            "time": 80.534,
+            "seconds": 7.012
+          },
+          {
+            "selector": "#s09-platforms > span:nth-of-type(5)",
+            "text": "115",
+            "fontPx": 27,
+            "time": 80.735,
+            "seconds": 6.811
+          },
+          {
+            "selector": "#s09-platforms > span:nth-of-type(7)",
+            "text": "139",
+            "fontPx": 27,
+            "time": 80.935,
+            "seconds": 6.611
+          }
+        ]
+      },
+      {
+        "code": "text_below_floor",
+        "severity": "warning",
+        "message": "Type floor is 28 px (2.6% of the 1080 px short side, what a phone can read) and 11 text elements stay under it for 0.5 s or more, the smallest \"剪贴板自动识别 · 不抢焦点\" at 23 px: set reading text to at least 28 px, or put data-layout-ignore on text that is texture rather than reading; see references/look.md.",
+        "text": "剪贴板自动识别 · 不抢焦点",
+        "selector": "#s10-toast-tag > span:nth-of-type(1)",
+        "dataAttributes": {},
+        "sourceFile": "compositions/s10_video.html",
+        "bbox": {
+          "x": 1205.16,
+          "y": 612.74,
+          "width": 279.23,
+          "height": 14.14
+        },
+        "time": 94.157,
+        "times": [
+          87.746,
+          87.746,
+          87.746,
+          88.748,
+          88.948,
+          88.948,
+          89.149,
+          89.349,
+          89.549,
+          89.549,
+          94.157
+        ],
+        "fontPx": 23,
+        "floorPx": 28,
+        "seconds": 4.607,
+        "elements": [
+          {
+            "selector": "#s10-toast-tag > span:nth-of-type(1)",
+            "text": "剪贴板自动识别 · 不抢焦点",
+            "fontPx": 23,
+            "time": 94.157,
+            "seconds": 4.607
+          },
+          {
+            "selector": "div.s10-sec",
+            "text": "10 / 12 · 视频与剪贴板",
+            "fontPx": 24,
+            "time": 87.746,
+            "seconds": 11.018
+          },
+          {
+            "selector": "div.s10-idx",
+            "text": "VIDEO",
+            "fontPx": 24,
+            "time": 87.746,
+            "seconds": 11.018
+          },
+          {
+            "selector": "#s10-plats > span:nth-of-type(3)",
+            "text": "快手",
+            "fontPx": 24.93,
+            "time": 88.948,
+            "seconds": 9.816
+          },
+          {
+            "selector": "#s10-plats > span:nth-of-type(7)",
+            "text": "Pixiv",
+            "fontPx": 25.65,
+            "time": 89.549,
+            "seconds": 9.215
+          },
+          {
+            "selector": "#s10-plats > span:nth-of-type(4)",
+            "text": "微博",
+            "fontPx": 25.89,
+            "time": 89.149,
+            "seconds": 9.615
+          },
+          {
+            "selector": "div.s10-brand > span:nth-of-type(1)",
+            "text": "藏器 · Armory",
+            "fontPx": 26,
+            "time": 87.746,
+            "seconds": 11.018
+          },
+          {
+            "selector": "#s10-plats > span:nth-of-type(1)",
+            "text": "哔哩哔哩",
+            "fontPx": 26,
+            "time": 88.748,
+            "seconds": 10.016
+          },
+          {
+            "selector": "#s10-plats > span:nth-of-type(2)",
+            "text": "抖音",
+            "fontPx": 26,
+            "time": 88.948,
+            "seconds": 9.816
+          },
+          {
+            "selector": "#s10-plats > span:nth-of-type(5)",
+            "text": "AcFun",
+            "fontPx": 26,
+            "time": 89.349,
+            "seconds": 9.415
+          },
+          {
+            "selector": "#s10-plats > span:nth-of-type(6)",
+            "text": "小红书",
+            "fontPx": 26,
+            "time": 89.549,
+            "seconds": 9.215
+          }
+        ]
+      },
+      {
+        "code": "text_below_floor",
+        "severity": "warning",
+        "message": "Type floor is 28 px (2.6% of the 1080 px short side, what a phone can read) and 15 text elements stay under it for 0.5 s or more, the smallest \"1\" at 20 px: set reading text to at least 28 px, or put data-layout-ignore on text that is texture rather than reading; see references/look.md.",
+        "text": "1",
+        "selector": "#s11-pt1 > b:nth-of-type(1)",
+        "dataAttributes": {},
+        "sourceFile": "compositions/s11_style.html",
+        "bbox": {
+          "x": 141.69,
+          "y": 663.5,
+          "width": 10.57,
+          "height": 27
+        },
+        "time": 101.569,
+        "times": [
+          98.765,
+          98.765,
+          98.765,
+          100.167,
+          100.167,
+          100.367,
+          101.569,
+          101.569,
+          101.77,
+          101.77,
+          101.77,
+          104.775,
+          104.775,
+          104.775,
+          104.775
+        ],
+        "fontPx": 20,
+        "floorPx": 28,
+        "seconds": 6.21,
+        "elements": [
+          {
+            "selector": "#s11-pt1 > b:nth-of-type(1)",
+            "text": "1",
+            "fontPx": 20,
+            "time": 101.569,
+            "seconds": 6.21
+          },
+          {
+            "selector": "#s11-pt2 > b:nth-of-type(1)",
+            "text": "2",
+            "fontPx": 20,
+            "time": 104.775,
+            "seconds": 3.004
+          },
+          {
+            "selector": "#s11-tray-text > span:nth-of-type(1)",
+            "text": "3 个任务 · 2.4 MB/s",
+            "fontPx": 20.78,
+            "time": 101.77,
+            "seconds": 6.009
+          },
+          {
+            "selector": "#s11-tray-live",
+            "text": "托盘常驻",
+            "fontPx": 21.76,
+            "time": 101.77,
+            "seconds": 6.009
+          },
+          {
+            "selector": "#s11-pt1 > small:nth-of-type(1)",
+            "text": "后台下载照常进行",
+            "fontPx": 22,
+            "time": 101.569,
+            "seconds": 6.21
+          },
+          {
+            "selector": "#s11-pt2 > small:nth-of-type(1)",
+            "text": "一键升级",
+            "fontPx": 22,
+            "time": 104.775,
+            "seconds": 3.004
+          },
+          {
+            "selector": "div.s11-sec",
+            "text": "11 / 12 · 外观与行为",
+            "fontPx": 24,
+            "time": 98.765,
+            "seconds": 9.215
+          },
+          {
+            "selector": "div.s11-idx",
+            "text": "STYLE",
+            "fontPx": 24,
+            "time": 98.765,
+            "seconds": 9.215
+          },
+          {
+            "selector": "#s11-tray-text > b:nth-of-type(1)",
+            "text": "藏器 · 正在后台下载",
+            "fontPx": 25.72,
+            "time": 101.77,
+            "seconds": 6.009
+          },
+          {
+            "selector": "div.s11-brand > span:nth-of-type(1)",
+            "text": "藏器 · Armory",
+            "fontPx": 26,
+            "time": 98.765,
+            "seconds": 9.215
+          },
+          {
+            "selector": "#s11-th2",
+            "text": "简洁黑",
+            "fontPx": 26.12,
+            "time": 100.167,
+            "seconds": 7.612
+          },
+          {
+            "selector": "#s11-update > span:nth-of-type(1)",
+            "text": "发现新版本",
+            "fontPx": 26.45,
+            "time": 104.775,
+            "seconds": 3.004
+          },
+          {
+            "selector": "#s11-update > b:nth-of-type(1)",
+            "text": "一键升级 →",
+            "fontPx": 26.45,
+            "time": 104.775,
+            "seconds": 3.004
+          },
+          {
+            "selector": "#s11-th3",
+            "text": "跟随系统",
+            "fontPx": 26.68,
+            "time": 100.367,
+            "seconds": 7.412
+          },
+          {
+            "selector": "#s11-th1",
+            "text": "简洁白",
+            "fontPx": 27,
+            "time": 100.167,
+            "seconds": 7.612
+          }
+        ]
+      },
+      {
+        "code": "text_below_floor",
+        "severity": "warning",
+        "message": "Type floor is 28 px (2.6% of the 1080 px short side, what a phone can read) and \"RUST 原生 · 内置 128 条清单 · 本地存储，数据不上云\" renders at 27 px for 6.81 s: set reading text to at least 28 px, or put data-layout-ignore on text that is texture rather than reading; see references/look.md.",
+        "text": "RUST 原生 · 内置 128 条清单 · 本地存储，数据不上云",
+        "selector": "#s12-meta",
+        "dataAttributes": {},
+        "sourceFile": "compositions/s12_end.html",
+        "bbox": {
+          "x": 597.13,
+          "y": 838.32,
+          "width": 725.73,
+          "height": 36
+        },
+        "time": 113.189,
+        "times": [
+          113.189
+        ],
+        "fontPx": 27,
+        "floorPx": 28,
+        "seconds": 6.811,
+        "elements": [
+          {
+            "selector": "#s12-meta",
+            "text": "RUST 原生 · 内置 128 条清单 · 本地存储，数据不上云",
+            "fontPx": 27,
+            "time": 113.189,
+            "seconds": 6.811
+          }
+        ]
+      }
+    ],
+    "enabled": true,
+    "step": 0.20000000000000284,
+    "samples": 599
+  },
+  "audio": {
+    "ok": true,
+    "errorCount": 0,
+    "warningCount": 0,
+    "infoCount": 0,
+    "findings": []
+  },
+  "hdr": {
+    "autoPromotion": null,
+    "inspection": "available"
+  },
+  "snapshots": {
+    "enabled": false,
+    "files": [],
+    "times": [],
+    "findingFiles": []
+  }
+}

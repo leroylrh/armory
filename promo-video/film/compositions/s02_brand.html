@@ -1,0 +1,364 @@
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #f4f3ef;
+      color: #171717;
+      font-family: "MiSans", sans-serif;
+    }
+    #s02-bg {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+    }
+    #s02-blob1 {
+      position: absolute;
+      right: -260px;
+      top: -320px;
+      width: 1180px;
+      height: 1080px;
+      border-radius: 50%;
+      background: radial-gradient(closest-side, rgba(251, 191, 36, 0.55), rgba(251, 191, 36, 0.16) 52%, rgba(251, 191, 36, 0) 74%);
+    }
+    #s02-blob2 {
+      position: absolute;
+      left: -300px;
+      bottom: -380px;
+      width: 1080px;
+      height: 900px;
+      border-radius: 50%;
+      background: radial-gradient(closest-side, rgba(23, 23, 23, 0.12), rgba(23, 23, 23, 0) 70%);
+    }
+    #s02-grid {
+      position: absolute;
+      inset: 0;
+      background-image: linear-gradient(rgba(23, 23, 23, 0.05) 1px, transparent 1px), linear-gradient(90deg, rgba(23, 23, 23, 0.05) 1px, transparent 1px);
+      background-size: 96px 96px;
+      -webkit-mask-image: linear-gradient(100deg, rgba(0, 0, 0, 0.9), rgba(0, 0, 0, 0.12) 60%, transparent 85%);
+      mask-image: linear-gradient(100deg, rgba(0, 0, 0, 0.9), rgba(0, 0, 0, 0.12) 60%, transparent 85%);
+    }
+    .s02-brand {
+      position: absolute;
+      left: 64px;
+      top: 44px;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      font-size: 26px;
+      font-weight: 600;
+      color: #171717;
+    }
+    .s02-brand img {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+    }
+    .s02-sec {
+      position: absolute;
+      right: 64px;
+      top: 48px;
+      font-size: 24px;
+      font-weight: 500;
+      letter-spacing: 0.06em;
+      color: #79766e;
+    }
+    .s02-idx {
+      position: absolute;
+      left: 64px;
+      bottom: 50px;
+      font-size: 24px;
+      font-weight: 600;
+      letter-spacing: 0.14em;
+      color: #8b8880;
+    }
+    #s02-left {
+      position: absolute;
+      left: 110px;
+      top: 190px;
+      width: 860px;
+    }
+    #s02-wordmark {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      font-size: 46px;
+      font-weight: 900;
+      letter-spacing: 0.01em;
+    }
+    #s02-square {
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      background: #d97706;
+    }
+    #s02-sub {
+      position: absolute;
+      left: 112px;
+      top: 630px;
+      font-size: 38px;
+      font-weight: 500;
+      color: #4c4a45;
+      letter-spacing: 0.02em;
+    }
+    #s02-pills {
+      position: absolute;
+      left: 112px;
+      top: 708px;
+      display: flex;
+      gap: 16px;
+    }
+    .s02-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      height: 56px;
+      padding: 0 26px;
+      border-radius: 999px;
+      background: #171717;
+      color: #f7f7f5;
+      font-size: 27px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+    }
+    .s02-pill.ghost {
+      background: rgba(23, 23, 23, 0.06);
+      color: #2b2a27;
+      box-shadow: inset 0 0 0 1.5px rgba(23, 23, 23, 0.14);
+    }
+    .s02-h1 {
+      position: absolute;
+      left: -4px;
+      font-weight: 900;
+      line-height: 1.05;
+      letter-spacing: 0.01em;
+      white-space: nowrap;
+    }
+    #s02-h1a {
+      top: 78px;
+      font-size: 108px;
+    }
+    #s02-h1b {
+      top: 202px;
+      font-size: 156px;
+    }
+    #s02-brush {
+      position: absolute;
+      left: -8px;
+      top: 382px;
+      width: 640px;
+      height: 18px;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #fbbf24, #f59e0b 70%, rgba(245, 158, 11, 0));
+      transform-origin: 0 50%;
+    }
+    /* 右侧：图标主视觉 */
+    #s02-stage {
+      position: absolute;
+      left: 1110px;
+      top: 110px;
+      width: 760px;
+      height: 830px;
+    }
+    #s02-orbit {
+      position: absolute;
+      left: 50%;
+      top: 47%;
+      width: 640px;
+      height: 640px;
+      margin-left: -320px;
+      margin-top: -320px;
+      border-radius: 50%;
+      border: 2px dashed rgba(23, 23, 23, 0.16);
+    }
+    #s02-orbit2 {
+      position: absolute;
+      left: 50%;
+      top: 47%;
+      width: 840px;
+      height: 840px;
+      margin-left: -420px;
+      margin-top: -420px;
+      border-radius: 50%;
+      border: 1.5px solid rgba(23, 23, 23, 0.08);
+    }
+    #s02-card {
+      position: absolute;
+      left: 50%;
+      top: 47%;
+      width: 380px;
+      height: 380px;
+      margin-left: -190px;
+      margin-top: -190px;
+      border-radius: 88px;
+      overflow: hidden;
+      box-shadow: 0 70px 130px -30px rgba(23, 23, 23, 0.42), 0 30px 60px rgba(23, 23, 23, 0.18);
+    }
+    #s02-card img {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    #s02-sheen {
+      position: absolute;
+      left: -60%;
+      top: -20%;
+      width: 60%;
+      height: 140%;
+      background: linear-gradient(100deg, rgba(255, 255, 255, 0), rgba(255, 255, 255, 0.42), rgba(255, 255, 255, 0));
+    }
+    #s02-tag1 {
+      position: absolute;
+      right: 8px;
+      top: 96px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 16px 26px;
+      border-radius: 20px;
+      background: rgba(255, 255, 255, 0.9);
+      box-shadow: 0 22px 50px rgba(23, 23, 23, 0.14), inset 0 0 0 1.5px rgba(23, 23, 23, 0.08);
+      font-size: 28px;
+      font-weight: 700;
+      color: #171717;
+    }
+    #s02-tag1 b {
+      color: #b45309;
+      font-weight: 900;
+      font-size: 32px;
+    }
+    #s02-tag2 {
+      position: absolute;
+      left: 0;
+      bottom: 128px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 16px 26px;
+      border-radius: 20px;
+      background: #171717;
+      color: #f7f7f5;
+      box-shadow: 0 22px 50px rgba(23, 23, 23, 0.3);
+      font-size: 28px;
+      font-weight: 600;
+    }
+    .s02-dot {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: #fbbf24;
+    }
+    /* 三枚工作区小卡 */
+    #s02-trio {
+      position: absolute;
+      left: 112px;
+      top: 794px;
+      display: flex;
+      gap: 16px;
+    }
+    .s02-mini {
+      width: 236px;
+      height: 74px;
+      border-radius: 20px;
+      background: rgba(255, 255, 255, 0.86);
+      box-shadow: 0 16px 36px rgba(23, 23, 23, 0.1), inset 0 0 0 1.5px rgba(23, 23, 23, 0.09);
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 0 22px;
+      font-size: 27px;
+      font-weight: 700;
+      color: #171717;
+      white-space: nowrap;
+    }
+    .s02-mini i {
+      width: 14px;
+      height: 14px;
+      border-radius: 4px;
+      background: #171717;
+      flex: none;
+    }
+    .s02-mini.amber i {
+      background: #d97706;
+    }
+  </style>
+  <div id="root" data-composition-id="s02" data-width="1920" data-height="1080">
+    <div id="s02-bg">
+      <div id="s02-grid"></div>
+      <div id="s02-blob1"></div>
+      <div id="s02-blob2"></div>
+    </div>
+
+    <div class="s02-brand" data-layout-ignore><img src="assets/img/app_icon.png" alt="" /><span>藏器 · Armory</span></div>
+    <div class="s02-sec" data-layout-ignore>02 / 12 · 品牌</div>
+    <div class="s02-idx" data-layout-ignore>ARMORY</div>
+
+    <div id="s02-left">
+      <div id="s02-wordmark"><span id="s02-square"></span><span>藏器 Armory</span></div>
+      <div id="s02-h1a" class="s02-h1">君子藏器于身</div>
+      <div id="s02-h1b" class="s02-h1">待时而动</div>
+      <div id="s02-brush"></div>
+    </div>
+    <div id="s02-sub">本地软件环境清单 · 可视化安装更新台</div>
+    <div id="s02-pills">
+      <div class="s02-pill">Rust 原生</div>
+      <div class="s02-pill ghost">单文件 ≈ 8 MB</div>
+      <div class="s02-pill ghost">Windows 10 / 11</div>
+    </div>
+    <div id="s02-trio">
+      <div class="s02-mini"><i></i>本机软件</div>
+      <div class="s02-mini amber"><i></i>Komi Store</div>
+      <div class="s02-mini"><i></i>YunX 下载</div>
+    </div>
+
+    <div id="s02-stage">
+      <div id="s02-orbit2"></div>
+      <div id="s02-orbit"></div>
+      <div id="s02-card">
+        <img src="assets/img/app_icon.png" alt="藏器图标" />
+        <div id="s02-sheen"></div>
+      </div>
+      <div id="s02-tag1"><span>单文件</span><b>≈ 8 MB</b></div>
+      <div id="s02-tag2"><span class="s02-dot"></span><span>零依赖 · 双击即用</span></div>
+    </div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+
+    // 背景：暖光缓慢游走
+    tl.fromTo("#s02-blob1", { x: 120, y: -60, scale: 0.92 }, { x: -80, y: 60, scale: 1.06, duration: 12, ease: "sine.inOut" }, 0);
+    tl.fromTo("#s02-blob2", { x: -60, y: 40 }, { x: 80, y: -40, duration: 12, ease: "sine.inOut" }, 0);
+    tl.fromTo("#s02-bg", { opacity: 0.4 }, { opacity: 1, duration: 0.6, ease: "power2.out" }, 0);
+
+    // 右侧图标主视觉入场
+    tl.fromTo("#s02-card", { opacity: 0, scale: 0.72, rotate: -6, filter: "blur(22px)" }, { opacity: 1, scale: 1, rotate: 0, filter: "blur(0px)", duration: 0.95, ease: "expo.out" }, 0.12);
+    tl.fromTo("#s02-orbit", { opacity: 0, scale: 0.7 }, { opacity: 1, scale: 1, duration: 1.0, ease: "expo.out" }, 0.22);
+    tl.fromTo("#s02-orbit2", { opacity: 0, scale: 0.8 }, { opacity: 1, scale: 1, duration: 1.1, ease: "expo.out" }, 0.3);
+    tl.to("#s02-orbit", { rotate: 360, duration: 12, ease: "none" }, 0);
+    tl.to("#s02-orbit2", { rotate: -360, duration: 16, ease: "none" }, 0);
+    tl.to("#s02-card", { y: -14, duration: 2.4, ease: "sine.inOut", yoyo: true, repeat: 3 }, 1.2);
+    // 一道扫光掠过图标
+    tl.fromTo("#s02-sheen", { x: 0, opacity: 0.9 }, { x: 420, opacity: 0, duration: 1.1, ease: "power2.inOut" }, 3.4);
+
+    // 文字：跟着旁白落位
+    tl.fromTo("#s02-wordmark", { opacity: 0, y: 22, filter: "blur(10px)" }, { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.5, ease: "expo.out" }, 0.42);
+    tl.fromTo("#s02-h1a", { opacity: 0, y: 30, filter: "blur(14px)" }, { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.55, ease: "expo.out" }, 1.82);
+    tl.fromTo("#s02-h1b", { opacity: 0, scale: 0.9, filter: "blur(20px)" }, { opacity: 1, scale: 1, filter: "blur(0px)", duration: 0.62, ease: "expo.out" }, 2.5);
+    tl.fromTo("#s02-brush", { scaleX: 0 }, { scaleX: 1, duration: 0.55, ease: "power3.out" }, 2.95);
+
+    tl.fromTo("#s02-tag2", { opacity: 0, x: -26, filter: "blur(8px)" }, { opacity: 1, x: 0, filter: "blur(0px)", duration: 0.55, ease: "expo.out" }, 4.55);
+    tl.fromTo("#s02-sub", { opacity: 0, y: 18, filter: "blur(8px)" }, { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.5, ease: "expo.out" }, 4.95);
+    tl.fromTo("#s02-tag1", { opacity: 0, x: 26, scale: 0.9, filter: "blur(8px)" }, { opacity: 1, x: 0, scale: 1, filter: "blur(0px)", duration: 0.55, ease: "expo.out" }, 5.3);
+    tl.fromTo(".s02-pill", { opacity: 0, y: 18, scale: 0.94 }, { opacity: 1, y: 0, scale: 1, duration: 0.42, stagger: 0.16, ease: "back.out(1.5)" }, 5.7);
+
+    tl.fromTo(".s02-mini", { opacity: 0, y: 26, filter: "blur(8px)" }, { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.5, stagger: 0.22, ease: "expo.out" }, 7.75);
+
+    // 冲出本幕
+    tl.to("#s02-stage", { scale: 1.08, filter: "blur(10px)", opacity: 0, duration: 0.6, ease: "power2.in" }, 11.15);
+    tl.to("#s02-left", { opacity: 0, x: -40, filter: "blur(8px)", duration: 0.5, ease: "power2.in" }, 11.2);
+    tl.to(["#s02-sub", "#s02-pills", "#s02-trio"], { opacity: 0, filter: "blur(8px)", duration: 0.45, ease: "power2.in" }, 11.2);
+
+    window.__timelines["s02"] = tl;
+  </script>
+</template>

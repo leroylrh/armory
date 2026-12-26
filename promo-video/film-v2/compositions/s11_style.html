@@ -1,0 +1,397 @@
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #f4f3ef;
+      color: #171717;
+      font-family: "MiSans", sans-serif;
+    }
+    #s11-bg {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+    }
+    #s11-blob1 {
+      position: absolute;
+      right: -300px;
+      top: -340px;
+      width: 1200px;
+      height: 1000px;
+      border-radius: 50%;
+      background: radial-gradient(closest-side, rgba(251, 191, 36, 0.48), rgba(251, 191, 36, 0.12) 52%, rgba(251, 191, 36, 0) 74%);
+    }
+    #s11-blob2 {
+      position: absolute;
+      left: -320px;
+      bottom: -380px;
+      width: 1080px;
+      height: 900px;
+      border-radius: 50%;
+      background: radial-gradient(closest-side, rgba(23, 23, 23, 0.1), rgba(23, 23, 23, 0) 70%);
+    }
+    #s11-grid {
+      position: absolute;
+      inset: 0;
+      background-image: linear-gradient(rgba(23, 23, 23, 0.05) 1px, transparent 1px), linear-gradient(90deg, rgba(23, 23, 23, 0.05) 1px, transparent 1px);
+      background-size: 96px 96px;
+      -webkit-mask-image: linear-gradient(100deg, rgba(0, 0, 0, 0.9), rgba(0, 0, 0, 0.12) 60%, transparent 85%);
+      mask-image: linear-gradient(100deg, rgba(0, 0, 0, 0.9), rgba(0, 0, 0, 0.12) 60%, transparent 85%);
+    }
+    .s11-brand {
+      position: absolute;
+      left: 64px;
+      top: 44px;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      font-size: 26px;
+      font-weight: 600;
+    }
+    .s11-brand img {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+    }
+    .s11-sec {
+      position: absolute;
+      right: 64px;
+      top: 48px;
+      font-size: 24px;
+      font-weight: 500;
+      letter-spacing: 0.06em;
+      color: #79766e;
+    }
+    .s11-idx {
+      position: absolute;
+      left: 64px;
+      bottom: 50px;
+      font-size: 24px;
+      font-weight: 600;
+      letter-spacing: 0.14em;
+      color: #8b8880;
+    }
+    #s11-eyebrow {
+      position: absolute;
+      left: 112px;
+      top: 222px;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      font-size: 30px;
+      font-weight: 600;
+      color: #b45309;
+      letter-spacing: 0.08em;
+    }
+    #s11-eyebrow i {
+      width: 34px;
+      height: 4px;
+      border-radius: 4px;
+      background: #d97706;
+    }
+    .s11-h1 {
+      position: absolute;
+      left: 106px;
+      font-size: 108px;
+      font-weight: 900;
+      line-height: 1.07;
+      letter-spacing: 0.01em;
+      white-space: nowrap;
+    }
+    #s11-h1a {
+      top: 278px;
+    }
+    #s11-h1b {
+      top: 398px;
+    }
+    #s11-h1b em {
+      font-style: normal;
+      color: #b45309;
+    }
+    #s11-themes {
+      position: absolute;
+      left: 110px;
+      top: 548px;
+      display: flex;
+      gap: 12px;
+    }
+    .s11-theme {
+      height: 58px;
+      padding: 0 24px;
+      border-radius: 16px;
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 27px;
+      font-weight: 700;
+      white-space: nowrap;
+      box-shadow: 0 12px 26px rgba(23, 23, 23, 0.08);
+    }
+    .s11-theme i {
+      width: 16px;
+      height: 16px;
+      border-radius: 5px;
+      flex: none;
+    }
+    #s11-th1 {
+      background: #ffffff;
+      color: #171717;
+      box-shadow: inset 0 0 0 1.5px rgba(23, 23, 23, 0.14), 0 12px 26px rgba(23, 23, 23, 0.08);
+    }
+    #s11-th1 i {
+      background: #171717;
+    }
+    #s11-th2 {
+      background: #171717;
+      color: #f7f7f5;
+    }
+    #s11-th2 i {
+      background: #fbbf24;
+    }
+    #s11-th3 {
+      background: rgba(255, 255, 255, 0.86);
+      color: #171717;
+      box-shadow: inset 0 0 0 1.5px rgba(23, 23, 23, 0.14), 0 12px 26px rgba(23, 23, 23, 0.08);
+    }
+    #s11-th3 i {
+      background: linear-gradient(90deg, #171717 50%, #fbbf24 50%);
+    }
+    #s11-points {
+      position: absolute;
+      left: 110px;
+      top: 646px;
+      width: 640px;
+    }
+    .s11-point {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      height: 62px;
+      margin-bottom: 12px;
+      padding: 0 22px;
+      border-radius: 16px;
+      background: rgba(255, 255, 255, 0.82);
+      box-shadow: inset 0 0 0 1.5px rgba(23, 23, 23, 0.09), 0 14px 30px rgba(23, 23, 23, 0.07);
+      font-size: 28px;
+      font-weight: 700;
+      color: #171717;
+      white-space: nowrap;
+    }
+    .s11-point b {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: #fbbf24;
+      color: #171717;
+      font-size: 20px;
+      font-weight: 900;
+      flex: none;
+    }
+    .s11-point small {
+      font-size: 22px;
+      font-weight: 500;
+      color: #6b6963;
+      margin-left: auto;
+    }
+    #s11-stage {
+      position: absolute;
+      left: 800px;
+      top: 178px;
+      width: 1060px;
+      height: 676px;
+      overflow: hidden;
+      border-radius: 18px;
+      box-shadow: 0 60px 110px -34px rgba(23, 23, 23, 0.5), 0 0 0 1.5px rgba(23, 23, 23, 0.1);
+    }
+    #s11-cam {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1060px;
+      height: 676px;
+      transform-origin: 0 0;
+    }
+    #s11-win {
+      position: absolute;
+      inset: 0;
+      border-radius: 18px;
+      overflow: hidden;
+      background: #fff;
+    }
+    #s11-win img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      background: #f4f3ef;
+    }
+    /* 托盘浮层 */
+    #s11-tray {
+      position: absolute;
+      left: 846px;
+      top: 690px;
+      width: 496px;
+      height: 112px;
+      border-radius: 20px;
+      background: rgba(20, 20, 19, 0.96);
+      box-shadow: 0 34px 70px rgba(23, 23, 23, 0.42), inset 0 0 0 1.5px rgba(245, 245, 242, 0.14);
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding: 0 18px;
+      color: #f5f5f2;
+    }
+    .s11-tray-ic {
+      width: 48px;
+      height: 48px;
+      border-radius: 14px;
+      background: rgba(245, 245, 242, 0.1);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 22px;
+      font-weight: 800;
+      color: #9c9a93;
+      flex: none;
+    }
+    #s11-tray-app {
+      background: #fbbf24;
+      padding: 0;
+      overflow: hidden;
+    }
+    #s11-tray-app img {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    #s11-tray-text {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      margin-left: 4px;
+    }
+    #s11-tray-text b {
+      font-size: 26px;
+      font-weight: 800;
+      color: #f5f5f2;
+    }
+    #s11-tray-text span {
+      font-size: 21px;
+      font-weight: 500;
+      color: #a3a19a;
+    }
+    #s11-tray-live {
+      margin-left: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 22px;
+      font-weight: 800;
+      color: #fbbf24;
+      white-space: nowrap;
+    }
+    #s11-tray-live i {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #fbbf24;
+    }
+    #s11-update {
+      position: absolute;
+      right: -22px;
+      top: -28px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      height: 66px;
+      padding: 0 26px;
+      border-radius: 18px;
+      background: #171717;
+      color: #f7f7f5;
+      font-size: 27px;
+      font-weight: 800;
+      box-shadow: 0 24px 56px rgba(23, 23, 23, 0.36);
+      white-space: nowrap;
+    }
+    #s11-update b {
+      color: #fbbf24;
+      font-weight: 900;
+    }
+  </style>
+  <div id="root" data-composition-id="s11" data-width="1920" data-height="1080">
+    <div id="s11-bg">
+      <div id="s11-grid"></div>
+      <div id="s11-blob1"></div>
+      <div id="s11-blob2"></div>
+    </div>
+
+    <div class="s11-brand"><img src="assets/img/app_icon.png" alt="" /><span>藏器 · Armory</span></div>
+    <div class="s11-sec">11 / 12 · 外观与行为</div>
+    <div class="s11-idx">STYLE</div>
+
+    <div id="s11-eyebrow"><i></i><span>外观与行为</span></div>
+    <div id="s11-h1a" class="s11-h1">黑白灰阶</div>
+    <div id="s11-h1b" class="s11-h1"><em>一点琥珀</em></div>
+
+    <div id="s11-themes">
+      <span class="s11-theme" id="s11-th1"><i></i>简洁白</span>
+      <span class="s11-theme" id="s11-th2"><i></i>简洁黑</span>
+      <span class="s11-theme" id="s11-th3"><i></i>跟随系统</span>
+    </div>
+    <div id="s11-points">
+      <div class="s11-point" id="s11-pt1"><b>1</b><span>最小化即收进托盘</span><small>后台下载照常进行</small></div>
+      <div class="s11-point" id="s11-pt2"><b>2</b><span>自动检查新版本</span><small>一键升级</small></div>
+    </div>
+
+    <div id="s11-stage">
+      <div id="s11-cam">
+        <div id="s11-win">
+          <img src="assets/img/settings_theme.png" alt="藏器设置：主题外观与关闭窗口时的行为" />
+        </div>
+      </div>
+      <div id="s11-update"><span>发现新版本</span><b>&nbsp;一键升级 →</b></div>
+    </div>
+
+    <div id="s11-tray">
+      <span class="s11-tray-ic">▲</span>
+      <span class="s11-tray-ic" id="s11-tray-app"><img src="assets/img/app_icon.png" alt="藏器托盘图标" /></span>
+      <span class="s11-tray-ic">●</span>
+      <div id="s11-tray-text"><b>藏器 · 正在后台下载</b><span>3 个任务 · 2.4 MB/s</span></div>
+      <span id="s11-tray-live"><i></i>托盘常驻</span>
+    </div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo("#s11-blob1", { x: 60, y: -20 }, { x: -50, y: 30, duration: 8.6, ease: "sine.inOut" }, 0);
+    tl.fromTo("#s11-blob2", { x: -30 }, { x: 40, duration: 8.6, ease: "sine.inOut" }, 0);
+
+    // 窗口入场
+    tl.fromTo("#s11-win", { opacity: 0, x: 130, scale: 1.05, filter: "blur(16px)" }, { opacity: 1, x: 0, scale: 1, filter: "blur(0px)", duration: 0.72, ease: "expo.out" }, 0.02);
+    tl.to("#s11-cam", { scale: 1.1, x: -40, y: -20, duration: 6.2, ease: "sine.inOut" }, 0.8);
+
+    // 左栏
+    tl.fromTo("#s11-eyebrow", { opacity: 0, x: -18, filter: "blur(8px)" }, { opacity: 1, x: 0, filter: "blur(0px)", duration: 0.42, ease: "expo.out" }, 0.3);
+    tl.fromTo("#s11-h1a", { opacity: 0, y: 26, filter: "blur(12px)" }, { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.5, ease: "expo.out" }, 0.5);
+    tl.fromTo("#s11-h1b", { opacity: 0, y: 26, filter: "blur(12px)" }, { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.5, ease: "expo.out" }, 0.8);
+    tl.fromTo(".s11-theme", { opacity: 0, y: 18, scale: 0.92 }, { opacity: 1, y: 0, scale: 1, duration: 0.36, stagger: 0.16, ease: "back.out(1.7)" }, 1.15);
+
+    // 托盘常驻
+    tl.fromTo("#s11-pt1", { opacity: 0, x: -24, filter: "blur(6px)" }, { opacity: 1, x: 0, filter: "blur(0px)", duration: 0.42, ease: "expo.out" }, 3.42);
+    tl.fromTo("#s11-tray", { opacity: 0, y: 40, scale: 0.92, filter: "blur(10px)" }, { opacity: 1, y: 0, scale: 1, filter: "blur(0px)", duration: 0.5, ease: "back.out(1.5)" }, 3.56);
+    tl.fromTo("#s11-tray-live i", { scale: 0.6, opacity: 0.4 }, { scale: 1.25, opacity: 1, duration: 0.5, ease: "sine.inOut", yoyo: true, repeat: 3 }, 3.95);
+
+    // 自动更新
+    tl.fromTo("#s11-pt2", { opacity: 0, x: -24, filter: "blur(6px)" }, { opacity: 1, x: 0, filter: "blur(0px)", duration: 0.42, ease: "expo.out" }, 6.6);
+    tl.fromTo("#s11-update", { opacity: 0, y: -24, scale: 0.88 }, { opacity: 1, y: 0, scale: 1, duration: 0.48, ease: "back.out(1.6)" }, 6.68);
+
+    // 离场
+    tl.to("#s11-stage", { scale: 1.06, filter: "blur(10px)", opacity: 0, duration: 0.5, ease: "power2.in" }, 8.06);
+    tl.to("#s11-tray", { opacity: 0, y: 30, filter: "blur(8px)", duration: 0.42, ease: "power2.in" }, 8.06);
+    tl.to(["#s11-eyebrow", "#s11-h1a", "#s11-h1b", "#s11-themes", "#s11-points"], { opacity: 0, x: -40, filter: "blur(8px)", duration: 0.46, ease: "power2.in" }, 8.1);
+    window.__timelines["s11"] = tl;
+  </script>
+</template>

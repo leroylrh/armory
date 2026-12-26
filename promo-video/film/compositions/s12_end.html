@@ -1,0 +1,287 @@
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #0c0c0b;
+      color: #f5f5f2;
+      font-family: "MiSans", sans-serif;
+    }
+    #s12-bg {
+      position: absolute;
+      inset: -140px;
+    }
+    #s12-glow {
+      position: absolute;
+      left: 50%;
+      top: 42%;
+      width: 1700px;
+      height: 1150px;
+      margin-left: -850px;
+      margin-top: -575px;
+      border-radius: 50%;
+      background: radial-gradient(closest-side, rgba(251, 191, 36, 0.26), rgba(251, 191, 36, 0.07) 46%, rgba(251, 191, 36, 0) 72%);
+    }
+    #s12-glow2 {
+      position: absolute;
+      left: 10%;
+      top: 8%;
+      width: 900px;
+      height: 700px;
+      border-radius: 50%;
+      background: radial-gradient(closest-side, rgba(245, 245, 242, 0.08), rgba(245, 245, 242, 0) 70%);
+    }
+    #s12-grid {
+      position: absolute;
+      inset: 0;
+      background-image: radial-gradient(rgba(245, 245, 242, 0.09) 1.2px, transparent 1.2px);
+      background-size: 46px 46px;
+      -webkit-mask-image: radial-gradient(ellipse at 50% 44%, #000 18%, transparent 72%);
+      mask-image: radial-gradient(ellipse at 50% 44%, #000 18%, transparent 72%);
+    }
+    #s12-iconbox {
+      position: absolute;
+      left: 50%;
+      top: 78px;
+      width: 172px;
+      height: 172px;
+      margin-left: -86px;
+    }
+    #s12-ring {
+      position: absolute;
+      left: -40px;
+      top: -40px;
+      width: 252px;
+      height: 252px;
+      border-radius: 50%;
+      border: 2px solid rgba(251, 191, 36, 0.7);
+    }
+    #s12-icon {
+      position: absolute;
+      inset: 0;
+      width: 172px;
+      height: 172px;
+      border-radius: 42px;
+      box-shadow: 0 30px 90px rgba(251, 191, 36, 0.3), 0 16px 40px rgba(0, 0, 0, 0.6);
+    }
+    .s12-spark {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 10px;
+      height: 10px;
+      margin: -5px 0 0 -5px;
+      border-radius: 50%;
+      background: #fbbf24;
+    }
+    #s12-mark {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 288px;
+      text-align: center;
+      font-size: 142px;
+      font-weight: 900;
+      line-height: 1.05;
+      letter-spacing: 0.02em;
+      white-space: nowrap;
+    }
+    #s12-mark em {
+      font-style: normal;
+      color: #fbbf24;
+    }
+    #s12-tag {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 470px;
+      text-align: center;
+      font-size: 42px;
+      font-weight: 500;
+      letter-spacing: 0.2em;
+      color: #b9b7b0;
+      white-space: nowrap;
+    }
+    #s12-repo {
+      position: absolute;
+      left: 50%;
+      top: 566px;
+      width: 960px;
+      height: 112px;
+      margin-left: -480px;
+      border-radius: 26px;
+      background: rgba(245, 245, 242, 0.06);
+      box-shadow: inset 0 0 0 1.5px rgba(245, 245, 242, 0.14), 0 30px 70px rgba(0, 0, 0, 0.45);
+      display: flex;
+      align-items: center;
+      padding: 0 22px 0 34px;
+      gap: 18px;
+    }
+    .s12-repo-dot {
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #fbbf24;
+      flex: none;
+    }
+    #s12-repo-url {
+      font-family: "Consolas", "MiSans", monospace;
+      font-size: 36px;
+      font-weight: 700;
+      color: #f5f5f2;
+      letter-spacing: 0.01em;
+      white-space: nowrap;
+    }
+    #s12-repo-url span {
+      color: #8f8d86;
+    }
+    #s12-star {
+      margin-left: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      height: 68px;
+      padding: 0 30px;
+      border-radius: 18px;
+      background: #fbbf24;
+      color: #171717;
+      font-size: 30px;
+      font-weight: 900;
+      white-space: nowrap;
+    }
+    #s12-cta {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 720px;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      gap: 20px;
+    }
+    #s12-cta-main {
+      display: inline-flex;
+      align-items: center;
+      gap: 14px;
+      height: 84px;
+      padding: 0 44px;
+      border-radius: 999px;
+      background: #fbbf24;
+      color: #171717;
+      font-size: 36px;
+      font-weight: 900;
+      box-shadow: 0 24px 60px rgba(251, 191, 36, 0.32);
+      white-space: nowrap;
+    }
+    #s12-cta-main b {
+      font-size: 40px;
+      line-height: 1;
+      transform: translateY(-1px);
+    }
+    #s12-cta-ghost {
+      display: inline-flex;
+      align-items: center;
+      height: 84px;
+      padding: 0 36px;
+      border-radius: 999px;
+      box-shadow: inset 0 0 0 2px rgba(245, 245, 242, 0.26);
+      color: #e6e4dd;
+      font-size: 31px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    #s12-meta {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 836px;
+      text-align: center;
+      font-size: 27px;
+      font-weight: 500;
+      letter-spacing: 0.08em;
+      color: #8f8d86;
+      white-space: nowrap;
+    }
+    #s12-fade {
+      position: absolute;
+      inset: 0;
+      background: #000;
+      opacity: 0;
+      pointer-events: none;
+    }
+  </style>
+  <div id="root" data-composition-id="s12" data-width="1920" data-height="1080">
+    <div id="s12-bg" data-layout-allow-overflow>
+      <div id="s12-glow2"></div>
+      <div id="s12-glow"></div>
+    </div>
+    <div id="s12-grid"></div>
+
+    <div id="s12-iconbox">
+      <div id="s12-ring"></div>
+      <img id="s12-icon" src="assets/img/app_icon.png" alt="藏器图标" />
+      <span class="s12-spark" id="s12-sp1"></span>
+      <span class="s12-spark" id="s12-sp2"></span>
+      <span class="s12-spark" id="s12-sp3"></span>
+      <span class="s12-spark" id="s12-sp4"></span>
+    </div>
+
+    <div id="s12-tag">君子藏器于身，待时而动</div>
+    <div id="s12-mark">藏器 <em>Armory</em></div>
+
+    <div id="s12-repo">
+      <span class="s12-repo-dot"></span>
+      <span id="s12-repo-url"><span>gitee.com /</span> luoronghui / soft-manager</span>
+      <span id="s12-star">★ Star</span>
+    </div>
+
+    <div id="s12-cta">
+      <span id="s12-cta-main">来 Gitee 下载 <b>→</b></span>
+      <span id="s12-cta-ghost">免费开源 · 单文件 ≈ 8 MB</span>
+    </div>
+    <div id="s12-meta">RUST 原生 · 内置 128 条清单 · 本地存储，数据不上云</div>
+    <div id="s12-fade"></div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+
+    // 背景光晕
+    tl.fromTo("#s12-glow", { scale: 0.4, opacity: 0 }, { scale: 1, opacity: 1, duration: 1.6, ease: "expo.out" }, 0);
+    tl.to("#s12-glow", { y: -40, duration: 10.5, ease: "sine.inOut" }, 1.2);
+    tl.fromTo("#s12-glow2", { x: -80 }, { x: 120, duration: 11.5, ease: "sine.inOut" }, 0);
+    tl.fromTo("#s12-grid", { opacity: 0 }, { opacity: 1, duration: 1.4, ease: "power2.out" }, 0.1);
+
+    // 图标落位 + 光环 + 火花
+    tl.fromTo("#s12-icon", { opacity: 0, scale: 0.5, filter: "blur(24px)" }, { opacity: 1, scale: 1, filter: "blur(0px)", duration: 0.9, ease: "expo.out" }, 0.14);
+    tl.fromTo("#s12-ring", { scale: 0.7, opacity: 0.9 }, { scale: 1.85, opacity: 0, duration: 1.2, ease: "power2.out" }, 0.2);
+    const sparks = [
+      ["#s12-sp1", -220, -90],
+      ["#s12-sp2", 230, -60],
+      ["#s12-sp3", -180, 80],
+      ["#s12-sp4", 200, 96],
+    ];
+    sparks.forEach(([id, dx, dy], i) => {
+      tl.fromTo(id, { x: 0, y: 0, opacity: 0.95, scale: 1.2 }, { x: dx, y: dy, opacity: 0, scale: 0.3, duration: 1.05, ease: "power2.out" }, 0.24 + i * 0.05);
+    });
+
+    // 旁白第一句：君子藏器于身，待时而动
+    tl.fromTo("#s12-tag", { opacity: 0, y: 20, filter: "blur(10px)" }, { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.65, ease: "expo.out" }, 0.5);
+
+    // 旁白第二句：藏器 Armory，免费开源
+    tl.fromTo("#s12-mark", { opacity: 0, scale: 0.9, filter: "blur(22px)" }, { opacity: 1, scale: 1, filter: "blur(0px)", duration: 0.75, ease: "expo.out" }, 2.78);
+    tl.fromTo("#s12-star", { opacity: 0, scale: 0.8 }, { opacity: 1, scale: 1, duration: 0.42, ease: "back.out(1.8)" }, 4.25);
+
+    // 旁白第三句：来 Gitee 下载，现在就把工具库收好
+    tl.fromTo("#s12-repo", { opacity: 0, y: 32, filter: "blur(10px)" }, { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.55, ease: "expo.out" }, 4.74);
+    tl.fromTo("#s12-meta", { opacity: 0, y: 14 }, { opacity: 1, y: 0, duration: 0.45, ease: "expo.out" }, 5.15);
+    tl.fromTo("#s12-cta-main", { opacity: 0, y: 24, scale: 0.92 }, { opacity: 1, y: 0, scale: 1, duration: 0.5, ease: "back.out(1.6)" }, 5.6);
+    tl.fromTo("#s12-cta-ghost", { opacity: 0, y: 24, scale: 0.94 }, { opacity: 1, y: 0, scale: 1, duration: 0.5, ease: "back.out(1.5)" }, 6.05);
+    tl.to("#s12-cta-main", { boxShadow: "0 30px 90px rgba(251,191,36,0.6)", duration: 1.2, ease: "sine.inOut", yoyo: true, repeat: 1 }, 6.4);
+
+    // 收尾：整体缓慢推近后淡出黑场
+    tl.to("#s12-iconbox", { y: -10, duration: 3.5, ease: "sine.inOut" }, 8.3);
+    tl.to("#s12-fade", { opacity: 1, duration: 0.9, ease: "power2.inOut" }, 11.15);
+    window.__timelines["s12"] = tl;
+  </script>
+</template>

@@ -6,6 +6,8 @@
 //!   检测到必需键（如夸克的 `__pus` + `__puus`、百度的 `BDUSS`）即拼成 Cookie 整行；
 //! - 登录态写在 localStorage 的平台（123 云盘 `authorToken`、迅雷 `credentials_*`）：
 //!   注入脚本读取并解析后返回；
+//! - 视频账号（哔哩哔哩 `SESSDATA`、小红书 `web_session`、Pixiv `PHPSESSID`）同样走这里：
+//!   在弹窗里登录后把对应域名下的 Cookie 整行拼好回传，存入 `video_*` 账号键；
 //! - 每次登录用独立的临时 WebView2 数据目录（不残留旧登录态，便于换号），窗口关闭后自动清理。
 
 use std::collections::HashMap;
@@ -16,7 +18,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui;
 use raw_window_handle::{HasWindowHandle, HandleError, RawWindowHandle, WindowHandle, Win32WindowHandle};
@@ -33,7 +35,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CS_VREDRAW, GWLP_USERDATA, IDC_ARROW, MSG, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, WINDOW_EX_STYLE, WM_APP,
     WM_CLOSE, WM_DESTROY, WM_NCCREATE, WM_TIMER, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
 };
-use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder};
+use wry::{NewWindowResponse, PageLoadEvent, WebContext, WebView, WebViewBuilder};
 
 // ----------------------------------------------------------------------------
 // 对外事件与会话
@@ -180,6 +182,42 @@ pub fn specs() -> &'static [LoginSpec] {
                 keep: &[],
             },
         },
+        // ---- 视频账号（B 站 / 小红书 / Pixiv）：登录后自动抓取网页 Cookie ----
+        LoginSpec {
+            key: "video_bilibili",
+            label: "哔哩哔哩",
+            url: "https://passport.bilibili.com/login",
+            probe: Probe::Cookies {
+                domains: &["bilibili.com"],
+                // SESSDATA 是 B 站登录态主凭据（扫码 / 密码 / 短信登录成功后写入 .bilibili.com）
+                required: &["SESSDATA"],
+                any_of: &[],
+                keep: &[],
+            },
+        },
+        LoginSpec {
+            key: "video_xhs",
+            label: "小红书",
+            url: "https://www.xiaohongshu.com/explore",
+            probe: Probe::Cookies {
+                domains: &["xiaohongshu.com"],
+                // web_session 只在登录后下发；a1 / webId 等未登录也有，不能作为登录判据
+                required: &["web_session"],
+                any_of: &[],
+                keep: &[],
+            },
+        },
+        LoginSpec {
+            key: "video_pixiv",
+            label: "Pixiv",
+            url: "https://www.pixiv.net/",
+            probe: Probe::Cookies {
+                domains: &["pixiv.net"],
+                required: &["PHPSESSID"],
+                any_of: &[],
+                keep: &[],
+            },
+        },
     ]
 }
 
@@ -300,6 +338,8 @@ struct ScriptShared {
     hwnd: AtomicIsize,
     inflight: AtomicBool,
     pending: Mutex<Option<String>>,
+    /// 页面是否已经完成过一次加载（用于确定 Cookie 基准快照的采样时机）
+    page_loaded: AtomicBool,
 }
 
 struct WndData {
@@ -310,6 +350,41 @@ struct WndData {
     done: bool,
     in_poll: bool,
     shared: Arc<ScriptShared>,
+    started_at: Instant,
+    /// 首次观测到页面加载完成的时间
+    loaded_at: Option<Instant>,
+    /// Cookie 基准快照：None = 还没采样；(Some(None)) = 页面加载完时没有命中登录键；
+    /// Some(Some(x)) = 页面加载完时就已经有 x（例如 pixiv 匿名访问就会下发 PHPSESSID），要等它变化才算登录成功
+    baseline: Option<Option<String>>,
+}
+
+/// Cookie 基准快照采样前的最短等待（页面加载完成后再等一小会儿，让页面脚本把匿名 Cookie 都种完）
+const BASELINE_SETTLE: Duration = Duration::from_millis(700);
+/// 兜底：即使一直没收到页面加载完成回调，超过这个时间也强制采样基准快照
+const BASELINE_FALLBACK: Duration = Duration::from_secs(8);
+
+/// Cookie 探测的一次判定：先采样基准快照，之后只有组合结果与快照不同才算登录成功。
+/// 这样未登录时就存在的 Cookie（如 pixiv 的匿名 PHPSESSID、小红书的 a1）不会被误判成登录态导致提前关窗。
+fn cookie_probe_decide(
+    baseline: &mut Option<Option<String>>,
+    sample: Option<String>,
+    ready_to_snapshot: bool,
+) -> Option<String> {
+    match baseline {
+        None => {
+            if ready_to_snapshot {
+                *baseline = Some(sample);
+            }
+            None
+        }
+        Some(base) => {
+            if sample != *base {
+                sample
+            } else {
+                None
+            }
+        }
+    }
 }
 
 struct HwndHandle(HWND);
@@ -443,10 +518,14 @@ unsafe fn poll_once(hwnd: HWND, data: &mut WndData) {
     let outcome: Option<String> = match &data.spec.probe {
         Probe::Cookies { domains, required, any_of, keep } => {
             let cookies = data.webview.as_ref().and_then(|w| w.cookies().ok());
-            match cookies {
-                Some(list) => compose_cookie(&list, domains, required, any_of, keep),
-                None => None,
+            let sample = cookies.and_then(|list| compose_cookie(&list, domains, required, any_of, keep));
+            // 采样时机：页面加载完成后稍等片刻；或超过兜底时间
+            if data.loaded_at.is_none() && data.shared.page_loaded.load(Ordering::Relaxed) {
+                data.loaded_at = Some(Instant::now());
             }
+            let ready = data.loaded_at.map(|t| t.elapsed() >= BASELINE_SETTLE).unwrap_or(false)
+                || data.started_at.elapsed() >= BASELINE_FALLBACK;
+            cookie_probe_decide(&mut data.baseline, sample, ready)
         }
         Probe::Script { js, parse } => {
             let mut out = None;
@@ -494,6 +573,7 @@ fn run_login_window(spec: &'static LoginSpec, cancel: Arc<AtomicBool>) -> Result
         hwnd: AtomicIsize::new(0),
         inflight: AtomicBool::new(false),
         pending: Mutex::new(None),
+        page_loaded: AtomicBool::new(false),
     });
 
     // 用堆上的 WndData 作为窗口用户数据：建窗口时通过 lpCreateParams 传入指针，消息循环结束后回收
@@ -505,6 +585,9 @@ fn run_login_window(spec: &'static LoginSpec, cancel: Arc<AtomicBool>) -> Result
         done: false,
         in_poll: false,
         shared: Arc::clone(&shared),
+        started_at: Instant::now(),
+        loaded_at: None,
+        baseline: None,
     });
     let data_ptr = data.as_mut() as *mut WndData as *const c_void;
 
@@ -563,10 +646,16 @@ fn run_login_window(spec: &'static LoginSpec, cancel: Arc<AtomicBool>) -> Result
 
         let profile = temp_profile_dir(spec.key);
         let mut web_context = WebContext::new(Some(profile.clone()));
+        let loaded_flag = Arc::clone(&shared);
         let builder = WebViewBuilder::new_with_web_context(&mut web_context)
             .with_url(spec.url)
             .with_devtools(true)
             .with_clipboard(true)
+            .with_on_page_load_handler(move |ev, _url| {
+                if matches!(ev, PageLoadEvent::Finished) {
+                    loaded_flag.page_loaded.store(true, Ordering::Relaxed);
+                }
+            })
             .with_new_window_req_handler(|url, _features| {
                 if keep_in_app_popup(&url) {
                     // 留在内嵌 WebView2 里开子窗口：与主窗口共享同一临时配置目录 / Cookie 罐和 window.opener。
@@ -696,6 +785,82 @@ mod tests {
         assert!(crate::yunx::account_platforms()
             .iter()
             .any(|p| p.key == "xunlei" && p.hint.contains(&format!("credentials_{}", crate::drive::XL_WEB_CLIENT_ID))));
+    }
+
+    #[test]
+    fn video_accounts_have_login_specs() {
+        // 视频账号设置页的三个 Cookie 键必须都有网页登录规格，否则「网页登录」按钮会退回手动编辑
+        for key in [crate::video::COOKIE_BILIBILI, crate::video::COOKIE_XHS, crate::video::COOKIE_PIXIV] {
+            let spec = spec_for(key).unwrap_or_else(|| panic!("缺少视频账号登录规格: {}", key));
+            assert!(matches!(spec.probe, Probe::Cookies { .. }), "{} 应使用 Cookie 探测", key);
+        }
+    }
+
+    #[test]
+    fn video_cookie_probes() {
+        fn probe_of(spec: &LoginSpec) -> (&'static [&'static str], &'static [&'static str], &'static [&'static str], &'static [&'static str]) {
+            match &spec.probe {
+                Probe::Cookies { domains, required, any_of, keep } => (*domains, *required, *any_of, *keep),
+                _ => panic!("{} 应使用 Cookie 探测", spec.key),
+            }
+        }
+
+        // B 站：未登录（只有 buvid3 等）不触发；有 SESSDATA 才判定登录成功，且带上 bili_jct / DedeUserID
+        let (domains, required, any_of, keep) = probe_of(spec_for(crate::video::COOKIE_BILIBILI).unwrap());
+        let anon = vec![ck("buvid3", "x", ".bilibili.com"), ck("SESSDATA", "", ".bilibili.com")];
+        assert!(compose_cookie(&anon, domains, required, any_of, keep).is_none());
+        let logged = vec![
+            ck("SESSDATA", "sess", ".bilibili.com"),
+            ck("bili_jct", "jct", ".bilibili.com"),
+            ck("DedeUserID", "42", ".bilibili.com"),
+            ck("other", "x", ".example.com"),
+        ];
+        let joined = compose_cookie(&logged, domains, required, any_of, keep).unwrap();
+        assert!(joined.contains("SESSDATA=sess"));
+        assert!(joined.contains("bili_jct=jct"));
+        assert!(!joined.contains("other="));
+
+        // 小红书：a1 / webId 未登录也有，只有 web_session 才算登录
+        let (domains, required, any_of, keep) = probe_of(spec_for(crate::video::COOKIE_XHS).unwrap());
+        let anon = vec![ck("a1", "a", ".xiaohongshu.com"), ck("webId", "w", ".xiaohongshu.com")];
+        assert!(compose_cookie(&anon, domains, required, any_of, keep).is_none());
+        let logged = vec![ck("a1", "a", ".xiaohongshu.com"), ck("web_session", "ws", ".xiaohongshu.com")];
+        let joined = compose_cookie(&logged, domains, required, any_of, keep).unwrap();
+        assert!(joined.contains("web_session=ws"));
+
+        // Pixiv：PHPSESSID 为登录态
+        let (domains, required, any_of, keep) = probe_of(spec_for(crate::video::COOKIE_PIXIV).unwrap());
+        let none = vec![ck("p_ab_id", "1", ".pixiv.net")];
+        assert!(compose_cookie(&none, domains, required, any_of, keep).is_none());
+        let logged = vec![ck("PHPSESSID", "123_abc", ".pixiv.net")];
+        assert_eq!(compose_cookie(&logged, domains, required, any_of, keep).as_deref(), Some("PHPSESSID=123_abc"));
+    }
+
+    #[test]
+    fn cookie_probe_waits_for_baseline_then_detects_change() {
+        // 还没到采样时机：不判成功，也不记快照
+        let mut base: Option<Option<String>> = None;
+        assert!(cookie_probe_decide(&mut base, Some("SESSDATA=x".into()), false).is_none());
+        assert!(base.is_none());
+        // 采样时机到：记下初始快照（未登录 = 无命中）
+        assert!(cookie_probe_decide(&mut base, None, true).is_none());
+        assert_eq!(base, Some(None));
+        // 之后出现登录 Cookie → 判定登录成功
+        assert_eq!(
+            cookie_probe_decide(&mut base, Some("SESSDATA=x".into()), true).as_deref(),
+            Some("SESSDATA=x")
+        );
+
+        // 场景：pixiv 匿名访问就会下发 PHPSESSID（cookie 在页面加载后就已存在）
+        let mut base: Option<Option<String>> = None;
+        assert!(cookie_probe_decide(&mut base, Some("PHPSESSID=anon".into()), true).is_none());
+        // 没变化：不能误判为登录成功，窗口不能提前关闭
+        assert!(cookie_probe_decide(&mut base, Some("PHPSESSID=anon".into()), true).is_none());
+        // 登录后 PHPSESSID 变化 → 才判定成功
+        assert_eq!(
+            cookie_probe_decide(&mut base, Some("PHPSESSID=user".into()), true).as_deref(),
+            Some("PHPSESSID=user")
+        );
     }
 
     #[test]

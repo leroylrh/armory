@@ -1,0 +1,268 @@
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #111110;
+      color: #f5f5f2;
+      font-family: "MiSans", sans-serif;
+    }
+    #s03-bg {
+      position: absolute;
+      inset: -120px;
+    }
+    #s03-glow {
+      position: absolute;
+      right: -160px;
+      top: -220px;
+      width: 1200px;
+      height: 900px;
+      border-radius: 50%;
+      background: radial-gradient(closest-side, rgba(251, 191, 36, 0.2), rgba(251, 191, 36, 0) 70%);
+    }
+    #s03-glow2 {
+      position: absolute;
+      left: -200px;
+      bottom: -260px;
+      width: 900px;
+      height: 800px;
+      border-radius: 50%;
+      background: radial-gradient(closest-side, rgba(245, 245, 242, 0.08), rgba(245, 245, 242, 0) 70%);
+    }
+    #s03-grid {
+      position: absolute;
+      inset: 0;
+      background-image: radial-gradient(rgba(245, 245, 242, 0.07) 1.2px, transparent 1.2px);
+      background-size: 44px 44px;
+    }
+    .s03-brand {
+      position: absolute;
+      z-index: 30;
+      left: 64px;
+      top: 44px;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      font-size: 26px;
+      font-weight: 600;
+      color: #f5f5f2;
+    }
+    .s03-brand img {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+    }
+    .s03-sec {
+      position: absolute;
+      z-index: 30;
+      right: 64px;
+      top: 48px;
+      font-size: 24px;
+      font-weight: 500;
+      letter-spacing: 0.06em;
+      color: #9c9a93;
+    }
+    .s03-idx {
+      position: absolute;
+      z-index: 30;
+      left: 64px;
+      bottom: 50px;
+      font-size: 24px;
+      font-weight: 600;
+      letter-spacing: 0.14em;
+      color: #7d7b75;
+    }
+    #s03-eyebrow {
+      position: absolute;
+      left: 112px;
+      top: 292px;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      font-size: 30px;
+      font-weight: 600;
+      color: #fbbf24;
+      letter-spacing: 0.08em;
+    }
+    #s03-eyebrow i {
+      width: 34px;
+      height: 4px;
+      border-radius: 4px;
+      background: #fbbf24;
+    }
+    .s03-h1 {
+      position: absolute;
+      left: 106px;
+      font-size: 104px;
+      font-weight: 900;
+      line-height: 1.08;
+      letter-spacing: 0.01em;
+      white-space: nowrap;
+    }
+    #s03-h1a {
+      top: 350px;
+    }
+    #s03-h1b {
+      top: 470px;
+    }
+    #s03-h1b em {
+      font-style: normal;
+      color: #fbbf24;
+    }
+    #s03-note {
+      position: absolute;
+      left: 112px;
+      top: 628px;
+      font-size: 32px;
+      font-weight: 500;
+      color: #9c9a93;
+      letter-spacing: 0.02em;
+    }
+    /* 顶部三枚页签提示 */
+    .s03-tab {
+      position: absolute;
+      top: 104px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      height: 58px;
+      padding: 0 22px 0 14px;
+      border-radius: 16px;
+      background: rgba(245, 245, 242, 0.08);
+      box-shadow: inset 0 0 0 1.5px rgba(245, 245, 242, 0.14);
+      white-space: nowrap;
+    }
+    .s03-tab b {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: #fbbf24;
+      color: #171717;
+      font-size: 20px;
+      font-weight: 900;
+    }
+    .s03-tab span {
+      font-size: 26px;
+      font-weight: 700;
+      color: #f5f5f2;
+    }
+    .s03-tab small {
+      font-size: 21px;
+      font-weight: 500;
+      color: #a3a19a;
+      margin-left: 2px;
+    }
+    #s03-t1 {
+      left: 812px;
+    }
+    #s03-t2 {
+      left: 1094px;
+    }
+    #s03-t3 {
+      left: 1350px;
+    }
+    /* 产品窗口 */
+    #s03-stage {
+      position: absolute;
+      left: 800px;
+      top: 178px;
+      width: 1060px;
+      height: 676px;
+    }
+    #s03-cam {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1060px;
+      height: 676px;
+      transform-origin: 0 0;
+    }
+    #s03-win {
+      position: absolute;
+      inset: 0;
+      border-radius: 18px;
+      overflow: hidden;
+      box-shadow: 0 60px 120px -30px rgba(0, 0, 0, 0.75), 0 0 0 1.5px rgba(245, 245, 242, 0.14);
+      background: #1a1a19;
+    }
+    #s03-win img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    #s03-scan {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 100%;
+      height: 26%;
+      background: linear-gradient(180deg, rgba(251, 191, 36, 0), rgba(251, 191, 36, 0.14), rgba(251, 191, 36, 0));
+      opacity: 0;
+    }
+  </style>
+  <div id="root" data-composition-id="s03" data-width="1920" data-height="1080">
+    <div id="s03-bg" data-layout-allow-overflow>
+      <div id="s03-glow2"></div>
+      <div id="s03-glow"></div>
+    </div>
+    <div id="s03-grid"></div>
+
+    <div class="s03-brand" data-layout-ignore><img src="assets/img/app_icon.png" alt="" /><span>藏器 · Armory</span></div>
+    <div class="s03-sec" data-layout-ignore>03 / 12 · 三大工作区</div>
+    <div class="s03-idx" data-layout-ignore>WORKSPACES</div>
+
+    <div id="s03-eyebrow"><i></i><span>三大工作区</span></div>
+    <div id="s03-h1a" class="s03-h1">一个窗口，</div>
+    <div id="s03-h1b" class="s03-h1">装下<em>三件事</em></div>
+    <div id="s03-note">顶部页签，一键切换</div>
+
+    <div id="s03-t1" class="s03-tab"><b>1</b><span>本机软件</span></div>
+    <div id="s03-t2" class="s03-tab"><b>2</b><span>Komi Store</span></div>
+    <div id="s03-t3" class="s03-tab"><b>3</b><span>YunX 下载</span></div>
+
+    <div id="s03-stage">
+      <div id="s03-cam">
+        <div id="s03-win">
+          <img src="assets/img/main_local.png" alt="藏器主界面：三大工作区页签与本机软件清单" />
+          <div id="s03-scan"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo("#s03-glow", { x: 80, y: -40, opacity: 0.4 }, { x: -60, y: 30, opacity: 1, duration: 6.2, ease: "sine.inOut" }, 0);
+    tl.fromTo("#s03-glow2", { x: -40 }, { x: 60, duration: 6.2, ease: "sine.inOut" }, 0);
+
+    // 产品窗口入场：从略大、虚化落定
+    tl.fromTo("#s03-win", { opacity: 0, scale: 1.1, filter: "blur(18px)" }, { opacity: 1, scale: 1, filter: "blur(0px)", duration: 0.7, ease: "expo.out" }, 0.02);
+    tl.fromTo("#s03-scan", { y: -200, opacity: 0 }, { y: 680, opacity: 1, duration: 0.9, ease: "power2.inOut" }, 0.35);
+    tl.to("#s03-scan", { opacity: 0, duration: 0.2 }, 1.25);
+
+    // 标题
+    tl.fromTo("#s03-eyebrow", { opacity: 0, x: -18, filter: "blur(8px)" }, { opacity: 1, x: 0, filter: "blur(0px)", duration: 0.45, ease: "expo.out" }, 0.28);
+    tl.fromTo("#s03-h1a", { opacity: 0, y: 26, filter: "blur(12px)" }, { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.5, ease: "expo.out" }, 0.55);
+    tl.fromTo("#s03-h1b", { opacity: 0, y: 26, filter: "blur(12px)" }, { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.5, ease: "expo.out" }, 0.78);
+    tl.fromTo("#s03-note", { opacity: 0, y: 14 }, { opacity: 1, y: 0, duration: 0.42, ease: "expo.out" }, 1.15);
+
+    // 三枚页签提示，跟着旁白逐个点亮
+    tl.fromTo("#s03-t1", { opacity: 0, y: -18, scale: 0.9 }, { opacity: 1, y: 0, scale: 1, duration: 0.4, ease: "back.out(1.6)" }, 2.15);
+    tl.fromTo("#s03-t2", { opacity: 0, y: -18, scale: 0.9 }, { opacity: 1, y: 0, scale: 1, duration: 0.4, ease: "back.out(1.6)" }, 2.9);
+    tl.fromTo("#s03-t3", { opacity: 0, y: -18, scale: 0.9 }, { opacity: 1, y: 0, scale: 1, duration: 0.4, ease: "back.out(1.6)" }, 3.6);
+
+    // 镜头推近顶部页签区
+    tl.to("#s03-cam", { scale: 2.15, x: 120, y: 222, duration: 0.85, ease: "power2.inOut" }, 3.05);
+    tl.to(".s03-tab", { opacity: 0.35, duration: 0.4 }, 3.9);
+
+    // 甩镜转场
+    tl.to("#s03-cam", { x: -700, scale: 2.3, filter: "blur(12px)", opacity: 0, duration: 0.48, ease: "power3.in" }, 5.68);
+    tl.to(["#s03-h1a", "#s03-h1b", "#s03-eyebrow", "#s03-note"], { opacity: 0, x: -60, filter: "blur(10px)", duration: 0.4, ease: "power2.in" }, 5.75);
+    tl.to(".s03-tab", { opacity: 0, duration: 0.3 }, 5.72);
+    window.__timelines["s03"] = tl;
+  </script>
+</template>

@@ -1,0 +1,2140 @@
+{
+  "version": 1,
+  "historyId": "74e1b74d-e868-4422-a904-97e6a41ae108",
+  "currentRevision": "e7347f10-f314-4fdb-bea8-223d3c8dec1b",
+  "pendingChanges": false,
+  "files": {
+    "AGENTS.md": {
+      "hash": "7aceedd0bf70429a92b51b3574c17287dd1fad5cf5f820bf4bf2807ba6f44fd8",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\7a\\7aceedd0bf70429a92b51b3574c17287dd1fad5cf5f820bf4bf2807ba6f44fd8"
+    },
+    "CLAUDE.md": {
+      "hash": "90a2f8510f7b1bd050abdcb843fd702e4618d17ee3209b92e0406c9c5330b1bc",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\90\\90a2f8510f7b1bd050abdcb843fd702e4618d17ee3209b92e0406c9c5330b1bc"
+    },
+    "assets/audio/s01.wav": {
+      "hash": "3f002f4ac687c6e96d77de5cb698644c337202632caa10e2158f96a3060adb4d",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\3f\\3f002f4ac687c6e96d77de5cb698644c337202632caa10e2158f96a3060adb4d"
+    },
+    "assets/audio/s03.wav": {
+      "hash": "a518b33c28decde4d6731e7b811f417d9d84d39fed1f97f09b0f085a1a5961af",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\a5\\a518b33c28decde4d6731e7b811f417d9d84d39fed1f97f09b0f085a1a5961af"
+    },
+    "assets/captions.srt": {
+      "hash": "9cdf08b4ce75d5fe2adc0fb498a38318c501f1a491c0a8d64f6c0a8f5c6d62ad",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\9c\\9cdf08b4ce75d5fe2adc0fb498a38318c501f1a491c0a8d64f6c0a8f5c6d62ad"
+    },
+    "assets/fonts/misans/MiSans-Bold.0173492904cb8c7c.44.woff2": {
+      "hash": "0173492904cb8c7c874deb6f8e692f52a3681a5e156848bd68d31e95f4a0bd24",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\01\\0173492904cb8c7c874deb6f8e692f52a3681a5e156848bd68d31e95f4a0bd24"
+    },
+    "assets/fonts/misans/MiSans-Bold.0838f1272c22893b.45.woff2": {
+      "hash": "0838f1272c22893b6bb5de6c756b353d9c59a95fcbce7225527db621f8fdf56e",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\08\\0838f1272c22893b6bb5de6c756b353d9c59a95fcbce7225527db621f8fdf56e"
+    },
+    "assets/fonts/misans/MiSans-Bold.09e6c9e542dc07a6.47.woff2": {
+      "hash": "09e6c9e542dc07a6afda6959cba2a8657c6940e2294abca4066a396abb265a50",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\09\\09e6c9e542dc07a6afda6959cba2a8657c6940e2294abca4066a396abb265a50"
+    },
+    "assets/fonts/misans/MiSans-Bold.0a55ca90d235e88c.46.woff2": {
+      "hash": "0a55ca90d235e88c0b56dee158531d8488a14967dbc119a0af2e2b08c3aa1ca4",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\0a\\0a55ca90d235e88c0b56dee158531d8488a14967dbc119a0af2e2b08c3aa1ca4"
+    },
+    "assets/fonts/misans/MiSans-Bold.0b5954e6519c60dd.37.woff2": {
+      "hash": "0b5954e6519c60dd60ad0a13c579d1b605d30d9576dd7ee4e652bc3bd4d778db",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\0b\\0b5954e6519c60dd60ad0a13c579d1b605d30d9576dd7ee4e652bc3bd4d778db"
+    },
+    "assets/fonts/misans/MiSans-Bold.0bdd2d194a607d2a.27.woff2": {
+      "hash": "0bdd2d194a607d2ae996d28124e99f8055316cb62d0a859c6491d913522322e1",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\0b\\0bdd2d194a607d2ae996d28124e99f8055316cb62d0a859c6491d913522322e1"
+    },
+    "assets/fonts/misans/MiSans-Bold.105f73a7e5e84036.26.woff2": {
+      "hash": "105f73a7e5e84036d9aaea9575f2adcf9e90d04920fa9a723f7bd7680c35362e",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\10\\105f73a7e5e84036d9aaea9575f2adcf9e90d04920fa9a723f7bd7680c35362e"
+    },
+    "assets/fonts/misans/MiSans-Bold.1c2c6e843401dbe2.55.woff2": {
+      "hash": "1c2c6e843401dbe2105b1e23f471fd5af0d60dbbb6067a096f976c6b71870917",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\1c\\1c2c6e843401dbe2105b1e23f471fd5af0d60dbbb6067a096f976c6b71870917"
+    },
+    "assets/fonts/misans/MiSans-Bold.1e0c5833949db956.0.woff2": {
+      "hash": "1e0c5833949db9561bbff02720643eece8ddafffde3dfdcfa98fa2a892b98779",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\1e\\1e0c5833949db9561bbff02720643eece8ddafffde3dfdcfa98fa2a892b98779"
+    },
+    "assets/fonts/misans/MiSans-Bold.20763535ca24e7e7.51.woff2": {
+      "hash": "20763535ca24e7e724bb8a3baa85753a74d01381979a519fc812fab9fe902b73",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\20\\20763535ca24e7e724bb8a3baa85753a74d01381979a519fc812fab9fe902b73"
+    },
+    "assets/fonts/misans/MiSans-Bold.2870bf0d73df54c2.29.woff2": {
+      "hash": "2870bf0d73df54c2661b39665474459e7c8687c4fcb6f75578f421582a6b7728",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\28\\2870bf0d73df54c2661b39665474459e7c8687c4fcb6f75578f421582a6b7728"
+    },
+    "assets/fonts/misans/MiSans-Bold.345683fb301e49cf.36.woff2": {
+      "hash": "345683fb301e49cf84c4326ad84c2d2fd8f1eba9b7b9c31661b9deb60806ead0",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\34\\345683fb301e49cf84c4326ad84c2d2fd8f1eba9b7b9c31661b9deb60806ead0"
+    },
+    "assets/fonts/misans/MiSans-Bold.3792dbc4acf31b29.5.woff2": {
+      "hash": "3792dbc4acf31b29b8c66e1f5e5cc3b532d24273299fadd5051c4ef3a4b99f1b",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\37\\3792dbc4acf31b29b8c66e1f5e5cc3b532d24273299fadd5051c4ef3a4b99f1b"
+    },
+    "assets/fonts/misans/MiSans-Bold.37cbce9bf8ee4737.13.woff2": {
+      "hash": "37cbce9bf8ee473785d4f8644cff3f12a99fa404750a500cff570b963419d3b5",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\37\\37cbce9bf8ee473785d4f8644cff3f12a99fa404750a500cff570b963419d3b5"
+    },
+    "assets/fonts/misans/MiSans-Bold.3f49e4913d8a0beb.38.woff2": {
+      "hash": "3f49e4913d8a0bebaa776b1218f56a83252a7da587309fdf5f76b30235ab94d5",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\3f\\3f49e4913d8a0bebaa776b1218f56a83252a7da587309fdf5f76b30235ab94d5"
+    },
+    "assets/fonts/misans/MiSans-Bold.42ca20700da24c95.22.woff2": {
+      "hash": "42ca20700da24c95de1e736f9613fd53f9cce67b983daafde9bbef8ce64040c3",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\42\\42ca20700da24c95de1e736f9613fd53f9cce67b983daafde9bbef8ce64040c3"
+    },
+    "assets/fonts/misans/MiSans-Bold.46213edf09994ea9.53.woff2": {
+      "hash": "46213edf09994ea9668002a5ac9e965ff2cf94d54d951e9ba765b36af0bcaa1c",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\46\\46213edf09994ea9668002a5ac9e965ff2cf94d54d951e9ba765b36af0bcaa1c"
+    },
+    "assets/fonts/misans/MiSans-Bold.57d0ab0722367f6e.15.woff2": {
+      "hash": "57d0ab0722367f6e14ca6d78fdaeca5ac2e0a90210b3781e76ab860cdc3bcec9",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\57\\57d0ab0722367f6e14ca6d78fdaeca5ac2e0a90210b3781e76ab860cdc3bcec9"
+    },
+    "assets/fonts/misans/MiSans-Bold.5a754d6838ac9b69.17.woff2": {
+      "hash": "5a754d6838ac9b6913ae80b976747d5b3ea312719f4dfa96093383e0de3c1101",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\5a\\5a754d6838ac9b6913ae80b976747d5b3ea312719f4dfa96093383e0de3c1101"
+    },
+    "assets/fonts/misans/MiSans-Bold.60e4596284c75c8d.32.woff2": {
+      "hash": "60e4596284c75c8df04b478d61595bfebccad547d4bccfe8bcb7e6da58c04a69",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\60\\60e4596284c75c8df04b478d61595bfebccad547d4bccfe8bcb7e6da58c04a69"
+    },
+    "assets/fonts/misans/MiSans-Bold.61c9d3b2cb384d1f.39.woff2": {
+      "hash": "61c9d3b2cb384d1f8119b72b1f95a87ef19d0eb5211f359b91315db2d95f78e4",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\61\\61c9d3b2cb384d1f8119b72b1f95a87ef19d0eb5211f359b91315db2d95f78e4"
+    },
+    "assets/fonts/misans/MiSans-Bold.65204609c1a42e14.11.woff2": {
+      "hash": "65204609c1a42e14e74d2840a8e3e65e15be8fd3351233ad1388bf3da020c162",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\65\\65204609c1a42e14e74d2840a8e3e65e15be8fd3351233ad1388bf3da020c162"
+    },
+    "assets/fonts/misans/MiSans-Bold.679497e1d9f4e060.2.woff2": {
+      "hash": "679497e1d9f4e0607a21c616796b153c6119489611f51f5d224699d5641bd5ca",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\67\\679497e1d9f4e0607a21c616796b153c6119489611f51f5d224699d5641bd5ca"
+    },
+    "assets/fonts/misans/MiSans-Bold.6ab78e2b7c36790c.4.woff2": {
+      "hash": "6ab78e2b7c36790c1d74c44af074ad3981cc8f8387c9a31d95639aa36780d7a1",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\6a\\6ab78e2b7c36790c1d74c44af074ad3981cc8f8387c9a31d95639aa36780d7a1"
+    },
+    "assets/fonts/misans/MiSans-Bold.6c3f30a5cad6b870.1.woff2": {
+      "hash": "6c3f30a5cad6b870feee07c6121510e23e104cf0348dee6ed7505b30d97ee313",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\6c\\6c3f30a5cad6b870feee07c6121510e23e104cf0348dee6ed7505b30d97ee313"
+    },
+    "assets/fonts/misans/MiSans-Bold.75c73c9c3ae57be7.6.woff2": {
+      "hash": "75c73c9c3ae57be72c288f5aef98502b39acf07aa2b6f69563397529ada831bc",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\75\\75c73c9c3ae57be72c288f5aef98502b39acf07aa2b6f69563397529ada831bc"
+    },
+    "assets/fonts/misans/MiSans-Bold.7a2ad5e6e9aed15f.21.woff2": {
+      "hash": "7a2ad5e6e9aed15f65f02dcf237908857b5dce27004145a3d57af9cf1bff3e83",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\7a\\7a2ad5e6e9aed15f65f02dcf237908857b5dce27004145a3d57af9cf1bff3e83"
+    },
+    "assets/fonts/misans/MiSans-Bold.7ead67ef41892acd.7.woff2": {
+      "hash": "7ead67ef41892acd8b5f685d2763ba0bafdc9fcd4ee33af13baea17c4158fb52",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\7e\\7ead67ef41892acd8b5f685d2763ba0bafdc9fcd4ee33af13baea17c4158fb52"
+    },
+    "assets/fonts/misans/MiSans-Bold.82957aa5ab13a39e.34.woff2": {
+      "hash": "82957aa5ab13a39ef5040368feb2b3b1c6177b76136e8eddd2bce74412df4f2a",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\82\\82957aa5ab13a39ef5040368feb2b3b1c6177b76136e8eddd2bce74412df4f2a"
+    },
+    "assets/fonts/misans/MiSans-Bold.83d7b865b18862e5.10.woff2": {
+      "hash": "83d7b865b18862e5c75f76d58ba6bc40773e469b3c4e682a744e498aa0957555",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\83\\83d7b865b18862e5c75f76d58ba6bc40773e469b3c4e682a744e498aa0957555"
+    },
+    "assets/fonts/misans/MiSans-Bold.8584a38e2ff8ee23.40.woff2": {
+      "hash": "8584a38e2ff8ee23f070f6a029fcff9c9cd32b6fc6462b501b932b413e3bb869",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\85\\8584a38e2ff8ee23f070f6a029fcff9c9cd32b6fc6462b501b932b413e3bb869"
+    },
+    "assets/fonts/misans/MiSans-Bold.913101f95108cd9f.41.woff2": {
+      "hash": "913101f95108cd9fa8efd0248d403102c3ca70d9d537fa8b2a8be3250c68883d",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\91\\913101f95108cd9fa8efd0248d403102c3ca70d9d537fa8b2a8be3250c68883d"
+    },
+    "assets/fonts/misans/MiSans-Bold.916793e42956ad39.16.woff2": {
+      "hash": "916793e42956ad39888edfe97a3dd5eef6626f9ea93092f298392c782d69f15b",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\91\\916793e42956ad39888edfe97a3dd5eef6626f9ea93092f298392c782d69f15b"
+    },
+    "assets/fonts/misans/MiSans-Bold.971af655da9b06aa.25.woff2": {
+      "hash": "971af655da9b06aa54d8d99d7307640cdfcd51ca26cccfbba05dbdbde543869d",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\97\\971af655da9b06aa54d8d99d7307640cdfcd51ca26cccfbba05dbdbde543869d"
+    },
+    "assets/fonts/misans/MiSans-Bold.9bd050f75171c579.28.woff2": {
+      "hash": "9bd050f75171c5798e1cd4f1fb39deae3d5292f2227f4587db7f1ec25cc26130",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\9b\\9bd050f75171c5798e1cd4f1fb39deae3d5292f2227f4587db7f1ec25cc26130"
+    },
+    "assets/fonts/misans/MiSans-Bold.9c1bdf7de832ecee.48.woff2": {
+      "hash": "9c1bdf7de832ecee3cb073031a4f40527aac27286d6ff456559871747f1fc9ad",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\9c\\9c1bdf7de832ecee3cb073031a4f40527aac27286d6ff456559871747f1fc9ad"
+    },
+    "assets/fonts/misans/MiSans-Bold.9e12e1e252bd4626.19.woff2": {
+      "hash": "9e12e1e252bd46266bc7c4f83898187e7db532efacb8148b8c9267645116cfa5",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\9e\\9e12e1e252bd46266bc7c4f83898187e7db532efacb8148b8c9267645116cfa5"
+    },
+    "assets/fonts/misans/MiSans-Bold.9ea80a1662165871.52.woff2": {
+      "hash": "9ea80a1662165871b67de82af4014d61230543e3761ec728a869647f8b748503",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\9e\\9ea80a1662165871b67de82af4014d61230543e3761ec728a869647f8b748503"
+    },
+    "assets/fonts/misans/MiSans-Bold.a083b12a93690ad0.30.woff2": {
+      "hash": "a083b12a93690ad009ba4eb7e1347f537079f81e78fbd8ecbf9ed45a4b53434c",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\a0\\a083b12a93690ad009ba4eb7e1347f537079f81e78fbd8ecbf9ed45a4b53434c"
+    },
+    "assets/fonts/misans/MiSans-Bold.a41cbe69940ee3ae.9.woff2": {
+      "hash": "a41cbe69940ee3aec8eef08034889c25aa5044b6d502c8388287534358069d41",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\a4\\a41cbe69940ee3aec8eef08034889c25aa5044b6d502c8388287534358069d41"
+    },
+    "assets/fonts/misans/MiSans-Bold.a79cdf34893255bc.14.woff2": {
+      "hash": "a79cdf34893255bcb30f7832026a161ebbda9855b8bee2d7f84591680e60d940",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\a7\\a79cdf34893255bcb30f7832026a161ebbda9855b8bee2d7f84591680e60d940"
+    },
+    "assets/fonts/misans/MiSans-Bold.a87b693bcc61eea9.20.woff2": {
+      "hash": "a87b693bcc61eea9c3e8749863fb5d6e886d57fadc7b8a292adc8eda4862fd9a",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\a8\\a87b693bcc61eea9c3e8749863fb5d6e886d57fadc7b8a292adc8eda4862fd9a"
+    },
+    "assets/fonts/misans/MiSans-Bold.ab5d35052d550464.33.woff2": {
+      "hash": "ab5d35052d55046423fefb97af2decc5f17b0758d53aee38968822e6c4c050e7",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\ab\\ab5d35052d55046423fefb97af2decc5f17b0758d53aee38968822e6c4c050e7"
+    },
+    "assets/fonts/misans/MiSans-Bold.b61be01bc47cc61f.8.woff2": {
+      "hash": "b61be01bc47cc61f77d90b8ce18313af92e9d1e1410adcb48c32cb079efeed1c",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\b6\\b61be01bc47cc61f77d90b8ce18313af92e9d1e1410adcb48c32cb079efeed1c"
+    },
+    "assets/fonts/misans/MiSans-Bold.b8cac48f3d64fbb5.18.woff2": {
+      "hash": "b8cac48f3d64fbb5a33d1b0356632e6f0acded0eba70260f1253fb7575cda0b9",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\b8\\b8cac48f3d64fbb5a33d1b0356632e6f0acded0eba70260f1253fb7575cda0b9"
+    },
+    "assets/fonts/misans/MiSans-Bold.b94e5a47935772a0.42.woff2": {
+      "hash": "b94e5a47935772a06a24f029fc73466cc792a1a9608f833d69f7431bfb039f17",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\b9\\b94e5a47935772a06a24f029fc73466cc792a1a9608f833d69f7431bfb039f17"
+    },
+    "assets/fonts/misans/MiSans-Bold.bc63788bae86cb3a.54.woff2": {
+      "hash": "bc63788bae86cb3a7f3648fb1d7493999360de1912dfcf4abdcac248d1c7da46",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\bc\\bc63788bae86cb3a7f3648fb1d7493999360de1912dfcf4abdcac248d1c7da46"
+    },
+    "assets/fonts/misans/MiSans-Bold.de0eedb0cfc8a017.31.woff2": {
+      "hash": "de0eedb0cfc8a01719c6a3e3989aa3afa62ab388a42710ece54e53379e438a47",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\de\\de0eedb0cfc8a01719c6a3e3989aa3afa62ab388a42710ece54e53379e438a47"
+    },
+    "assets/fonts/misans/MiSans-Bold.e7e53cdb1a251de9.12.woff2": {
+      "hash": "e7e53cdb1a251de9d0b6abd211f5aa5489bafa896d48b21591274f108ec49910",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\e7\\e7e53cdb1a251de9d0b6abd211f5aa5489bafa896d48b21591274f108ec49910"
+    },
+    "assets/fonts/misans/MiSans-Bold.e7ef468eafebe806.23.woff2": {
+      "hash": "e7ef468eafebe8069742a5899dacf7a8289ef94a37fd080f34cb389f18ee2ae0",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\e7\\e7ef468eafebe8069742a5899dacf7a8289ef94a37fd080f34cb389f18ee2ae0"
+    },
+    "assets/fonts/misans/MiSans-Bold.ea4afdad06d2ae55.3.woff2": {
+      "hash": "ea4afdad06d2ae55145c8dc32b118ce82123796983ddf23accd7493508d9d025",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\ea\\ea4afdad06d2ae55145c8dc32b118ce82123796983ddf23accd7493508d9d025"
+    },
+    "assets/fonts/misans/MiSans-Bold.f0b7c78ce287822e.24.woff2": {
+      "hash": "f0b7c78ce287822e769eea37794a96e5270085a757d57eca6dc459268ce2f719",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\f0\\f0b7c78ce287822e769eea37794a96e5270085a757d57eca6dc459268ce2f719"
+    },
+    "assets/fonts/misans/MiSans-Bold.f2033be606574114.43.woff2": {
+      "hash": "f2033be6065741148c76153097f709c79876fec0f0d56942f03add1242dcebea",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\f2\\f2033be6065741148c76153097f709c79876fec0f0d56942f03add1242dcebea"
+    },
+    "assets/fonts/misans/MiSans-Bold.f61ec624ca2cc566.35.woff2": {
+      "hash": "f61ec624ca2cc566a55158c316416fa2f626f6c31629f032bfc99b5240f9fb40",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\f6\\f61ec624ca2cc566a55158c316416fa2f626f6c31629f032bfc99b5240f9fb40"
+    },
+    "assets/fonts/misans/MiSans-Bold.f72da38d414c9137.49.woff2": {
+      "hash": "f72da38d414c91377a9f14a35d957d72dda24280be96f59c0aff280411955338",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\f7\\f72da38d414c91377a9f14a35d957d72dda24280be96f59c0aff280411955338"
+    },
+    "assets/fonts/misans/MiSans-Bold.fad4c86513c64b57.50.woff2": {
+      "hash": "fad4c86513c64b57fa73dfddc940fe0d31706f6a1c63656456c265158938d7da",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\fa\\fad4c86513c64b57fa73dfddc940fe0d31706f6a1c63656456c265158938d7da"
+    },
+    "assets/fonts/misans/MiSans-Heavy.00029651508384cb.50.woff2": {
+      "hash": "00029651508384cbc9f43f3c325a7aa63b59911e3132b89100de5b1fab705e1f",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\00\\00029651508384cbc9f43f3c325a7aa63b59911e3132b89100de5b1fab705e1f"
+    },
+    "assets/fonts/misans/MiSans-Heavy.01aaeec0af264689.17.woff2": {
+      "hash": "01aaeec0af264689a01049d82ae5870a377205e5f4d3c77c338c4a2523ea6c12",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\01\\01aaeec0af264689a01049d82ae5870a377205e5f4d3c77c338c4a2523ea6c12"
+    },
+    "assets/fonts/misans/MiSans-Heavy.05071de78075457c.44.woff2": {
+      "hash": "05071de78075457c8dfc628f357a1601f8dd1dad7cab9210bfaa18ae93faccba",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\05\\05071de78075457c8dfc628f357a1601f8dd1dad7cab9210bfaa18ae93faccba"
+    },
+    "assets/fonts/misans/MiSans-Heavy.0a21eaf5eed62f53.47.woff2": {
+      "hash": "0a21eaf5eed62f53309f000a5d3808e0b0b3b88493ff193e8e9c7b03b531df64",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\0a\\0a21eaf5eed62f53309f000a5d3808e0b0b3b88493ff193e8e9c7b03b531df64"
+    },
+    "assets/fonts/misans/MiSans-Heavy.0f3819eea8908406.48.woff2": {
+      "hash": "0f3819eea8908406a381d30151783cc0471709c0dc5b1fd981aa426b6a433d4e",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\0f\\0f3819eea8908406a381d30151783cc0471709c0dc5b1fd981aa426b6a433d4e"
+    },
+    "assets/fonts/misans/MiSans-Heavy.1237f30a667bf5e1.51.woff2": {
+      "hash": "1237f30a667bf5e18aedc967e8ee2dc548287a532d11b0bcd94fb9bb948aa518",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\12\\1237f30a667bf5e18aedc967e8ee2dc548287a532d11b0bcd94fb9bb948aa518"
+    },
+    "assets/fonts/misans/MiSans-Heavy.1491c0517eb4850f.46.woff2": {
+      "hash": "1491c0517eb4850fb3e01101c2cf0c0582f7f8cd234684f953903e4913b069e0",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\14\\1491c0517eb4850fb3e01101c2cf0c0582f7f8cd234684f953903e4913b069e0"
+    },
+    "assets/fonts/misans/MiSans-Heavy.179bd4957f99d191.33.woff2": {
+      "hash": "179bd4957f99d1915354cdce725895e3ad8a6648b34895dde66b5a6daddbe973",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\17\\179bd4957f99d1915354cdce725895e3ad8a6648b34895dde66b5a6daddbe973"
+    },
+    "assets/fonts/misans/MiSans-Heavy.1892e793014b0877.30.woff2": {
+      "hash": "1892e793014b0877df3ce40211889ddba65489a2f6d8ce4dcd9f51e90a266143",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\18\\1892e793014b0877df3ce40211889ddba65489a2f6d8ce4dcd9f51e90a266143"
+    },
+    "assets/fonts/misans/MiSans-Heavy.1dce8f83b2949123.9.woff2": {
+      "hash": "1dce8f83b2949123680d2a4f868d725ba6631d5c393a19335565da5860a3107d",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\1d\\1dce8f83b2949123680d2a4f868d725ba6631d5c393a19335565da5860a3107d"
+    },
+    "assets/fonts/misans/MiSans-Heavy.210748158f1821d2.0.woff2": {
+      "hash": "210748158f1821d2679d03925a15055d30efdfa5ff50357fbc23a70dcd5486a1",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\21\\210748158f1821d2679d03925a15055d30efdfa5ff50357fbc23a70dcd5486a1"
+    },
+    "assets/fonts/misans/MiSans-Heavy.2278686bc50f3fb0.16.woff2": {
+      "hash": "2278686bc50f3fb0d6ffca2a0c09920182dfb41aa1dcef609b7c18f1cc81e8ac",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\22\\2278686bc50f3fb0d6ffca2a0c09920182dfb41aa1dcef609b7c18f1cc81e8ac"
+    },
+    "assets/fonts/misans/MiSans-Heavy.2ebe1e9c6d72cddf.21.woff2": {
+      "hash": "2ebe1e9c6d72cddf759f45b8c2923c7bd0a2b993b8ca5d4bc53bbb1c4ec27f57",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\2e\\2ebe1e9c6d72cddf759f45b8c2923c7bd0a2b993b8ca5d4bc53bbb1c4ec27f57"
+    },
+    "assets/fonts/misans/MiSans-Heavy.3ec63ed6e5b70de0.55.woff2": {
+      "hash": "3ec63ed6e5b70de03f028148c0c0b2344c2c5363e274fcc1e929c395604e2848",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\3e\\3ec63ed6e5b70de03f028148c0c0b2344c2c5363e274fcc1e929c395604e2848"
+    },
+    "assets/fonts/misans/MiSans-Heavy.3ff3acf0ed49cb8e.43.woff2": {
+      "hash": "3ff3acf0ed49cb8ee876877cfe27fc65394f4fc7579de1ce97fed63f1fc073a2",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\3f\\3ff3acf0ed49cb8ee876877cfe27fc65394f4fc7579de1ce97fed63f1fc073a2"
+    },
+    "assets/fonts/misans/MiSans-Heavy.41a38fc5bd71da9a.3.woff2": {
+      "hash": "41a38fc5bd71da9a9edcb26998a6c541512e525d7f254583f7a8415755320513",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\41\\41a38fc5bd71da9a9edcb26998a6c541512e525d7f254583f7a8415755320513"
+    },
+    "assets/fonts/misans/MiSans-Heavy.4d60ec74e3a82d02.28.woff2": {
+      "hash": "4d60ec74e3a82d021247461365958d74246487ceed37f4a2426211debbd8c38a",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\4d\\4d60ec74e3a82d021247461365958d74246487ceed37f4a2426211debbd8c38a"
+    },
+    "assets/fonts/misans/MiSans-Heavy.5412a4670cb3e8d2.11.woff2": {
+      "hash": "5412a4670cb3e8d21b683117641005ea4c08267ba4cbe3794aa4b50adea27237",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\54\\5412a4670cb3e8d21b683117641005ea4c08267ba4cbe3794aa4b50adea27237"
+    },
+    "assets/fonts/misans/MiSans-Heavy.5837cd242aef69ae.53.woff2": {
+      "hash": "5837cd242aef69aea3bd2f8fda098ba0217b5c46dac12c074986949b025a7368",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\58\\5837cd242aef69aea3bd2f8fda098ba0217b5c46dac12c074986949b025a7368"
+    },
+    "assets/fonts/misans/MiSans-Heavy.5ac1fd84d7e87849.26.woff2": {
+      "hash": "5ac1fd84d7e8784931246c948eae677705ca86d1f50838586abd0e388080798d",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\5a\\5ac1fd84d7e8784931246c948eae677705ca86d1f50838586abd0e388080798d"
+    },
+    "assets/fonts/misans/MiSans-Heavy.6c3fc8810eb5c2bb.32.woff2": {
+      "hash": "6c3fc8810eb5c2bbdbb528f3ba4f19b26954d04684c463a33fee7967c2559ae3",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\6c\\6c3fc8810eb5c2bbdbb528f3ba4f19b26954d04684c463a33fee7967c2559ae3"
+    },
+    "assets/fonts/misans/MiSans-Heavy.70482d9b24c4262f.38.woff2": {
+      "hash": "70482d9b24c4262fe4abae97e807c1681c54992b21308b8df5cfeade7519dd2b",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\70\\70482d9b24c4262fe4abae97e807c1681c54992b21308b8df5cfeade7519dd2b"
+    },
+    "assets/fonts/misans/MiSans-Heavy.79114e4c761afc1d.40.woff2": {
+      "hash": "79114e4c761afc1d6592fd54625ee81c0a4bcc8be8b9e4819ffad6f49a6b66db",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\79\\79114e4c761afc1d6592fd54625ee81c0a4bcc8be8b9e4819ffad6f49a6b66db"
+    },
+    "assets/fonts/misans/MiSans-Heavy.795cbaa68afd70b8.5.woff2": {
+      "hash": "795cbaa68afd70b8453dbca444d990cc2b67b1df12bbf7129fff555171e33841",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\79\\795cbaa68afd70b8453dbca444d990cc2b67b1df12bbf7129fff555171e33841"
+    },
+    "assets/fonts/misans/MiSans-Heavy.83db06616a0e0b18.1.woff2": {
+      "hash": "83db06616a0e0b18eb8e0d8c2183e7b1bdc8528771481fc89d4d954a4c818daf",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\83\\83db06616a0e0b18eb8e0d8c2183e7b1bdc8528771481fc89d4d954a4c818daf"
+    },
+    "assets/fonts/misans/MiSans-Heavy.83f37f8fcc53a728.31.woff2": {
+      "hash": "83f37f8fcc53a7287437c01ccaa4744a599b97a77aad623da891d5faff3dfb2b",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\83\\83f37f8fcc53a7287437c01ccaa4744a599b97a77aad623da891d5faff3dfb2b"
+    },
+    "assets/fonts/misans/MiSans-Heavy.8cbb74c3cb3b9002.14.woff2": {
+      "hash": "8cbb74c3cb3b9002646c1c8e83830608d6a203ffaa6ce0243c21fcdf3de7537c",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\8c\\8cbb74c3cb3b9002646c1c8e83830608d6a203ffaa6ce0243c21fcdf3de7537c"
+    },
+    "assets/fonts/misans/MiSans-Heavy.9469a3c0018a7d46.52.woff2": {
+      "hash": "9469a3c0018a7d46c0fac5f5c9f167b40cb57bafda865b474f4132b67486b1e7",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\94\\9469a3c0018a7d46c0fac5f5c9f167b40cb57bafda865b474f4132b67486b1e7"
+    },
+    "assets/fonts/misans/MiSans-Heavy.99281541486ddc71.36.woff2": {
+      "hash": "99281541486ddc71b9bcde191b2d4513dcb22e4ffc90cf91ae7eef6f538a034a",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\99\\99281541486ddc71b9bcde191b2d4513dcb22e4ffc90cf91ae7eef6f538a034a"
+    },
+    "assets/fonts/misans/MiSans-Heavy.9ee4cc05458eb53a.45.woff2": {
+      "hash": "9ee4cc05458eb53ad4ee15484394c8591b9f5ca96f1d4747a8789587296a719e",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\9e\\9ee4cc05458eb53ad4ee15484394c8591b9f5ca96f1d4747a8789587296a719e"
+    },
+    "assets/fonts/misans/MiSans-Heavy.a05ad7eacf4666b0.13.woff2": {
+      "hash": "a05ad7eacf4666b0744882d37cf2ddc215fb4c4495f260140d66691983acfc15",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\a0\\a05ad7eacf4666b0744882d37cf2ddc215fb4c4495f260140d66691983acfc15"
+    },
+    "assets/fonts/misans/MiSans-Heavy.a60db69f6501f5ce.22.woff2": {
+      "hash": "a60db69f6501f5ce29d80b19890553fe961c837673ac0cced793ba489792876d",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\a6\\a60db69f6501f5ce29d80b19890553fe961c837673ac0cced793ba489792876d"
+    },
+    "assets/fonts/misans/MiSans-Heavy.aca834cbef3931a0.4.woff2": {
+      "hash": "aca834cbef3931a0fa327bf217f637e9eadd9785f35eb13d1f63679cae24cd3b",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\ac\\aca834cbef3931a0fa327bf217f637e9eadd9785f35eb13d1f63679cae24cd3b"
+    },
+    "assets/fonts/misans/MiSans-Heavy.ad4990511d2c064c.6.woff2": {
+      "hash": "ad4990511d2c064c08c9e2db21e8bcff8937bdd43c26bc9121905e5737dda493",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\ad\\ad4990511d2c064c08c9e2db21e8bcff8937bdd43c26bc9121905e5737dda493"
+    },
+    "assets/fonts/misans/MiSans-Heavy.af22ab6ff24933c8.23.woff2": {
+      "hash": "af22ab6ff24933c8469ee4dc4e5386cf37531ea83cd13326a178c0792472cdc5",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\af\\af22ab6ff24933c8469ee4dc4e5386cf37531ea83cd13326a178c0792472cdc5"
+    },
+    "assets/fonts/misans/MiSans-Heavy.b15383b85e900748.15.woff2": {
+      "hash": "b15383b85e900748303dd98cdad86452ed6678d43f7f68f7c86a29b9826c6f5b",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\b1\\b15383b85e900748303dd98cdad86452ed6678d43f7f68f7c86a29b9826c6f5b"
+    },
+    "assets/fonts/misans/MiSans-Heavy.b46dcc21dba0a951.54.woff2": {
+      "hash": "b46dcc21dba0a95100ab1af5538b00035a965967f2308640f030ae62c9c88414",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\b4\\b46dcc21dba0a95100ab1af5538b00035a965967f2308640f030ae62c9c88414"
+    },
+    "assets/fonts/misans/MiSans-Heavy.bb57a3655bbe1b2e.25.woff2": {
+      "hash": "bb57a3655bbe1b2e6fc0b9cd405963e6afae760ce315ad187292d7400280b0c3",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\bb\\bb57a3655bbe1b2e6fc0b9cd405963e6afae760ce315ad187292d7400280b0c3"
+    },
+    "assets/fonts/misans/MiSans-Heavy.c19e27f0024a404e.27.woff2": {
+      "hash": "c19e27f0024a404e51a67234eb1793476c5ad1d494c5bde3574f6766efdf5415",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\c1\\c19e27f0024a404e51a67234eb1793476c5ad1d494c5bde3574f6766efdf5415"
+    },
+    "assets/fonts/misans/MiSans-Heavy.c8000c7b926c9867.39.woff2": {
+      "hash": "c8000c7b926c9867b7e2cd08269470f8c0b18da5d8ce649477be4e540a39f8c9",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\c8\\c8000c7b926c9867b7e2cd08269470f8c0b18da5d8ce649477be4e540a39f8c9"
+    },
+    "assets/fonts/misans/MiSans-Heavy.ca8ba133a784f9d1.12.woff2": {
+      "hash": "ca8ba133a784f9d189ec022c1a8a789450ce1cb19e6e38dfb29d3338f7590ba9",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\ca\\ca8ba133a784f9d189ec022c1a8a789450ce1cb19e6e38dfb29d3338f7590ba9"
+    },
+    "assets/fonts/misans/MiSans-Heavy.cd25629dae385fdb.2.woff2": {
+      "hash": "cd25629dae385fdb7934922ba624070a1827199eaa0e4c66e3f782431bc922bb",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\cd\\cd25629dae385fdb7934922ba624070a1827199eaa0e4c66e3f782431bc922bb"
+    },
+    "assets/fonts/misans/MiSans-Heavy.cda4b5e368392fff.41.woff2": {
+      "hash": "cda4b5e368392fff211f3c3cdb9cdbec87ace80cc3319c84721fca1ab5a3f4a0",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\cd\\cda4b5e368392fff211f3c3cdb9cdbec87ace80cc3319c84721fca1ab5a3f4a0"
+    },
+    "assets/fonts/misans/MiSans-Heavy.cf2cb98c0529156d.34.woff2": {
+      "hash": "cf2cb98c0529156da1ba050f2e8524c37b473cc059d68cd710150f50af0fb6ee",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\cf\\cf2cb98c0529156da1ba050f2e8524c37b473cc059d68cd710150f50af0fb6ee"
+    },
+    "assets/fonts/misans/MiSans-Heavy.d7acdc984fff62fd.24.woff2": {
+      "hash": "d7acdc984fff62fde6ec453ac50e9653086e2f102e08b8e94645675e858b2be9",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\d7\\d7acdc984fff62fde6ec453ac50e9653086e2f102e08b8e94645675e858b2be9"
+    },
+    "assets/fonts/misans/MiSans-Heavy.dc3cfab83afec6cb.29.woff2": {
+      "hash": "dc3cfab83afec6cb9aa2788b7bc84582531c3fa5dbae15eb50755c06601cba2e",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\dc\\dc3cfab83afec6cb9aa2788b7bc84582531c3fa5dbae15eb50755c06601cba2e"
+    },
+    "assets/fonts/misans/MiSans-Heavy.dfea21da253eba9f.7.woff2": {
+      "hash": "dfea21da253eba9f571ddd35e7317097124eb3652a0c1950fbd6e0884d08bcbe",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\df\\dfea21da253eba9f571ddd35e7317097124eb3652a0c1950fbd6e0884d08bcbe"
+    },
+    "assets/fonts/misans/MiSans-Heavy.e7eebe0d64147568.37.woff2": {
+      "hash": "e7eebe0d6414756828283b4e875d03b3694ebc8fda214e69469e4c45e61521e6",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\e7\\e7eebe0d6414756828283b4e875d03b3694ebc8fda214e69469e4c45e61521e6"
+    },
+    "assets/fonts/misans/MiSans-Heavy.e9277525c0b9290c.10.woff2": {
+      "hash": "e9277525c0b9290c993c024125d5448bf5f17901621ecee15f311ff366e2f0e3",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\e9\\e9277525c0b9290c993c024125d5448bf5f17901621ecee15f311ff366e2f0e3"
+    },
+    "assets/fonts/misans/MiSans-Heavy.e947d8c6c67b7d06.35.woff2": {
+      "hash": "e947d8c6c67b7d06028d92858563ea40ed71df7e3027c16b4f2282fc7fe10486",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\e9\\e947d8c6c67b7d06028d92858563ea40ed71df7e3027c16b4f2282fc7fe10486"
+    },
+    "assets/fonts/misans/MiSans-Heavy.eac5aff06cb8368f.42.woff2": {
+      "hash": "eac5aff06cb8368fce13bce0a92d01d26818ee40f18fe2a77492a8aa4e74fe56",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\ea\\eac5aff06cb8368fce13bce0a92d01d26818ee40f18fe2a77492a8aa4e74fe56"
+    },
+    "assets/fonts/misans/MiSans-Heavy.f2e843d172bbf1a3.20.woff2": {
+      "hash": "f2e843d172bbf1a3205ede5647f950953410a1fe3ca8e0a2aba9974f6667d38a",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\f2\\f2e843d172bbf1a3205ede5647f950953410a1fe3ca8e0a2aba9974f6667d38a"
+    },
+    "assets/fonts/misans/MiSans-Heavy.f6e806e88e299e0e.8.woff2": {
+      "hash": "f6e806e88e299e0e4be6818193005aefff295a85f450af66aa8858439835b75c",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\f6\\f6e806e88e299e0e4be6818193005aefff295a85f450af66aa8858439835b75c"
+    },
+    "assets/fonts/misans/MiSans-Heavy.fbd81cf1b5ed860f.18.woff2": {
+      "hash": "fbd81cf1b5ed860f55e523b12e91ab74a05d2a701806b3859012286ccdb0c804",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\fb\\fbd81cf1b5ed860f55e523b12e91ab74a05d2a701806b3859012286ccdb0c804"
+    },
+    "assets/fonts/misans/MiSans-Heavy.fd3c0a762c081797.49.woff2": {
+      "hash": "fd3c0a762c081797af56c4d30af386ec7d753c9f4373cfe721e54d264b277077",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\fd\\fd3c0a762c081797af56c4d30af386ec7d753c9f4373cfe721e54d264b277077"
+    },
+    "assets/fonts/misans/MiSans-Heavy.ff48a39b0cd6870d.19.woff2": {
+      "hash": "ff48a39b0cd6870d20a38c1f0401e419d6662376f0de36b231f2a4972cb21d95",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\ff\\ff48a39b0cd6870d20a38c1f0401e419d6662376f0de36b231f2a4972cb21d95"
+    },
+    "assets/fonts/misans/MiSans-Medium.08f798afaf10ebd9.43.woff2": {
+      "hash": "08f798afaf10ebd90d86c97eea19ae6aefc58676fd13e2082a75b250be3a3223",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\08\\08f798afaf10ebd90d86c97eea19ae6aefc58676fd13e2082a75b250be3a3223"
+    },
+    "assets/fonts/misans/MiSans-Medium.09f3e1fcd6ddf013.50.woff2": {
+      "hash": "09f3e1fcd6ddf0135e2789e2609dd3d68745915c3e07db61889cf7b99d311c01",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\09\\09f3e1fcd6ddf0135e2789e2609dd3d68745915c3e07db61889cf7b99d311c01"
+    },
+    "assets/fonts/misans/MiSans-Medium.0b83633bce7bff46.52.woff2": {
+      "hash": "0b83633bce7bff46339596942c9d673801c1b5092deacfae89d493b0ffc7331f",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\0b\\0b83633bce7bff46339596942c9d673801c1b5092deacfae89d493b0ffc7331f"
+    },
+    "assets/fonts/misans/MiSans-Medium.0eefd42b1910a45f.42.woff2": {
+      "hash": "0eefd42b1910a45f59bdfaf168e5b4283405f855a291ea4469f25de3c3d9c963",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\0e\\0eefd42b1910a45f59bdfaf168e5b4283405f855a291ea4469f25de3c3d9c963"
+    },
+    "assets/fonts/misans/MiSans-Medium.1448ebc9e24b0f5e.26.woff2": {
+      "hash": "1448ebc9e24b0f5ec1b3140084087785b8e34eb8739877965d9a2ec51b67eaac",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\14\\1448ebc9e24b0f5ec1b3140084087785b8e34eb8739877965d9a2ec51b67eaac"
+    },
+    "assets/fonts/misans/MiSans-Medium.1c9d9641ef58a9de.37.woff2": {
+      "hash": "1c9d9641ef58a9dedf0b2f9630828843208d722f73e3a7d952230eb3e8f8e2d7",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\1c\\1c9d9641ef58a9dedf0b2f9630828843208d722f73e3a7d952230eb3e8f8e2d7"
+    },
+    "assets/fonts/misans/MiSans-Medium.1f911f8f7d7d1f79.30.woff2": {
+      "hash": "1f911f8f7d7d1f793a7ac60448fd661756e9852f9e2ced566885ad3bf7b641bf",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\1f\\1f911f8f7d7d1f793a7ac60448fd661756e9852f9e2ced566885ad3bf7b641bf"
+    },
+    "assets/fonts/misans/MiSans-Medium.25f97b3a95590df4.8.woff2": {
+      "hash": "25f97b3a95590df403a2280b042b93120b433651708738ff0cf482206437c0bd",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\25\\25f97b3a95590df403a2280b042b93120b433651708738ff0cf482206437c0bd"
+    },
+    "assets/fonts/misans/MiSans-Medium.2604dbac18a08b20.47.woff2": {
+      "hash": "2604dbac18a08b208580e531ec370b917453c5980f085c7335ea514b2fbb1bf7",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\26\\2604dbac18a08b208580e531ec370b917453c5980f085c7335ea514b2fbb1bf7"
+    },
+    "assets/fonts/misans/MiSans-Medium.26a7692835846f71.7.woff2": {
+      "hash": "26a7692835846f71b17c7893c1a9c57a06947edd04d633ba4cffbf4ea6b2a993",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\26\\26a7692835846f71b17c7893c1a9c57a06947edd04d633ba4cffbf4ea6b2a993"
+    },
+    "assets/fonts/misans/MiSans-Medium.2c25fa5f1aa333db.55.woff2": {
+      "hash": "2c25fa5f1aa333dbcf6744c59b4d7d123e5b909731148ab554485e497b72cebd",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\2c\\2c25fa5f1aa333dbcf6744c59b4d7d123e5b909731148ab554485e497b72cebd"
+    },
+    "assets/fonts/misans/MiSans-Medium.2f46e95e7a0f6e47.14.woff2": {
+      "hash": "2f46e95e7a0f6e47c0462457aaadc40dc6e4fe10208234b194e4160a5ed6b6bb",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\2f\\2f46e95e7a0f6e47c0462457aaadc40dc6e4fe10208234b194e4160a5ed6b6bb"
+    },
+    "assets/fonts/misans/MiSans-Medium.2f4b1f8c059e6a7e.3.woff2": {
+      "hash": "2f4b1f8c059e6a7e3d0557ecd7d80b07d2a0f11d2944b86776ad559e70868b66",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\2f\\2f4b1f8c059e6a7e3d0557ecd7d80b07d2a0f11d2944b86776ad559e70868b66"
+    },
+    "assets/fonts/misans/MiSans-Medium.302ab74dcc16813f.33.woff2": {
+      "hash": "302ab74dcc16813f2ca1e3742325b9f64dea47e4fd60f10276d29225d5e532db",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\30\\302ab74dcc16813f2ca1e3742325b9f64dea47e4fd60f10276d29225d5e532db"
+    },
+    "assets/fonts/misans/MiSans-Medium.33e04fc845fbb622.6.woff2": {
+      "hash": "33e04fc845fbb622ab8c86379dc2cf97da4f2e845fd025040a9d1a439083c819",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\33\\33e04fc845fbb622ab8c86379dc2cf97da4f2e845fd025040a9d1a439083c819"
+    },
+    "assets/fonts/misans/MiSans-Medium.36c03ab45ef56eec.45.woff2": {
+      "hash": "36c03ab45ef56eec72c60073b30368aaee2c863c2988700a28239c449b5b9da3",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\36\\36c03ab45ef56eec72c60073b30368aaee2c863c2988700a28239c449b5b9da3"
+    },
+    "assets/fonts/misans/MiSans-Medium.397ba9d1e218fe14.21.woff2": {
+      "hash": "397ba9d1e218fe14b6adef5874ea56ed21f2b3e514433255c4a90aba3660f725",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\39\\397ba9d1e218fe14b6adef5874ea56ed21f2b3e514433255c4a90aba3660f725"
+    },
+    "assets/fonts/misans/MiSans-Medium.3ed5057a05dea577.17.woff2": {
+      "hash": "3ed5057a05dea57784a8eec06545d2998a06867c3167c0d3f11b3986f521896f",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\3e\\3ed5057a05dea57784a8eec06545d2998a06867c3167c0d3f11b3986f521896f"
+    },
+    "assets/fonts/misans/MiSans-Medium.4929dfe466c1c426.32.woff2": {
+      "hash": "4929dfe466c1c4266e512fab213473a5753de15585f409f9bfd5d0b17488ed0d",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\49\\4929dfe466c1c4266e512fab213473a5753de15585f409f9bfd5d0b17488ed0d"
+    },
+    "assets/fonts/misans/MiSans-Medium.4c4734c25a99ec8a.41.woff2": {
+      "hash": "4c4734c25a99ec8ae9675ca73c01b8426408ef67c2b8b6022e9d077acda853ec",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\4c\\4c4734c25a99ec8ae9675ca73c01b8426408ef67c2b8b6022e9d077acda853ec"
+    },
+    "assets/fonts/misans/MiSans-Medium.4f73c5ce3258b6cc.9.woff2": {
+      "hash": "4f73c5ce3258b6ccbb40e734bedffdfe2d7063fba922e1f608f388543e93e1a2",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\4f\\4f73c5ce3258b6ccbb40e734bedffdfe2d7063fba922e1f608f388543e93e1a2"
+    },
+    "assets/fonts/misans/MiSans-Medium.5485591a31a07144.38.woff2": {
+      "hash": "5485591a31a07144d6cc8c1aaf0f046456f99851b8768fbbbdfbf190dd8508a8",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\54\\5485591a31a07144d6cc8c1aaf0f046456f99851b8768fbbbdfbf190dd8508a8"
+    },
+    "assets/fonts/misans/MiSans-Medium.58d822d08cd8354e.54.woff2": {
+      "hash": "58d822d08cd8354e72762a95e65f7ba9559be57c6846702d284e53fdfa5ca008",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\58\\58d822d08cd8354e72762a95e65f7ba9559be57c6846702d284e53fdfa5ca008"
+    },
+    "assets/fonts/misans/MiSans-Medium.5b77014cb2dbf50a.29.woff2": {
+      "hash": "5b77014cb2dbf50afdf357d12f7158360207134ab8988be8a2c5c4916b3f52ed",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\5b\\5b77014cb2dbf50afdf357d12f7158360207134ab8988be8a2c5c4916b3f52ed"
+    },
+    "assets/fonts/misans/MiSans-Medium.5cb0ec7fc9523b73.19.woff2": {
+      "hash": "5cb0ec7fc9523b73c4e8413cac56c347c571b3a6217993d33ed921f3f16ebf42",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\5c\\5cb0ec7fc9523b73c4e8413cac56c347c571b3a6217993d33ed921f3f16ebf42"
+    },
+    "assets/fonts/misans/MiSans-Medium.641b702ff502efcf.2.woff2": {
+      "hash": "641b702ff502efcfe9860705f48f05b62eb89321402caf83f800484123203c03",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\64\\641b702ff502efcfe9860705f48f05b62eb89321402caf83f800484123203c03"
+    },
+    "assets/fonts/misans/MiSans-Medium.657ba538dd97a393.11.woff2": {
+      "hash": "657ba538dd97a393c6be3ca2e627a5d92fda77401124aa41f1ef033e13c62d03",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\65\\657ba538dd97a393c6be3ca2e627a5d92fda77401124aa41f1ef033e13c62d03"
+    },
+    "assets/fonts/misans/MiSans-Medium.6f83b29225f4adc7.1.woff2": {
+      "hash": "6f83b29225f4adc71387a46f4367b3cf6860b40297427ef06d504d9763c5bda1",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\6f\\6f83b29225f4adc71387a46f4367b3cf6860b40297427ef06d504d9763c5bda1"
+    },
+    "assets/fonts/misans/MiSans-Medium.702f1dc6b9d51343.15.woff2": {
+      "hash": "702f1dc6b9d51343214e24205d0a971a25304a7fbf7c3607a094dc73580f813e",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\70\\702f1dc6b9d51343214e24205d0a971a25304a7fbf7c3607a094dc73580f813e"
+    },
+    "assets/fonts/misans/MiSans-Medium.71a71101bc7ef243.46.woff2": {
+      "hash": "71a71101bc7ef2439b83271d59265ba2ab17ca2c2914570e80224c7bfcd48394",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\71\\71a71101bc7ef2439b83271d59265ba2ab17ca2c2914570e80224c7bfcd48394"
+    },
+    "assets/fonts/misans/MiSans-Medium.71ca24120f2f9bd3.20.woff2": {
+      "hash": "71ca24120f2f9bd3c53fd4d448c59d373bed0b4241f34c0bfe2ec604478fd6da",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\71\\71ca24120f2f9bd3c53fd4d448c59d373bed0b4241f34c0bfe2ec604478fd6da"
+    },
+    "assets/fonts/misans/MiSans-Medium.73b3f63d00b137c3.12.woff2": {
+      "hash": "73b3f63d00b137c3f7d956cf477d2a40af70e00e8b4e0fc6f51863c2a2e93013",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\73\\73b3f63d00b137c3f7d956cf477d2a40af70e00e8b4e0fc6f51863c2a2e93013"
+    },
+    "assets/fonts/misans/MiSans-Medium.776b5127bdccb6a4.48.woff2": {
+      "hash": "776b5127bdccb6a4d84496dbafc22c2956fa1e7dd065df6c2615fe126b09943e",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\77\\776b5127bdccb6a4d84496dbafc22c2956fa1e7dd065df6c2615fe126b09943e"
+    },
+    "assets/fonts/misans/MiSans-Medium.77e1776345695106.22.woff2": {
+      "hash": "77e177634569510669f8bfbf9a4c57411a9835518b3c34cabdb2012048482421",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\77\\77e177634569510669f8bfbf9a4c57411a9835518b3c34cabdb2012048482421"
+    },
+    "assets/fonts/misans/MiSans-Medium.7827b946c307bff6.53.woff2": {
+      "hash": "7827b946c307bff6720350d32736486636e30f77efb842c9dafd3374c008c5fb",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\78\\7827b946c307bff6720350d32736486636e30f77efb842c9dafd3374c008c5fb"
+    },
+    "assets/fonts/misans/MiSans-Medium.7f3bf324fc0422b4.40.woff2": {
+      "hash": "7f3bf324fc0422b4e5ab4d215a382d86f335543b8c655e1dbe3501dfd6983e42",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\7f\\7f3bf324fc0422b4e5ab4d215a382d86f335543b8c655e1dbe3501dfd6983e42"
+    },
+    "assets/fonts/misans/MiSans-Medium.82e2c956232eb844.16.woff2": {
+      "hash": "82e2c956232eb844e90b99494f1685fdb0be0d49aafe435751a37c604304bc5d",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\82\\82e2c956232eb844e90b99494f1685fdb0be0d49aafe435751a37c604304bc5d"
+    },
+    "assets/fonts/misans/MiSans-Medium.83d7587c123e1fcd.10.woff2": {
+      "hash": "83d7587c123e1fcd13f5a306deaa39e6883428bcc717e31525fd5bdc46f300d1",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\83\\83d7587c123e1fcd13f5a306deaa39e6883428bcc717e31525fd5bdc46f300d1"
+    },
+    "assets/fonts/misans/MiSans-Medium.a78e74b757b9e147.13.woff2": {
+      "hash": "a78e74b757b9e14707465058f6be3ca2707fa7ea86fc906f408a2a42fa3f2ffe",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\a7\\a78e74b757b9e14707465058f6be3ca2707fa7ea86fc906f408a2a42fa3f2ffe"
+    },
+    "assets/fonts/misans/MiSans-Medium.a8b1ad0f8b929b4a.31.woff2": {
+      "hash": "a8b1ad0f8b929b4ab05fff6a82f269cf82d56bd5f960bbe7052c48717c4f5e62",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\a8\\a8b1ad0f8b929b4ab05fff6a82f269cf82d56bd5f960bbe7052c48717c4f5e62"
+    },
+    "assets/fonts/misans/MiSans-Medium.bcae451462f2741d.39.woff2": {
+      "hash": "bcae451462f2741d358fce727f92b58193009c853ca4f6ddfca40fec4c871d94",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\bc\\bcae451462f2741d358fce727f92b58193009c853ca4f6ddfca40fec4c871d94"
+    },
+    "assets/fonts/misans/MiSans-Medium.bcb5a78703134fd8.35.woff2": {
+      "hash": "bcb5a78703134fd808ce5c18be375718750e07077f632445f8021ba82fa9b206",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\bc\\bcb5a78703134fd808ce5c18be375718750e07077f632445f8021ba82fa9b206"
+    },
+    "assets/fonts/misans/MiSans-Medium.c8d44561acbef7eb.27.woff2": {
+      "hash": "c8d44561acbef7ebad348e5d9ca7535b6477defc144f15f14a1f01ab4355a98f",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\c8\\c8d44561acbef7ebad348e5d9ca7535b6477defc144f15f14a1f01ab4355a98f"
+    },
+    "assets/fonts/misans/MiSans-Medium.cc66f9eab319ae91.0.woff2": {
+      "hash": "cc66f9eab319ae91e19d6a01dbe9c36699dfea2c2cb95863ee02b9e75e4f2cd7",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\cc\\cc66f9eab319ae91e19d6a01dbe9c36699dfea2c2cb95863ee02b9e75e4f2cd7"
+    },
+    "assets/fonts/misans/MiSans-Medium.d395c4df9811b072.18.woff2": {
+      "hash": "d395c4df9811b072a948b1cad464fbe339548dd5081130624e75796b6c4ebc79",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\d3\\d395c4df9811b072a948b1cad464fbe339548dd5081130624e75796b6c4ebc79"
+    },
+    "assets/fonts/misans/MiSans-Medium.d92100566d69fcb7.49.woff2": {
+      "hash": "d92100566d69fcb79ad70956d5fc60a7cb52045b43ead81d7bd30b04d82a3cbe",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\d9\\d92100566d69fcb79ad70956d5fc60a7cb52045b43ead81d7bd30b04d82a3cbe"
+    },
+    "assets/fonts/misans/MiSans-Medium.dcb9d2ed2e330f96.5.woff2": {
+      "hash": "dcb9d2ed2e330f9666285a6b193a1086e9af49a8ebff38f45a07dc60652b694b",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\dc\\dcb9d2ed2e330f9666285a6b193a1086e9af49a8ebff38f45a07dc60652b694b"
+    },
+    "assets/fonts/misans/MiSans-Medium.e637aa39bee19da8.51.woff2": {
+      "hash": "e637aa39bee19da81202e3af68149322bb30ab75e0897b60462d9a9120eaeeee",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\e6\\e637aa39bee19da81202e3af68149322bb30ab75e0897b60462d9a9120eaeeee"
+    },
+    "assets/fonts/misans/MiSans-Medium.e8729a0fa0b57921.23.woff2": {
+      "hash": "e8729a0fa0b57921238ea19c50fbca16d59383cc0f1ad50c42876aaf4a19c84c",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\e8\\e8729a0fa0b57921238ea19c50fbca16d59383cc0f1ad50c42876aaf4a19c84c"
+    },
+    "assets/fonts/misans/MiSans-Medium.e92cb3d50c23399e.25.woff2": {
+      "hash": "e92cb3d50c23399ef12108af4a4ad87fee0bcc30f8537228c809bb7cf1ddd536",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\e9\\e92cb3d50c23399ef12108af4a4ad87fee0bcc30f8537228c809bb7cf1ddd536"
+    },
+    "assets/fonts/misans/MiSans-Medium.f3a1d6c66d263013.28.woff2": {
+      "hash": "f3a1d6c66d26301369ef354ed52eb1b486757b63daa2c738d8b68bb42548f7cb",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\f3\\f3a1d6c66d26301369ef354ed52eb1b486757b63daa2c738d8b68bb42548f7cb"
+    },
+    "assets/fonts/misans/MiSans-Medium.f443d26c0b139c83.34.woff2": {
+      "hash": "f443d26c0b139c8395f223815a01544a6a025ca4454c9eb044b676ed15eb3679",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\f4\\f443d26c0b139c8395f223815a01544a6a025ca4454c9eb044b676ed15eb3679"
+    },
+    "assets/fonts/misans/MiSans-Medium.f6b78976e4e390d7.4.woff2": {
+      "hash": "f6b78976e4e390d73144802d422ce9abedf311777be517f54ee97fa1769e9658",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\f6\\f6b78976e4e390d73144802d422ce9abedf311777be517f54ee97fa1769e9658"
+    },
+    "assets/fonts/misans/MiSans-Medium.f6fc2ae5cdc7fba0.24.woff2": {
+      "hash": "f6fc2ae5cdc7fba02820acb958e1aa93aa269c1b9f4af13e28b8a420fa13b0d8",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\f6\\f6fc2ae5cdc7fba02820acb958e1aa93aa269c1b9f4af13e28b8a420fa13b0d8"
+    },
+    "assets/fonts/misans/MiSans-Medium.fad21f3ccde4aa05.44.woff2": {
+      "hash": "fad21f3ccde4aa05d73569a2a5f6d22972a4f7eb08c3621fd9abc7a45f7d4228",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\fa\\fad21f3ccde4aa05d73569a2a5f6d22972a4f7eb08c3621fd9abc7a45f7d4228"
+    },
+    "assets/fonts/misans/MiSans-Medium.fc0cb2372933632d.36.woff2": {
+      "hash": "fc0cb2372933632d4fadfe3e404b444088252f2d44bfd76e85f7b8e802c9d2e1",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\fc\\fc0cb2372933632d4fadfe3e404b444088252f2d44bfd76e85f7b8e802c9d2e1"
+    },
+    "assets/fonts/misans/MiSans-Regular.0095e43f959e4c5b.39.woff2": {
+      "hash": "0095e43f959e4c5b4adc3f6f84ed9e909999f96d6c4d33623bdad2c5508297e5",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\00\\0095e43f959e4c5b4adc3f6f84ed9e909999f96d6c4d33623bdad2c5508297e5"
+    },
+    "assets/fonts/misans/MiSans-Regular.0132fabfa4a6a9d1.20.woff2": {
+      "hash": "0132fabfa4a6a9d160cb227b3892996df291ab507e83ad3b086c041f2ba33d2d",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\01\\0132fabfa4a6a9d160cb227b3892996df291ab507e83ad3b086c041f2ba33d2d"
+    },
+    "assets/fonts/misans/MiSans-Regular.0447cfb0d32cf778.47.woff2": {
+      "hash": "0447cfb0d32cf778bb5bbe9623177014dedd47fcb7d7991fb7678d3d547b0166",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\04\\0447cfb0d32cf778bb5bbe9623177014dedd47fcb7d7991fb7678d3d547b0166"
+    },
+    "assets/fonts/misans/MiSans-Regular.05e17cc425fb41cf.3.woff2": {
+      "hash": "05e17cc425fb41cfa9cdcc2374b15ac7d678f24c34cd15bffb5b123e62a86c10",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\05\\05e17cc425fb41cfa9cdcc2374b15ac7d678f24c34cd15bffb5b123e62a86c10"
+    },
+    "assets/fonts/misans/MiSans-Regular.0a53b86eb24f1093.29.woff2": {
+      "hash": "0a53b86eb24f10932a66cf912c0b56f6213650bce1f6dee04bda86fc0e818cb0",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\0a\\0a53b86eb24f10932a66cf912c0b56f6213650bce1f6dee04bda86fc0e818cb0"
+    },
+    "assets/fonts/misans/MiSans-Regular.0a901584bf2f31ad.37.woff2": {
+      "hash": "0a901584bf2f31adca3d047cd63cd5b298a5a825a404c2484fabfaff4601f7dd",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\0a\\0a901584bf2f31adca3d047cd63cd5b298a5a825a404c2484fabfaff4601f7dd"
+    },
+    "assets/fonts/misans/MiSans-Regular.0aefb3a5edfb69cf.36.woff2": {
+      "hash": "0aefb3a5edfb69cf52f93d79f5420abba40a1393b5d1fb2f9f10deb769ac8293",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\0a\\0aefb3a5edfb69cf52f93d79f5420abba40a1393b5d1fb2f9f10deb769ac8293"
+    },
+    "assets/fonts/misans/MiSans-Regular.0d5b5cf7b7fe73be.42.woff2": {
+      "hash": "0d5b5cf7b7fe73beb76219afc1106a38d9cd0f207fe9e1dab13e10c6bca2539d",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\0d\\0d5b5cf7b7fe73beb76219afc1106a38d9cd0f207fe9e1dab13e10c6bca2539d"
+    },
+    "assets/fonts/misans/MiSans-Regular.1669ab79026209bc.24.woff2": {
+      "hash": "1669ab79026209bc586d8a3587e4224a6b0abec70983bffebc7ce43a894dcc11",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\16\\1669ab79026209bc586d8a3587e4224a6b0abec70983bffebc7ce43a894dcc11"
+    },
+    "assets/fonts/misans/MiSans-Regular.1933d82ba79d4b74.46.woff2": {
+      "hash": "1933d82ba79d4b7463f57f78310e0e0c7a16fb6452f4105c35a9fe00fded0a96",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\19\\1933d82ba79d4b7463f57f78310e0e0c7a16fb6452f4105c35a9fe00fded0a96"
+    },
+    "assets/fonts/misans/MiSans-Regular.1cccfa7a6a65936c.40.woff2": {
+      "hash": "1cccfa7a6a65936c7c876726d688cc4b531b3526de3ee7045ce9dfebb3eef97d",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\1c\\1cccfa7a6a65936c7c876726d688cc4b531b3526de3ee7045ce9dfebb3eef97d"
+    },
+    "assets/fonts/misans/MiSans-Regular.2cdc35ac19a0a9f6.55.woff2": {
+      "hash": "2cdc35ac19a0a9f6113ecbdcfd3657d9322bf48abdf56e43a70293abfc80aac1",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\2c\\2cdc35ac19a0a9f6113ecbdcfd3657d9322bf48abdf56e43a70293abfc80aac1"
+    },
+    "assets/fonts/misans/MiSans-Regular.3a0126f0669fde08.52.woff2": {
+      "hash": "3a0126f0669fde08f361b36fcc56eaba7e2408d8f69974e7d8fad50ee607731a",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\3a\\3a0126f0669fde08f361b36fcc56eaba7e2408d8f69974e7d8fad50ee607731a"
+    },
+    "assets/fonts/misans/MiSans-Regular.3a6e471c7bda67a3.0.woff2": {
+      "hash": "3a6e471c7bda67a3f0395d0e33421e2aa12304b4cb966fcab14ef03c6531615a",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\3a\\3a6e471c7bda67a3f0395d0e33421e2aa12304b4cb966fcab14ef03c6531615a"
+    },
+    "assets/fonts/misans/MiSans-Regular.41cc4c745820e5f6.5.woff2": {
+      "hash": "41cc4c745820e5f6db35a81df5f454b3512dd96fd896ffcc9e27b221b316b0aa",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\41\\41cc4c745820e5f6db35a81df5f454b3512dd96fd896ffcc9e27b221b316b0aa"
+    },
+    "assets/fonts/misans/MiSans-Regular.4255830dff41a2b8.7.woff2": {
+      "hash": "4255830dff41a2b8b162668961ef870ff165c2483243f9d1bcc476906ce37f35",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\42\\4255830dff41a2b8b162668961ef870ff165c2483243f9d1bcc476906ce37f35"
+    },
+    "assets/fonts/misans/MiSans-Regular.484842eb1c3e54a4.28.woff2": {
+      "hash": "484842eb1c3e54a4f447bddcfe597bb7e03f1806212a634944bd4eb67d0872ed",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\48\\484842eb1c3e54a4f447bddcfe597bb7e03f1806212a634944bd4eb67d0872ed"
+    },
+    "assets/fonts/misans/MiSans-Regular.559cdea23f826be0.9.woff2": {
+      "hash": "559cdea23f826be0afb0d6e55e8a6744a3829259ad26347e31140a79ed9264e0",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\55\\559cdea23f826be0afb0d6e55e8a6744a3829259ad26347e31140a79ed9264e0"
+    },
+    "assets/fonts/misans/MiSans-Regular.5d2e37455ec7108d.35.woff2": {
+      "hash": "5d2e37455ec7108da4855f897a64ad051578bb31e465d9132bddd37564947c53",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\5d\\5d2e37455ec7108da4855f897a64ad051578bb31e465d9132bddd37564947c53"
+    },
+    "assets/fonts/misans/MiSans-Regular.62e1914a09334971.19.woff2": {
+      "hash": "62e1914a09334971d33f4cd1826b753ee4b7718ed2e25abd8145b4354a2198cf",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\62\\62e1914a09334971d33f4cd1826b753ee4b7718ed2e25abd8145b4354a2198cf"
+    },
+    "assets/fonts/misans/MiSans-Regular.6451d88f7a6f5ac3.11.woff2": {
+      "hash": "6451d88f7a6f5ac3bec7d7bff762edc60c71f149143faae07e36f5c6cd1fe44f",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\64\\6451d88f7a6f5ac3bec7d7bff762edc60c71f149143faae07e36f5c6cd1fe44f"
+    },
+    "assets/fonts/misans/MiSans-Regular.6480842ae99438de.26.woff2": {
+      "hash": "6480842ae99438decb80e7b56a9abd223f0f6b6b4723d142f71e487221055b5b",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\64\\6480842ae99438decb80e7b56a9abd223f0f6b6b4723d142f71e487221055b5b"
+    },
+    "assets/fonts/misans/MiSans-Regular.665fe5dad64295f4.4.woff2": {
+      "hash": "665fe5dad64295f4123212b3ce82f978afb89516f42706c7f8f0f48a7f08cc39",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\66\\665fe5dad64295f4123212b3ce82f978afb89516f42706c7f8f0f48a7f08cc39"
+    },
+    "assets/fonts/misans/MiSans-Regular.6666b2b33c45cd77.25.woff2": {
+      "hash": "6666b2b33c45cd776153fe63dfee068bd029b673eb6d7a432a11c22f35fc771b",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\66\\6666b2b33c45cd776153fe63dfee068bd029b673eb6d7a432a11c22f35fc771b"
+    },
+    "assets/fonts/misans/MiSans-Regular.66e97edcea8d7cea.17.woff2": {
+      "hash": "66e97edcea8d7cea8a834a41d5d4ce8e0b156c102a7e2c8ffc12768d46585280",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\66\\66e97edcea8d7cea8a834a41d5d4ce8e0b156c102a7e2c8ffc12768d46585280"
+    },
+    "assets/fonts/misans/MiSans-Regular.69bb61c17033c07d.38.woff2": {
+      "hash": "69bb61c17033c07d539e78760398355dfc14da908329ccd74e2c56aace5a2298",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\69\\69bb61c17033c07d539e78760398355dfc14da908329ccd74e2c56aace5a2298"
+    },
+    "assets/fonts/misans/MiSans-Regular.71975ee0d4e977eb.2.woff2": {
+      "hash": "71975ee0d4e977eb00a767893ab7d77a690ad36f865a771962a7ef691394a9a6",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\71\\71975ee0d4e977eb00a767893ab7d77a690ad36f865a771962a7ef691394a9a6"
+    },
+    "assets/fonts/misans/MiSans-Regular.849a17e23a8dd164.10.woff2": {
+      "hash": "849a17e23a8dd16478d3f331201723ec208cb155f4d4429b2f6a4b4b01e7ef15",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\84\\849a17e23a8dd16478d3f331201723ec208cb155f4d4429b2f6a4b4b01e7ef15"
+    },
+    "assets/fonts/misans/MiSans-Regular.8ef261b47c5c19b0.49.woff2": {
+      "hash": "8ef261b47c5c19b00826700b45e8082e825cb7755b16e723003f8eab16527fa5",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\8e\\8ef261b47c5c19b00826700b45e8082e825cb7755b16e723003f8eab16527fa5"
+    },
+    "assets/fonts/misans/MiSans-Regular.9abc5d9c5d731eb5.44.woff2": {
+      "hash": "9abc5d9c5d731eb50edf5ccdd083720017b752a60207934e0e3ffce20bf4966c",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\9a\\9abc5d9c5d731eb50edf5ccdd083720017b752a60207934e0e3ffce20bf4966c"
+    },
+    "assets/fonts/misans/MiSans-Regular.9bef8142dc358c6d.23.woff2": {
+      "hash": "9bef8142dc358c6ddf6937d309f0b3867a672ebfa388dcc935d8593ffbf2f302",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\9b\\9bef8142dc358c6ddf6937d309f0b3867a672ebfa388dcc935d8593ffbf2f302"
+    },
+    "assets/fonts/misans/MiSans-Regular.a095c3447580c1ad.30.woff2": {
+      "hash": "a095c3447580c1ada20bcecd610bd2920eb93c867250b9e972dd52cd5ebb2046",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\a0\\a095c3447580c1ada20bcecd610bd2920eb93c867250b9e972dd52cd5ebb2046"
+    },
+    "assets/fonts/misans/MiSans-Regular.a3a73fea93c67744.45.woff2": {
+      "hash": "a3a73fea93c6774488f262fa7d6511c3516f3eeeec60c83bc3782292f2b847ed",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\a3\\a3a73fea93c6774488f262fa7d6511c3516f3eeeec60c83bc3782292f2b847ed"
+    },
+    "assets/fonts/misans/MiSans-Regular.a6cde7cf4f99586b.6.woff2": {
+      "hash": "a6cde7cf4f99586b0f716f02a00495b7471a241dc4fbe8a3d95a808ddfb66aa2",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\a6\\a6cde7cf4f99586b0f716f02a00495b7471a241dc4fbe8a3d95a808ddfb66aa2"
+    },
+    "assets/fonts/misans/MiSans-Regular.a730bc84cf312f36.33.woff2": {
+      "hash": "a730bc84cf312f36634e78dcb820443ad829822335b4cf8509bf242cf5828002",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\a7\\a730bc84cf312f36634e78dcb820443ad829822335b4cf8509bf242cf5828002"
+    },
+    "assets/fonts/misans/MiSans-Regular.abc12450222a1d30.12.woff2": {
+      "hash": "abc12450222a1d30cba5f2f9863074a461e3299752c65fd57a5fc17a4cbc926c",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\ab\\abc12450222a1d30cba5f2f9863074a461e3299752c65fd57a5fc17a4cbc926c"
+    },
+    "assets/fonts/misans/MiSans-Regular.ad8bef17abafa523.34.woff2": {
+      "hash": "ad8bef17abafa5236104fb274a49b1b5d8526ac5f903eeb9514435336982f6d8",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\ad\\ad8bef17abafa5236104fb274a49b1b5d8526ac5f903eeb9514435336982f6d8"
+    },
+    "assets/fonts/misans/MiSans-Regular.adadb6ab9f4a9231.51.woff2": {
+      "hash": "adadb6ab9f4a92310af463f19d4bbbad107644165e69a82da82c7bc4b56a9757",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\ad\\adadb6ab9f4a92310af463f19d4bbbad107644165e69a82da82c7bc4b56a9757"
+    },
+    "assets/fonts/misans/MiSans-Regular.af3162cd5d5cdaad.14.woff2": {
+      "hash": "af3162cd5d5cdaadc3ed1471a6767987dbb272ce212b8aeebea9b106be29aa04",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\af\\af3162cd5d5cdaadc3ed1471a6767987dbb272ce212b8aeebea9b106be29aa04"
+    },
+    "assets/fonts/misans/MiSans-Regular.b2776fda11282f71.41.woff2": {
+      "hash": "b2776fda11282f71749c62e35b41752b996c3cef3973627a1c45db3e1d5c5394",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\b2\\b2776fda11282f71749c62e35b41752b996c3cef3973627a1c45db3e1d5c5394"
+    },
+    "assets/fonts/misans/MiSans-Regular.b42065a478a6dfa8.15.woff2": {
+      "hash": "b42065a478a6dfa83edca21d73debfdf239d5d9b1c2c01396bad2912a41b1a25",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\b4\\b42065a478a6dfa83edca21d73debfdf239d5d9b1c2c01396bad2912a41b1a25"
+    },
+    "assets/fonts/misans/MiSans-Regular.bbd09392dc83a8cc.31.woff2": {
+      "hash": "bbd09392dc83a8cca6c7e4bb8aea3e167d28daa41c1a258e4f2d46404f1bf3a9",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\bb\\bbd09392dc83a8cca6c7e4bb8aea3e167d28daa41c1a258e4f2d46404f1bf3a9"
+    },
+    "assets/fonts/misans/MiSans-Regular.bc7c4783a6eb8d2e.16.woff2": {
+      "hash": "bc7c4783a6eb8d2ee5f0e49763df3de31da1e50f9e6bf8cff8298f3d922586da",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\bc\\bc7c4783a6eb8d2ee5f0e49763df3de31da1e50f9e6bf8cff8298f3d922586da"
+    },
+    "assets/fonts/misans/MiSans-Regular.c0252cd59a4d2065.48.woff2": {
+      "hash": "c0252cd59a4d2065df3f80e91c5dc6c63178a549ebb346a8eff2bdd5718bd492",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\c0\\c0252cd59a4d2065df3f80e91c5dc6c63178a549ebb346a8eff2bdd5718bd492"
+    },
+    "assets/fonts/misans/MiSans-Regular.c06e31dca950e159.22.woff2": {
+      "hash": "c06e31dca950e1593efe24f72e11de12f3dd20ac826803f14dc49097bbcd03dc",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\c0\\c06e31dca950e1593efe24f72e11de12f3dd20ac826803f14dc49097bbcd03dc"
+    },
+    "assets/fonts/misans/MiSans-Regular.c3370530f2ca5ae8.8.woff2": {
+      "hash": "c3370530f2ca5ae84d5e286fdf194a26fe7151570b192034f076721c49b4e1a5",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\c3\\c3370530f2ca5ae84d5e286fdf194a26fe7151570b192034f076721c49b4e1a5"
+    },
+    "assets/fonts/misans/MiSans-Regular.c811a44014974c82.13.woff2": {
+      "hash": "c811a44014974c82f61b82b822b78b66595c00d3af2cf457e14775daedca9692",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\c8\\c811a44014974c82f61b82b822b78b66595c00d3af2cf457e14775daedca9692"
+    },
+    "assets/fonts/misans/MiSans-Regular.cba43d0160ff06c9.21.woff2": {
+      "hash": "cba43d0160ff06c9c45b52bb0efe4d32bed9a0f750b49705b320cd3575d0262f",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\cb\\cba43d0160ff06c9c45b52bb0efe4d32bed9a0f750b49705b320cd3575d0262f"
+    },
+    "assets/fonts/misans/MiSans-Regular.d2066da2d5a78add.32.woff2": {
+      "hash": "d2066da2d5a78adda0408603317baa63d674b649e1553f7784e5b20f9f5e6b0d",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\d2\\d2066da2d5a78adda0408603317baa63d674b649e1553f7784e5b20f9f5e6b0d"
+    },
+    "assets/fonts/misans/MiSans-Regular.e64b1471167de51a.1.woff2": {
+      "hash": "e64b1471167de51a5ae8b0f2cb951cf57a4378013be19fa9dda7d858f5d425fd",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\e6\\e64b1471167de51a5ae8b0f2cb951cf57a4378013be19fa9dda7d858f5d425fd"
+    },
+    "assets/fonts/misans/MiSans-Regular.e7abad5540cf5698.53.woff2": {
+      "hash": "e7abad5540cf569861ac8602293edc985d256b2cdb4abed051bc6bfa211aecad",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\e7\\e7abad5540cf569861ac8602293edc985d256b2cdb4abed051bc6bfa211aecad"
+    },
+    "assets/fonts/misans/MiSans-Regular.f06a173509fe9b65.50.woff2": {
+      "hash": "f06a173509fe9b6580755aa7812e7a7b16da754c8bb1d7c60c0c250c866da0a2",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\f0\\f06a173509fe9b6580755aa7812e7a7b16da754c8bb1d7c60c0c250c866da0a2"
+    },
+    "assets/fonts/misans/MiSans-Regular.f6e22c429653952a.54.woff2": {
+      "hash": "f6e22c429653952a42569332b84e023b7e3ca004185902351e3380ad4a08d764",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\f6\\f6e22c429653952a42569332b84e023b7e3ca004185902351e3380ad4a08d764"
+    },
+    "assets/fonts/misans/MiSans-Regular.f75dd90109057c9a.27.woff2": {
+      "hash": "f75dd90109057c9acb7265d7583f772ea281377c20b42bcb2f2d65a0ea7c29f8",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\f7\\f75dd90109057c9acb7265d7583f772ea281377c20b42bcb2f2d65a0ea7c29f8"
+    },
+    "assets/fonts/misans/MiSans-Regular.f9c51a1f2067a94a.18.woff2": {
+      "hash": "f9c51a1f2067a94a0aa429b3cae0a362416d61b9e97e61f17639e940772c76e4",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\f9\\f9c51a1f2067a94a0aa429b3cae0a362416d61b9e97e61f17639e940772c76e4"
+    },
+    "assets/fonts/misans/MiSans-Regular.fadaa16e860391be.43.woff2": {
+      "hash": "fadaa16e860391bee0f8d13a0d14e475054dbe46c6027b9c89201185f0dda581",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\fa\\fadaa16e860391bee0f8d13a0d14e475054dbe46c6027b9c89201185f0dda581"
+    },
+    "assets/fonts/misans/MiSans-Semibold.0109bc816bec32a2.22.woff2": {
+      "hash": "0109bc816bec32a2a4e18ade59aa7aee8f921725feea2b06f2e5ae7b994c5e8d",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\01\\0109bc816bec32a2a4e18ade59aa7aee8f921725feea2b06f2e5ae7b994c5e8d"
+    },
+    "assets/fonts/misans/MiSans-Semibold.078e52f171898a4f.14.woff2": {
+      "hash": "078e52f171898a4f11dd3122ee58c062c7e0fcdc64ae0b778d57da8d4843303c",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\07\\078e52f171898a4f11dd3122ee58c062c7e0fcdc64ae0b778d57da8d4843303c"
+    },
+    "assets/fonts/misans/MiSans-Semibold.07d554d9eb877f6e.19.woff2": {
+      "hash": "07d554d9eb877f6e914a4067149d480a4aa4e67ecbe9eee4c3ca6fcb604398b8",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\07\\07d554d9eb877f6e914a4067149d480a4aa4e67ecbe9eee4c3ca6fcb604398b8"
+    },
+    "assets/fonts/misans/MiSans-Semibold.0bfbfdcb8cc65570.50.woff2": {
+      "hash": "0bfbfdcb8cc6557074e24b67e13adb09fec8dfb9bde0e454461cc0d402747034",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\0b\\0bfbfdcb8cc6557074e24b67e13adb09fec8dfb9bde0e454461cc0d402747034"
+    },
+    "assets/fonts/misans/MiSans-Semibold.10a84ee91bbb1d4a.44.woff2": {
+      "hash": "10a84ee91bbb1d4a1ff0e32e50e543348412a5db90144f69f2f87651a29c9ed8",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\10\\10a84ee91bbb1d4a1ff0e32e50e543348412a5db90144f69f2f87651a29c9ed8"
+    },
+    "assets/fonts/misans/MiSans-Semibold.11814b85fb46594d.47.woff2": {
+      "hash": "11814b85fb46594dd177026532060b989af768e5f280f429561dc7fa0cbafefb",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\11\\11814b85fb46594dd177026532060b989af768e5f280f429561dc7fa0cbafefb"
+    },
+    "assets/fonts/misans/MiSans-Semibold.11ed2040984b90cc.38.woff2": {
+      "hash": "11ed2040984b90cced2d36fbb8be75e4580d2adbf776a25db4d2f1a0764a28c6",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\11\\11ed2040984b90cced2d36fbb8be75e4580d2adbf776a25db4d2f1a0764a28c6"
+    },
+    "assets/fonts/misans/MiSans-Semibold.13b89836bdfa8375.18.woff2": {
+      "hash": "13b89836bdfa8375a5d022832b951b8166f54c9bd4b1c51de5dafbf2c3719230",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\13\\13b89836bdfa8375a5d022832b951b8166f54c9bd4b1c51de5dafbf2c3719230"
+    },
+    "assets/fonts/misans/MiSans-Semibold.21c79dd8951f1169.29.woff2": {
+      "hash": "21c79dd8951f1169a0ed84bc2a2a1720716222f899de79d1fada47b16a1e398b",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\21\\21c79dd8951f1169a0ed84bc2a2a1720716222f899de79d1fada47b16a1e398b"
+    },
+    "assets/fonts/misans/MiSans-Semibold.2ad55e8ec6ee5d62.41.woff2": {
+      "hash": "2ad55e8ec6ee5d62c64b9d1110f0fc09cac602e96203ea5265294de3c20c220c",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\2a\\2ad55e8ec6ee5d62c64b9d1110f0fc09cac602e96203ea5265294de3c20c220c"
+    },
+    "assets/fonts/misans/MiSans-Semibold.30faf931e9d856e5.25.woff2": {
+      "hash": "30faf931e9d856e5507cabb7a3a51aca8be052094f6f111f2112245ef0a9a5c9",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\30\\30faf931e9d856e5507cabb7a3a51aca8be052094f6f111f2112245ef0a9a5c9"
+    },
+    "assets/fonts/misans/MiSans-Semibold.3491fb9cc4677c74.8.woff2": {
+      "hash": "3491fb9cc4677c749c727690e468cfa37002bcea27e2d40db83979aabc4a0c5f",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\34\\3491fb9cc4677c749c727690e468cfa37002bcea27e2d40db83979aabc4a0c5f"
+    },
+    "assets/fonts/misans/MiSans-Semibold.38e38f23c9af501a.53.woff2": {
+      "hash": "38e38f23c9af501ade91e818e1996d52e06752662bc2b0c5c3f9a5841da11f01",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\38\\38e38f23c9af501ade91e818e1996d52e06752662bc2b0c5c3f9a5841da11f01"
+    },
+    "assets/fonts/misans/MiSans-Semibold.42b38655c3d1abf3.30.woff2": {
+      "hash": "42b38655c3d1abf3e0f7a7493b84eccd0371cf245bc377e7b7ad55c4c0e0a04d",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\42\\42b38655c3d1abf3e0f7a7493b84eccd0371cf245bc377e7b7ad55c4c0e0a04d"
+    },
+    "assets/fonts/misans/MiSans-Semibold.42de5591ff663179.27.woff2": {
+      "hash": "42de5591ff66317983e40cc14d751dbcb616787f862818f94055ed405a661ddc",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\42\\42de5591ff66317983e40cc14d751dbcb616787f862818f94055ed405a661ddc"
+    },
+    "assets/fonts/misans/MiSans-Semibold.4494f12456273d9a.1.woff2": {
+      "hash": "4494f12456273d9ada1d8e28acd22c826a5a679de9fdaf53af029721770e5c8a",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\44\\4494f12456273d9ada1d8e28acd22c826a5a679de9fdaf53af029721770e5c8a"
+    },
+    "assets/fonts/misans/MiSans-Semibold.464903ddb7c147a8.48.woff2": {
+      "hash": "464903ddb7c147a8da1e0a1a5fb093e0409a7273e505538e8957985d8176e372",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\46\\464903ddb7c147a8da1e0a1a5fb093e0409a7273e505538e8957985d8176e372"
+    },
+    "assets/fonts/misans/MiSans-Semibold.48a852bfd61b6124.23.woff2": {
+      "hash": "48a852bfd61b6124b0581d987c29dc51dca3f55e218713f8172628260da3a449",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\48\\48a852bfd61b6124b0581d987c29dc51dca3f55e218713f8172628260da3a449"
+    },
+    "assets/fonts/misans/MiSans-Semibold.4f86f8d3f477f060.42.woff2": {
+      "hash": "4f86f8d3f477f06095036a61983171908a7218e8e7bcbc95e4326b65d7dd6aed",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\4f\\4f86f8d3f477f06095036a61983171908a7218e8e7bcbc95e4326b65d7dd6aed"
+    },
+    "assets/fonts/misans/MiSans-Semibold.557ff4e13f5f3d32.13.woff2": {
+      "hash": "557ff4e13f5f3d32d12e99b4a07cd58036bc18046e035078e1f982eba3d1155a",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\55\\557ff4e13f5f3d32d12e99b4a07cd58036bc18046e035078e1f982eba3d1155a"
+    },
+    "assets/fonts/misans/MiSans-Semibold.587b4ac4ad96e286.46.woff2": {
+      "hash": "587b4ac4ad96e2868433ade1ad29ec0c363b234b7eebc5beb96658d956e9053c",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\58\\587b4ac4ad96e2868433ade1ad29ec0c363b234b7eebc5beb96658d956e9053c"
+    },
+    "assets/fonts/misans/MiSans-Semibold.5af74c4562cad13e.6.woff2": {
+      "hash": "5af74c4562cad13ee0cbedc2d65117a16f4d354406b05ce4e73d33a2fce1bcb6",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\5a\\5af74c4562cad13ee0cbedc2d65117a16f4d354406b05ce4e73d33a2fce1bcb6"
+    },
+    "assets/fonts/misans/MiSans-Semibold.5cc6f56934b99260.3.woff2": {
+      "hash": "5cc6f56934b99260c7bacbddee17db9d9f75cd9d58aa26f4a4fcfb84299da237",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\5c\\5cc6f56934b99260c7bacbddee17db9d9f75cd9d58aa26f4a4fcfb84299da237"
+    },
+    "assets/fonts/misans/MiSans-Semibold.63d4c4cddd490aff.16.woff2": {
+      "hash": "63d4c4cddd490affa1b243d23f1b3b1d5671568df2014c04838ade443e65fe11",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\63\\63d4c4cddd490affa1b243d23f1b3b1d5671568df2014c04838ade443e65fe11"
+    },
+    "assets/fonts/misans/MiSans-Semibold.64fd1d0ef80cd7b1.28.woff2": {
+      "hash": "64fd1d0ef80cd7b10aa9a7b6f3d7b14e6adc3ed4c7813fcb2b7baa5ada8138b1",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\64\\64fd1d0ef80cd7b10aa9a7b6f3d7b14e6adc3ed4c7813fcb2b7baa5ada8138b1"
+    },
+    "assets/fonts/misans/MiSans-Semibold.68c77f4c9d6c8192.17.woff2": {
+      "hash": "68c77f4c9d6c819210ba4a85da2aff19c71a5bbd96554ce8d5f9221a6b710265",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\68\\68c77f4c9d6c819210ba4a85da2aff19c71a5bbd96554ce8d5f9221a6b710265"
+    },
+    "assets/fonts/misans/MiSans-Semibold.71b4fa574f8f1925.37.woff2": {
+      "hash": "71b4fa574f8f1925fca632c70a357fda30e84d36fa7ac727834a962cadd56118",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\71\\71b4fa574f8f1925fca632c70a357fda30e84d36fa7ac727834a962cadd56118"
+    },
+    "assets/fonts/misans/MiSans-Semibold.75845dbb21c20b0e.34.woff2": {
+      "hash": "75845dbb21c20b0e7714eba117f6ddcd252088992a9aeb1d480de5be7bdabb79",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\75\\75845dbb21c20b0e7714eba117f6ddcd252088992a9aeb1d480de5be7bdabb79"
+    },
+    "assets/fonts/misans/MiSans-Semibold.8050c74f59c8b207.0.woff2": {
+      "hash": "8050c74f59c8b207035ebd8d33d0f75c8fb813f8365aec8c9ae7a8db32dc5ad3",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\80\\8050c74f59c8b207035ebd8d33d0f75c8fb813f8365aec8c9ae7a8db32dc5ad3"
+    },
+    "assets/fonts/misans/MiSans-Semibold.88282cbf133085d8.20.woff2": {
+      "hash": "88282cbf133085d82873c7d5bc78455a543575474a12537258c2f6369586af92",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\88\\88282cbf133085d82873c7d5bc78455a543575474a12537258c2f6369586af92"
+    },
+    "assets/fonts/misans/MiSans-Semibold.89c4c7f93e1d0155.39.woff2": {
+      "hash": "89c4c7f93e1d0155b98bbc392a88dbf262cb5785c2af320a887a9a3a7d7822e7",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\89\\89c4c7f93e1d0155b98bbc392a88dbf262cb5785c2af320a887a9a3a7d7822e7"
+    },
+    "assets/fonts/misans/MiSans-Semibold.89cabb1e359e8fa6.31.woff2": {
+      "hash": "89cabb1e359e8fa665b5ece8a62066f3afec3132474f684919747fe0f26eddd0",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\89\\89cabb1e359e8fa665b5ece8a62066f3afec3132474f684919747fe0f26eddd0"
+    },
+    "assets/fonts/misans/MiSans-Semibold.8a2affa6fd4902c8.40.woff2": {
+      "hash": "8a2affa6fd4902c8afae2c6b2312e467d2f0d893403baddb6abd78ba26e5c18d",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\8a\\8a2affa6fd4902c8afae2c6b2312e467d2f0d893403baddb6abd78ba26e5c18d"
+    },
+    "assets/fonts/misans/MiSans-Semibold.8cc7f2375be721fa.21.woff2": {
+      "hash": "8cc7f2375be721facc140a7add63c9f24e1e2b333d26de14da51012474659f81",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\8c\\8cc7f2375be721facc140a7add63c9f24e1e2b333d26de14da51012474659f81"
+    },
+    "assets/fonts/misans/MiSans-Semibold.99da831f8c279d02.5.woff2": {
+      "hash": "99da831f8c279d02f5a294193976851c0f7cc6a0022c2436cc03162cc1f8f413",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\99\\99da831f8c279d02f5a294193976851c0f7cc6a0022c2436cc03162cc1f8f413"
+    },
+    "assets/fonts/misans/MiSans-Semibold.9fea48a221666837.43.woff2": {
+      "hash": "9fea48a22166683729e95a41667a0121fdd935cf6917232496db390858576bb9",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\9f\\9fea48a22166683729e95a41667a0121fdd935cf6917232496db390858576bb9"
+    },
+    "assets/fonts/misans/MiSans-Semibold.a536210ee1a581d5.15.woff2": {
+      "hash": "a536210ee1a581d5ee94ea51c2e6f1bc9e27fe988ef4804cfc63fd5a1ce38784",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\a5\\a536210ee1a581d5ee94ea51c2e6f1bc9e27fe988ef4804cfc63fd5a1ce38784"
+    },
+    "assets/fonts/misans/MiSans-Semibold.a5c9e01c187f31c4.7.woff2": {
+      "hash": "a5c9e01c187f31c4f877537f4cf9994a9417171e60f8ec824cee6e49669caedf",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\a5\\a5c9e01c187f31c4f877537f4cf9994a9417171e60f8ec824cee6e49669caedf"
+    },
+    "assets/fonts/misans/MiSans-Semibold.b4c165b3d6fee9af.24.woff2": {
+      "hash": "b4c165b3d6fee9af20c8eb5bc1c88bedc956156feaa41d347c30235ddec7961b",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\b4\\b4c165b3d6fee9af20c8eb5bc1c88bedc956156feaa41d347c30235ddec7961b"
+    },
+    "assets/fonts/misans/MiSans-Semibold.b77aa56f6a4153e1.35.woff2": {
+      "hash": "b77aa56f6a4153e1af13a5b2cc37f8c0300df94fb6ce67dd6942df33a98eeaf7",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\b7\\b77aa56f6a4153e1af13a5b2cc37f8c0300df94fb6ce67dd6942df33a98eeaf7"
+    },
+    "assets/fonts/misans/MiSans-Semibold.b78c15a7d93c89f6.2.woff2": {
+      "hash": "b78c15a7d93c89f605c6844da36dbfa8f9cbaadb301bb952f28d51b5f54eaeef",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\b7\\b78c15a7d93c89f605c6844da36dbfa8f9cbaadb301bb952f28d51b5f54eaeef"
+    },
+    "assets/fonts/misans/MiSans-Semibold.b804836997956605.36.woff2": {
+      "hash": "b804836997956605595f46e682d88bab3650ec5af2a724c507e650ea2aa6a450",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\b8\\b804836997956605595f46e682d88bab3650ec5af2a724c507e650ea2aa6a450"
+    },
+    "assets/fonts/misans/MiSans-Semibold.bb20fae49aa0ec1b.45.woff2": {
+      "hash": "bb20fae49aa0ec1b592ed43408cda8e331765769cff3773332f3e9a71959f1ea",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\bb\\bb20fae49aa0ec1b592ed43408cda8e331765769cff3773332f3e9a71959f1ea"
+    },
+    "assets/fonts/misans/MiSans-Semibold.bc9a70190394ba7b.10.woff2": {
+      "hash": "bc9a70190394ba7b6bd74c9989e0645649366ba82327240f4640533806595987",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\bc\\bc9a70190394ba7b6bd74c9989e0645649366ba82327240f4640533806595987"
+    },
+    "assets/fonts/misans/MiSans-Semibold.c0a4c645f3f14576.9.woff2": {
+      "hash": "c0a4c645f3f14576f6578c1498437c7fb390eed21ce3297097dcd97069989624",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\c0\\c0a4c645f3f14576f6578c1498437c7fb390eed21ce3297097dcd97069989624"
+    },
+    "assets/fonts/misans/MiSans-Semibold.c556c4fc4b9ee8f5.26.woff2": {
+      "hash": "c556c4fc4b9ee8f5a00918e54a7679bf1ec462b7dc7dbb6d4e5f9b17aac39c7b",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\c5\\c556c4fc4b9ee8f5a00918e54a7679bf1ec462b7dc7dbb6d4e5f9b17aac39c7b"
+    },
+    "assets/fonts/misans/MiSans-Semibold.d2844c1e2f74ab6a.49.woff2": {
+      "hash": "d2844c1e2f74ab6af210e2b14bde8897d7e670628fc1a667e5b91bb2b4385c31",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\d2\\d2844c1e2f74ab6af210e2b14bde8897d7e670628fc1a667e5b91bb2b4385c31"
+    },
+    "assets/fonts/misans/MiSans-Semibold.d3128316bcd8d751.4.woff2": {
+      "hash": "d3128316bcd8d751486041d68cd9eff09fd0725e1bcf38d78d9f6359cd3f636e",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\d3\\d3128316bcd8d751486041d68cd9eff09fd0725e1bcf38d78d9f6359cd3f636e"
+    },
+    "assets/fonts/misans/MiSans-Semibold.d4433edf5bf8124d.33.woff2": {
+      "hash": "d4433edf5bf8124d6604402b2b4634f8d6dea56b5c0ea4e2c3d4faf3cb500073",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\d4\\d4433edf5bf8124d6604402b2b4634f8d6dea56b5c0ea4e2c3d4faf3cb500073"
+    },
+    "assets/fonts/misans/MiSans-Semibold.d851ae4e1b5d25c0.55.woff2": {
+      "hash": "d851ae4e1b5d25c0701f7b2bbac2d99e5b3938ffbf93b53d9c06095c22e2828f",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\d8\\d851ae4e1b5d25c0701f7b2bbac2d99e5b3938ffbf93b53d9c06095c22e2828f"
+    },
+    "assets/fonts/misans/MiSans-Semibold.dec9d413dbcee384.52.woff2": {
+      "hash": "dec9d413dbcee384f234b170c70e09c1f07eefa29f69d3ef250400db3cdf92e6",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\de\\dec9d413dbcee384f234b170c70e09c1f07eefa29f69d3ef250400db3cdf92e6"
+    },
+    "assets/fonts/misans/MiSans-Semibold.e18a4d2f169dd365.32.woff2": {
+      "hash": "e18a4d2f169dd365c153d16485fc709a31a76ea48d6d7a921b009420d54f94ec",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\e1\\e18a4d2f169dd365c153d16485fc709a31a76ea48d6d7a921b009420d54f94ec"
+    },
+    "assets/fonts/misans/MiSans-Semibold.e75833f176bd4611.11.woff2": {
+      "hash": "e75833f176bd4611422512a4cf74c2c27366e038c6aba7456503b165115b7eb3",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\e7\\e75833f176bd4611422512a4cf74c2c27366e038c6aba7456503b165115b7eb3"
+    },
+    "assets/fonts/misans/MiSans-Semibold.e872ab576d608455.12.woff2": {
+      "hash": "e872ab576d608455f8c78271c85a92c86d25e4d37c9f42c9463da0cdc1d5eada",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\e8\\e872ab576d608455f8c78271c85a92c86d25e4d37c9f42c9463da0cdc1d5eada"
+    },
+    "assets/fonts/misans/MiSans-Semibold.f2f13d527e839b10.54.woff2": {
+      "hash": "f2f13d527e839b10d0bf802bede9b23608d5deeb9f20d67c4466346c5c46867b",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\f2\\f2f13d527e839b10d0bf802bede9b23608d5deeb9f20d67c4466346c5c46867b"
+    },
+    "assets/fonts/misans/MiSans-Semibold.f43db4799c317587.51.woff2": {
+      "hash": "f43db4799c317587205db2db21c8a16dc2338260e730f9565233076e8a0ebbd6",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\f4\\f43db4799c317587205db2db21c8a16dc2338260e730f9565233076e8a0ebbd6"
+    },
+    "assets/fonts/misans.css": {
+      "hash": "2db693ecb5da818f1a7251c08eb551368d43f3684bda7465354b11d9e1de9dc9",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\2d\\2db693ecb5da818f1a7251c08eb551368d43f3684bda7465354b11d9e1de9dc9"
+    },
+    "assets/img/app_icon.png": {
+      "hash": "7b6545dadb8bbfd27d66bb3d6b502e716ac9479806eeccaa5129f95c16b4b040",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\7b\\7b6545dadb8bbfd27d66bb3d6b502e716ac9479806eeccaa5129f95c16b4b040"
+    },
+    "assets/img/clipboard_popup.png": {
+      "hash": "ee09af6644e87b7af395bcfcca617520f95e37301f7201167392cd365b62b06d",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\ee\\ee09af6644e87b7af395bcfcca617520f95e37301f7201167392cd365b62b06d"
+    },
+    "assets/img/jobs.png": {
+      "hash": "563d1155e126aa159aa8693c7935b9cc671e9c7355622a150f833a0ed8981c53",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\56\\563d1155e126aa159aa8693c7935b9cc671e9c7355622a150f833a0ed8981c53"
+    },
+    "assets/img/komi_detail.png": {
+      "hash": "3913edf2834d7b228c6e4bc6e4376920ee3ef992ca5e617d2346572b6b1e5584",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\39\\3913edf2834d7b228c6e4bc6e4376920ee3ef992ca5e617d2346572b6b1e5584"
+    },
+    "assets/img/komi_list.png": {
+      "hash": "d374f22b2f017a4e662612920ed5aa52975fc0daeacf5812560990b8eeba8cad",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\d3\\d374f22b2f017a4e662612920ed5aa52975fc0daeacf5812560990b8eeba8cad"
+    },
+    "assets/img/main_local.png": {
+      "hash": "99567416e6b1492f97c9da8c4340d39c54d1766e1509ad305f233af0a9ae5aab",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\99\\99567416e6b1492f97c9da8c4340d39c54d1766e1509ad305f233af0a9ae5aab"
+    },
+    "assets/img/mirror_settings.png": {
+      "hash": "75bf6cd95fa6b8f1eecec818770385457a3ebd446796d626daca2e133f038c35",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\75\\75bf6cd95fa6b8f1eecec818770385457a3ebd446796d626daca2e133f038c35"
+    },
+    "assets/img/other_icons.png": {
+      "hash": "b8e8c494f336405c8f0b01541d417523b456225551a1e174311bdf5ca97ccf33",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\b8\\b8e8c494f336405c8f0b01541d417523b456225551a1e174311bdf5ca97ccf33"
+    },
+    "assets/img/settings_theme.png": {
+      "hash": "b7c39345d26367373065ece391c6107aa57b2d83c5ddc576d1bc6fe221298a13",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\b7\\b7c39345d26367373065ece391c6107aa57b2d83c5ddc576d1bc6fe221298a13"
+    },
+    "assets/img/video_douyin.png": {
+      "hash": "b3746c33aadb142bfae5a62ea19c3835240528e24320defc77a92670b88ae0a9",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\b3\\b3746c33aadb142bfae5a62ea19c3835240528e24320defc77a92670b88ae0a9"
+    },
+    "assets/img/yunx_accounts.png": {
+      "hash": "b9feac28719e01c31dc5d21082577f965a5c77bb89d2d4cf6285ec27c3ba33da",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\b9\\b9feac28719e01c31dc5d21082577f965a5c77bb89d2d4cf6285ec27c3ba33da"
+    },
+    "assets/sfx/chime.mp3": {
+      "hash": "74823b1b27703c56e0652db838f503c150ce9c2442d47d27430af3d5121d6d12",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\74\\74823b1b27703c56e0652db838f503c150ce9c2442d47d27430af3d5121d6d12"
+    },
+    "assets/sfx/click-soft.mp3": {
+      "hash": "075e17bdac5c13662a1c9530050e0046f81d4138e00eb3bf30427a7b4404103d",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\07\\075e17bdac5c13662a1c9530050e0046f81d4138e00eb3bf30427a7b4404103d"
+    },
+    "assets/sfx/click.mp3": {
+      "hash": "075e17bdac5c13662a1c9530050e0046f81d4138e00eb3bf30427a7b4404103d",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\07\\075e17bdac5c13662a1c9530050e0046f81d4138e00eb3bf30427a7b4404103d"
+    },
+    "assets/sfx/impact-bass-1.mp3": {
+      "hash": "634d5eda5eb7b501aca98393a64f3815eccf24157cd1d95df55aaec1b5000bd7",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\63\\634d5eda5eb7b501aca98393a64f3815eccf24157cd1d95df55aaec1b5000bd7"
+    },
+    "assets/sfx/notification.mp3": {
+      "hash": "b1559967dedb7994a82371f10cec9f7f3992e6b147b4cd88d62112bcdc3f9ba3",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\b1\\b1559967dedb7994a82371f10cec9f7f3992e6b147b4cd88d62112bcdc3f9ba3"
+    },
+    "assets/sfx/ping.mp3": {
+      "hash": "c54d088fa2709e6b3c9ce87594a9187d0d5338d3a8c683271f9c4353a8ee8c91",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\c5\\c54d088fa2709e6b3c9ce87594a9187d0d5338d3a8c683271f9c4353a8ee8c91"
+    },
+    "assets/sfx/pop.mp3": {
+      "hash": "19ab7193f626ff57fdeef60b45543bac416fcbcec803cfb417abe4b271c1b352",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\19\\19ab7193f626ff57fdeef60b45543bac416fcbcec803cfb417abe4b271c1b352"
+    },
+    "assets/sfx/riser.mp3": {
+      "hash": "d2f29d49f27dee7d3b25af22ffe5bebc39390cc5d5fb3b3e1c433499c77f3d1d",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\d2\\d2f29d49f27dee7d3b25af22ffe5bebc39390cc5d5fb3b3e1c433499c77f3d1d"
+    },
+    "assets/sfx/sparkle.mp3": {
+      "hash": "a66b2829a307bcb5b1f6551d7cdc72fe45bbe9a91abfb994d28db8d5e4e42ea8",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\a6\\a66b2829a307bcb5b1f6551d7cdc72fe45bbe9a91abfb994d28db8d5e4e42ea8"
+    },
+    "assets/sfx/whoosh-cinematic.mp3": {
+      "hash": "0a0f3505856fdfa84ac6b86b3c55ccd0ef1eb4ff0907d7b6934002218a73404e",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\0a\\0a0f3505856fdfa84ac6b86b3c55ccd0ef1eb4ff0907d7b6934002218a73404e"
+    },
+    "assets/sfx/whoosh-short.mp3": {
+      "hash": "c2efd9d902a59bf9ec5019035d7deadd17762136896b6e3cb6dd99ea50997a30",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\c2\\c2efd9d902a59bf9ec5019035d7deadd17762136896b6e3cb6dd99ea50997a30"
+    },
+    "assets/sfx/whoosh.mp3": {
+      "hash": "c2efd9d902a59bf9ec5019035d7deadd17762136896b6e3cb6dd99ea50997a30",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\c2\\c2efd9d902a59bf9ec5019035d7deadd17762136896b6e3cb6dd99ea50997a30"
+    },
+    "assets/vendor/gsap.min.js": {
+      "hash": "92bb9a96476f983d212a2bc4f54c889039c1696dd4461d40a736860938570fbb",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\92\\92bb9a96476f983d212a2bc4f54c889039c1696dd4461d40a736860938570fbb"
+    },
+    "compositions/captions.html": {
+      "hash": "697031eb3bca612de27e3fff1c5f42c01cbf5590e2d5361772f3282c208ea5df",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\69\\697031eb3bca612de27e3fff1c5f42c01cbf5590e2d5361772f3282c208ea5df"
+    },
+    "compositions/s01_hook.html": {
+      "hash": "c28cfa9393cf2db81a6ade25bcbea9bcdda4abcc1ddbe8bbac50b2139270199d",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\c2\\c28cfa9393cf2db81a6ade25bcbea9bcdda4abcc1ddbe8bbac50b2139270199d"
+    },
+    "compositions/s02_brand.html": {
+      "hash": "69d24a79fdbb72fb131cdda9f2e8aae83b02ad5affb591ffdd18f3987c68ebc7",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\69\\69d24a79fdbb72fb131cdda9f2e8aae83b02ad5affb591ffdd18f3987c68ebc7"
+    },
+    "compositions/s03_three.html": {
+      "hash": "ffb2b676e113e09702d7b57ccd1c1a76e35755ba8809bbcfcd476f65b2cd2aa0",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\ff\\ffb2b676e113e09702d7b57ccd1c1a76e35755ba8809bbcfcd476f65b2cd2aa0"
+    },
+    "compositions/s04_local.html": {
+      "hash": "4aa2056afd005f3a379ee781354841685641226791e7cd4677c2dda9fdd7fd2e",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\4a\\4aa2056afd005f3a379ee781354841685641226791e7cd4677c2dda9fdd7fd2e"
+    },
+    "compositions/s05_jobs.html": {
+      "hash": "6167eb8814a6e99462c7a5afde4a2f9169d06cd6a48f57f88783044c1bcca36e",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\61\\6167eb8814a6e99462c7a5afde4a2f9169d06cd6a48f57f88783044c1bcca36e"
+    },
+    "compositions/s06_engine.html": {
+      "hash": "989f85323b211e55d737f4dabd913e2fd494a77e9d7d4376f7204c038ee07cc5",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\98\\989f85323b211e55d737f4dabd913e2fd494a77e9d7d4376f7204c038ee07cc5"
+    },
+    "compositions/s07_env.html": {
+      "hash": "ed1dc569b6613d28d6f24f90dd63423d52d7b8b0cee8994e50a9cff564e7de92",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\ed\\ed1dc569b6613d28d6f24f90dd63423d52d7b8b0cee8994e50a9cff564e7de92"
+    },
+    "compositions/s08_komi.html": {
+      "hash": "03cbb80ffed2f2618b5fc2ce66cb09ec3c932710e7b1b7503efcfe2d0c3d157c",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\03\\03cbb80ffed2f2618b5fc2ce66cb09ec3c932710e7b1b7503efcfe2d0c3d157c"
+    },
+    "compositions/s09_yunx.html": {
+      "hash": "330349310a2e23b654f977d749d7c0da9ed4f33b83fd01d652290c2295490321",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\33\\330349310a2e23b654f977d749d7c0da9ed4f33b83fd01d652290c2295490321"
+    },
+    "compositions/s10_video.html": {
+      "hash": "b301b4e2bb75b914928309b9242e60760c32a635bc2dfb20156b5d6ab6765f00",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\b3\\b301b4e2bb75b914928309b9242e60760c32a635bc2dfb20156b5d6ab6765f00"
+    },
+    "compositions/s11_style.html": {
+      "hash": "6d6140cfdc7f6574078a3bd3aa105e38f3042cb59cecda34ae2ca88c2c0ff7ae",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\6d\\6d6140cfdc7f6574078a3bd3aa105e38f3042cb59cecda34ae2ca88c2c0ff7ae"
+    },
+    "compositions/s12_end.html": {
+      "hash": "31c0ad4cd94b58ca77fc06158dcfcf26ce51a917b8336f979e3de9f8f10ced8f",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\31\\31c0ad4cd94b58ca77fc06158dcfcf26ce51a917b8336f979e3de9f8f10ced8f"
+    },
+    "hyperframes.json": {
+      "hash": "35a6d4ea79ebe911f0d81705f7aace5d8ff0316b745b0311d56af50c9c237cb7",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\35\\35a6d4ea79ebe911f0d81705f7aace5d8ff0316b745b0311d56af50c9c237cb7"
+    },
+    "index.html": {
+      "hash": "89f27f95dd3a73334d987aac1ffc3db52f22673a4143c77358b644f9f82eea31",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\89\\89f27f95dd3a73334d987aac1ffc3db52f22673a4143c77358b644f9f82eea31"
+    },
+    "meta.json": {
+      "hash": "917991887c48e32c649c600a44ea5aa1c2c84ac63180d2b533938f7e84ddc3ca",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\91\\917991887c48e32c649c600a44ea5aa1c2c84ac63180d2b533938f7e84ddc3ca"
+    },
+    "package.json": {
+      "hash": "783b8e44af077a25b4e4d36ca4f42cc4d68cfab0b15db28bfc340a01b14c05c7",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\78\\783b8e44af077a25b4e4d36ca4f42cc4d68cfab0b15db28bfc340a01b14c05c7"
+    },
+    "assets/audio/bgm.m4a": {
+      "hash": "2867e72ea496a127fc3c721e3b8358243465418abd55f437ee11d104f74603da",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\28\\2867e72ea496a127fc3c721e3b8358243465418abd55f437ee11d104f74603da"
+    },
+    "assets/audio/s02.wav": {
+      "hash": "f87aa74eaf99c4eaaeb0117ba79ab07c666a16d190d5a1faf15e4776c2d4b03f",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\f8\\f87aa74eaf99c4eaaeb0117ba79ab07c666a16d190d5a1faf15e4776c2d4b03f"
+    },
+    "assets/audio/s04.wav": {
+      "hash": "38dca790330d5cbf4679d7a48f46a40b85eba5b8cccec976300733fc48243763",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\38\\38dca790330d5cbf4679d7a48f46a40b85eba5b8cccec976300733fc48243763"
+    },
+    "assets/audio/s05.wav": {
+      "hash": "5857a5d2b3f33eeb737fa7a4211b6b35197d73f1a02490eed07b77b3445b3d54",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\58\\5857a5d2b3f33eeb737fa7a4211b6b35197d73f1a02490eed07b77b3445b3d54"
+    },
+    "assets/audio/s06.wav": {
+      "hash": "157528b8b07251ab3b92fc7a8ec7e6690fedf6ee6d22903520493cbe30ed5a1e",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\15\\157528b8b07251ab3b92fc7a8ec7e6690fedf6ee6d22903520493cbe30ed5a1e"
+    },
+    "assets/audio/s07.wav": {
+      "hash": "96038d64a700a04a392d36f35403f7e270e2ba9f5e81c14e10c8291ba514837e",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\96\\96038d64a700a04a392d36f35403f7e270e2ba9f5e81c14e10c8291ba514837e"
+    },
+    "assets/audio/s08.wav": {
+      "hash": "f0c04bbcd2191ed69e93a5d04096d81be531ce02170dc71f278cc4b220e6ff51",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\f0\\f0c04bbcd2191ed69e93a5d04096d81be531ce02170dc71f278cc4b220e6ff51"
+    },
+    "assets/audio/s09.wav": {
+      "hash": "45556a17cf89e59c96365aca3beaeaf362bba7cf3530732909affd2d551774e4",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\45\\45556a17cf89e59c96365aca3beaeaf362bba7cf3530732909affd2d551774e4"
+    },
+    "assets/audio/s10.wav": {
+      "hash": "335dd16428d5f987caa430f46e331187bc5cb06bd8f2459175eb631b1bd5588b",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\33\\335dd16428d5f987caa430f46e331187bc5cb06bd8f2459175eb631b1bd5588b"
+    },
+    "assets/audio/s11.wav": {
+      "hash": "8cdd05c5c5e0e610b8bef6020fab60bfab97bdc4841d94210fc18d8f2e754e13",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\8c\\8cdd05c5c5e0e610b8bef6020fab60bfab97bdc4841d94210fc18d8f2e754e13"
+    },
+    "assets/audio/s12.wav": {
+      "hash": "4091b51b8a93cfa849e2f36bd7e876c8091b7c43dadfb99871755ab8b713352d",
+      "content": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\40\\4091b51b8a93cfa849e2f36bd7e876c8091b7c43dadfb99871755ab8b713352d"
+    }
+  },
+  "revisions": {
+    "08f62c5b-5e24-4990-9972-c2bc4f943a5a": {
+      "actor": {
+        "kind": "outside",
+        "name": "Outside"
+      },
+      "label": "Changed outside the app",
+      "startedAt": 1798262032164,
+      "endedAt": 1798262032345,
+      "files": {
+        "compositions/captions.html": {
+          "before": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\1a\\1a33ecdab7375c9638b631a7c1a94203c1a8a0e8e057f148618635fbdb47c0ae",
+          "after": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\69\\697031eb3bca612de27e3fff1c5f42c01cbf5590e2d5361772f3282c208ea5df"
+        },
+        "compositions/s01_hook.html": {
+          "before": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\68\\688262ec5b174c2af57e74b422bf8bb4786b3b1243d7f29b6abb5605256237f5",
+          "after": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\89\\899c0bee7442f90364463d0ccaea182545a4bce1722dd2bc696753250909467f"
+        },
+        "compositions/s02_brand.html": {
+          "before": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\bf\\bf19a45d8cadd072a1b03fca2c72e03b7cc43183872ab3196ad993a7287bf778",
+          "after": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\69\\69d24a79fdbb72fb131cdda9f2e8aae83b02ad5affb591ffdd18f3987c68ebc7"
+        },
+        "compositions/s03_three.html": {
+          "before": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\21\\219a1b5174cd64467ff1af612de609e58a9ef32d323040ca84a4e19661da0b3e",
+          "after": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\ff\\ffb2b676e113e09702d7b57ccd1c1a76e35755ba8809bbcfcd476f65b2cd2aa0"
+        },
+        "compositions/s04_local.html": {
+          "before": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\71\\71315437c586ddf5d0a7935c637b4d6ed1c3e64ecd845f2234ba3145408174d7",
+          "after": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\4a\\4aa2056afd005f3a379ee781354841685641226791e7cd4677c2dda9fdd7fd2e"
+        },
+        "compositions/s05_jobs.html": {
+          "before": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\7c\\7cc05cdcc81df57081d7a43d82dcb981aa544453d00405c7de3301da47ee39a3",
+          "after": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\61\\6167eb8814a6e99462c7a5afde4a2f9169d06cd6a48f57f88783044c1bcca36e"
+        },
+        "compositions/s06_engine.html": {
+          "before": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\cd\\cd82b31a9962f9deb6d7ca72dd72ee29664eb2f7a641f591b93e8a083d7570ee",
+          "after": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\1e\\1e37b320696d4929c5d8aaef22670dc607b686c5eb837a6fe79858485bce338d"
+        },
+        "compositions/s07_env.html": {
+          "before": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\4d\\4d63bd7e3727a681e99fd8d952cc476aea4e22c877a520da6acddbe0f2b67697",
+          "after": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\da\\da0c32b0dbd8aa0d80945b7c20c452f2589d97c33ffceefc8c3753b36870dff1"
+        },
+        "compositions/s08_komi.html": {
+          "before": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\12\\1257211d3dd4e6c75d5a095690903c03f0e3e431bc343329f08a13e1562d8ade",
+          "after": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\96\\965a452a4753f12a2db57b14f5de2b7dc4cd367005d910bfbe236d4619bd53d5"
+        },
+        "compositions/s09_yunx.html": {
+          "before": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\fe\\fe3fdc505f1241ec238b3e13b4510db2b39b28a4fee310ebc94f25ea5eadae83",
+          "after": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\33\\330349310a2e23b654f977d749d7c0da9ed4f33b83fd01d652290c2295490321"
+        },
+        "compositions/s10_video.html": {
+          "before": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\43\\437ee68d4285f29c0d452271d94d5cf5da7d0e18a7dad7df68611769b9fe244d",
+          "after": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\b3\\b301b4e2bb75b914928309b9242e60760c32a635bc2dfb20156b5d6ab6765f00"
+        },
+        "compositions/s11_style.html": {
+          "before": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\fc\\fc4cad3b1d519d4bb74f6098f5eb38a0d1b9ab6139b3e7f11cace4344b68e42b",
+          "after": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\6d\\6d6140cfdc7f6574078a3bd3aa105e38f3042cb59cecda34ae2ca88c2c0ff7ae"
+        },
+        "compositions/s12_end.html": {
+          "before": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\48\\48cda4a920b31706fbed0e25056c461a833e3aa10a7ef61d97f6f8cf10252389",
+          "after": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\31\\31c0ad4cd94b58ca77fc06158dcfcf26ce51a917b8336f979e3de9f8f10ced8f"
+        }
+      }
+    },
+    "ccd35806-e815-48eb-a34e-1c80b1c4a6d9": {
+      "actor": {
+        "kind": "outside",
+        "name": "Outside"
+      },
+      "label": "Changed outside the app",
+      "startedAt": 1798262227754,
+      "endedAt": 1798262227845,
+      "files": {
+        "compositions/s01_hook.html": {
+          "before": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\89\\899c0bee7442f90364463d0ccaea182545a4bce1722dd2bc696753250909467f",
+          "after": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\c2\\c28cfa9393cf2db81a6ade25bcbea9bcdda4abcc1ddbe8bbac50b2139270199d"
+        },
+        "compositions/s06_engine.html": {
+          "before": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\1e\\1e37b320696d4929c5d8aaef22670dc607b686c5eb837a6fe79858485bce338d",
+          "after": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\98\\989f85323b211e55d737f4dabd913e2fd494a77e9d7d4376f7204c038ee07cc5"
+        },
+        "compositions/s07_env.html": {
+          "before": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\da\\da0c32b0dbd8aa0d80945b7c20c452f2589d97c33ffceefc8c3753b36870dff1",
+          "after": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\4b\\4be6504be527ab564cb3e7ef04e4e4f14aeb50b27b6236470f3e366337811cee"
+        },
+        "compositions/s08_komi.html": {
+          "before": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\96\\965a452a4753f12a2db57b14f5de2b7dc4cd367005d910bfbe236d4619bd53d5",
+          "after": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\03\\03cbb80ffed2f2618b5fc2ce66cb09ec3c932710e7b1b7503efcfe2d0c3d157c"
+        }
+      }
+    },
+    "e7347f10-f314-4fdb-bea8-223d3c8dec1b": {
+      "actor": {
+        "kind": "outside",
+        "name": "Outside"
+      },
+      "label": "Changed outside the app",
+      "startedAt": 1798262276352,
+      "endedAt": 1798262276362,
+      "files": {
+        "compositions/s07_env.html": {
+          "before": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\4b\\4be6504be527ab564cb3e7ef04e4e4f14aeb50b27b6236470f3e366337811cee",
+          "after": "C:\\Users\\Administrator\\.cache\\hyperframes\\history\\74e1b74d-e868-4422-a904-97e6a41ae108\\blobs\\ed\\ed1dc569b6613d28d6f24f90dd63423d52d7b8b0cee8994e50a9cff564e7de92"
+        }
+      }
+    }
+  },
+  "checks": {
+    "latest": {
+      "revision": "e7347f10-f314-4fdb-bea8-223d3c8dec1b",
+      "id": "7f7acdc4-4e46-412c-943c-294f7c36422a"
+    },
+    "revisions": {
+      "08f62c5b-5e24-4990-9972-c2bc4f943a5a": [
+        {
+          "id": "0e720fa8-7800-410e-b82e-6b21708cdaaa",
+          "scope": "project",
+          "metadata": {
+            "ok": true,
+            "browserSkipped": false,
+            "options": {
+              "samples": 9,
+              "atTransitions": false,
+              "maxIssues": 80,
+              "collapseStatic": true,
+              "tolerance": 2,
+              "timeout": 45000,
+              "cache": true,
+              "contrast": true,
+              "craft": true,
+              "faces": true,
+              "strict": false,
+              "snapshots": false,
+              "safeZones": [
+                "tiktok",
+                "reels",
+                "shorts"
+              ],
+              "browserGpuMode": "auto",
+              "includeUnmounted": false
+            }
+          },
+          "createdAt": 1798262058538,
+          "contentHash": "5c4f827cd98716f0ba70fb373b53688d40a8826367ab2284b8bc967cf63590c6",
+          "revision": "08f62c5b-5e24-4990-9972-c2bc4f943a5a",
+          "inputFingerprint": "e829f0e54ab8fff07d5ed7efead4b56041ed44ac37200088bebf7f4beec2b23d",
+          "inputScope": "local-project-files",
+          "attribution": "recorded-revision",
+          "status": "cleaned",
+          "cleanedAfterRender": "5fca765c-2757-492a-af4b-e5810f49409e"
+        }
+      ],
+      "e7347f10-f314-4fdb-bea8-223d3c8dec1b": [
+        {
+          "id": "7f7acdc4-4e46-412c-943c-294f7c36422a",
+          "scope": "project",
+          "report": "K:\\workspace\\soft-manager\\promo-video\\film\\.hyperframes\\artifacts\\checks\\7f7acdc4-4e46-412c-943c-294f7c36422a.json",
+          "metadata": {
+            "ok": true,
+            "browserSkipped": false,
+            "options": {
+              "samples": 9,
+              "atTransitions": false,
+              "maxIssues": 80,
+              "collapseStatic": true,
+              "tolerance": 2,
+              "timeout": 45000,
+              "cache": true,
+              "contrast": true,
+              "craft": true,
+              "faces": true,
+              "strict": false,
+              "snapshots": false,
+              "safeZones": [
+                "tiktok",
+                "reels",
+                "shorts"
+              ],
+              "browserGpuMode": "auto",
+              "includeUnmounted": false
+            }
+          },
+          "createdAt": 1798262363772,
+          "contentHash": "b61aa0110d6bce0defa311499c44be16ca7d085f39c56304049636d727be16d3",
+          "revision": "e7347f10-f314-4fdb-bea8-223d3c8dec1b",
+          "inputFingerprint": "fadee1f2cfbc968386c77c5a632ff489e412c29e0366506f8416c0acecbacf66",
+          "inputScope": "local-project-files",
+          "attribution": "recorded-revision"
+        }
+      ]
+    },
+    "unversioned": [
+      {
+        "id": "4c7d07e1-4dc9-408c-a056-6b8d1992cdd8",
+        "scope": "project",
+        "report": "K:\\workspace\\soft-manager\\promo-video\\film\\.hyperframes\\artifacts\\checks\\4c7d07e1-4dc9-408c-a056-6b8d1992cdd8.json",
+        "metadata": {
+          "ok": false,
+          "browserSkipped": false,
+          "options": {
+            "samples": 9,
+            "atTransitions": false,
+            "maxIssues": 80,
+            "collapseStatic": true,
+            "tolerance": 2,
+            "timeout": 45000,
+            "cache": true,
+            "contrast": true,
+            "craft": true,
+            "faces": true,
+            "strict": false,
+            "snapshots": false,
+            "safeZones": [
+              "tiktok",
+              "reels",
+              "shorts"
+            ],
+            "browserGpuMode": "auto",
+            "includeUnmounted": false
+          }
+        },
+        "createdAt": 1798261886964,
+        "contentHash": "2ac0cb45bfc3885aecd7eec616d1e2e9c2eeae5dde2d22376e8233bf829a8907",
+        "revision": null,
+        "inputFingerprint": "d1d9d167b7df1d0e9035dfc65ff4250a4c2a9181e8a744c2671b08bffbb486fb",
+        "inputScope": "local-project-files",
+        "attribution": "unversioned"
+      }
+    ]
+  },
+  "snapshots": {
+    "latest": {
+      "revision": "e7347f10-f314-4fdb-bea8-223d3c8dec1b",
+      "id": "0b877bcd-2600-47f3-b324-898f4dc713db-2"
+    },
+    "revisions": {
+      "08f62c5b-5e24-4990-9972-c2bc4f943a5a": [
+        {
+          "scope": "full",
+          "id": "3945ca4d-b91c-4d93-b5f2-bdeae0c32941-0",
+          "time": 3.6,
+          "metadata": {
+            "width": 1920,
+            "height": 1080,
+            "zoomScale": 1,
+            "browserGpuMode": "auto",
+            "warnings": [],
+            "partial": false
+          },
+          "createdAt": 1798262099266,
+          "contentHash": "a3c7cda47ea4943e1a533c620824b7659061acc89eac7424831d49a8db71cb42",
+          "revision": "08f62c5b-5e24-4990-9972-c2bc4f943a5a",
+          "inputFingerprint": "e829f0e54ab8fff07d5ed7efead4b56041ed44ac37200088bebf7f4beec2b23d",
+          "inputScope": "local-project-files",
+          "attribution": "recorded-revision",
+          "status": "cleaned",
+          "cleanedAfterRender": "5fca765c-2757-492a-af4b-e5810f49409e"
+        },
+        {
+          "scope": "full",
+          "id": "3945ca4d-b91c-4d93-b5f2-bdeae0c32941-1",
+          "time": 10.6,
+          "metadata": {
+            "width": 1920,
+            "height": 1080,
+            "zoomScale": 1,
+            "browserGpuMode": "auto",
+            "warnings": [],
+            "partial": false
+          },
+          "createdAt": 1798262099266,
+          "contentHash": "79ba348c690ef9161b0f03f829e544add75ea9f65eee221dcc54a63e5e2e7cf5",
+          "revision": "08f62c5b-5e24-4990-9972-c2bc4f943a5a",
+          "inputFingerprint": "e829f0e54ab8fff07d5ed7efead4b56041ed44ac37200088bebf7f4beec2b23d",
+          "inputScope": "local-project-files",
+          "attribution": "recorded-revision",
+          "status": "cleaned",
+          "cleanedAfterRender": "5fca765c-2757-492a-af4b-e5810f49409e"
+        },
+        {
+          "scope": "full",
+          "id": "3945ca4d-b91c-4d93-b5f2-bdeae0c32941-2",
+          "time": 22.6,
+          "metadata": {
+            "width": 1920,
+            "height": 1080,
+            "zoomScale": 1,
+            "browserGpuMode": "auto",
+            "warnings": [],
+            "partial": false
+          },
+          "createdAt": 1798262099267,
+          "contentHash": "6c58dd7edb2c1faa2548661797fa9f099c49939bb4540062e64b5f9c4cc58170",
+          "revision": "08f62c5b-5e24-4990-9972-c2bc4f943a5a",
+          "inputFingerprint": "e829f0e54ab8fff07d5ed7efead4b56041ed44ac37200088bebf7f4beec2b23d",
+          "inputScope": "local-project-files",
+          "attribution": "recorded-revision",
+          "status": "cleaned",
+          "cleanedAfterRender": "5fca765c-2757-492a-af4b-e5810f49409e"
+        },
+        {
+          "scope": "full",
+          "id": "3945ca4d-b91c-4d93-b5f2-bdeae0c32941-3",
+          "time": 31.5,
+          "metadata": {
+            "width": 1920,
+            "height": 1080,
+            "zoomScale": 1,
+            "browserGpuMode": "auto",
+            "warnings": [],
+            "partial": false
+          },
+          "createdAt": 1798262099267,
+          "contentHash": "b2f93f5f8490ac409827bfc38a476cf4d29167b84c4eb51252b210bcbd55cb9d",
+          "revision": "08f62c5b-5e24-4990-9972-c2bc4f943a5a",
+          "inputFingerprint": "e829f0e54ab8fff07d5ed7efead4b56041ed44ac37200088bebf7f4beec2b23d",
+          "inputScope": "local-project-files",
+          "attribution": "recorded-revision",
+          "status": "cleaned",
+          "cleanedAfterRender": "5fca765c-2757-492a-af4b-e5810f49409e"
+        },
+        {
+          "scope": "full",
+          "id": "3945ca4d-b91c-4d93-b5f2-bdeae0c32941-4",
+          "time": 42.2,
+          "metadata": {
+            "width": 1920,
+            "height": 1080,
+            "zoomScale": 1,
+            "browserGpuMode": "auto",
+            "warnings": [],
+            "partial": false
+          },
+          "createdAt": 1798262099267,
+          "contentHash": "2f08aea0abd206d2a06aa239223f78786540cd551f8735d0af96a4ab2a2b66b5",
+          "revision": "08f62c5b-5e24-4990-9972-c2bc4f943a5a",
+          "inputFingerprint": "e829f0e54ab8fff07d5ed7efead4b56041ed44ac37200088bebf7f4beec2b23d",
+          "inputScope": "local-project-files",
+          "attribution": "recorded-revision",
+          "status": "cleaned",
+          "cleanedAfterRender": "5fca765c-2757-492a-af4b-e5810f49409e"
+        },
+        {
+          "scope": "full",
+          "id": "3945ca4d-b91c-4d93-b5f2-bdeae0c32941-5",
+          "time": 53.6,
+          "metadata": {
+            "width": 1920,
+            "height": 1080,
+            "zoomScale": 1,
+            "browserGpuMode": "auto",
+            "warnings": [],
+            "partial": false
+          },
+          "createdAt": 1798262099268,
+          "contentHash": "7a69a4ac102f5d32a16d6caaa0dbb3fe32d332b17e97d2cdefcc090e7c8abe49",
+          "revision": "08f62c5b-5e24-4990-9972-c2bc4f943a5a",
+          "inputFingerprint": "e829f0e54ab8fff07d5ed7efead4b56041ed44ac37200088bebf7f4beec2b23d",
+          "inputScope": "local-project-files",
+          "attribution": "recorded-revision",
+          "status": "cleaned",
+          "cleanedAfterRender": "5fca765c-2757-492a-af4b-e5810f49409e"
+        },
+        {
+          "scope": "full",
+          "id": "3945ca4d-b91c-4d93-b5f2-bdeae0c32941-6",
+          "time": 61.6,
+          "metadata": {
+            "width": 1920,
+            "height": 1080,
+            "zoomScale": 1,
+            "browserGpuMode": "auto",
+            "warnings": [],
+            "partial": false
+          },
+          "createdAt": 1798262099268,
+          "contentHash": "7a782abd030377533b180acfc89695031e83876d88804e577a006b92cf858773",
+          "revision": "08f62c5b-5e24-4990-9972-c2bc4f943a5a",
+          "inputFingerprint": "e829f0e54ab8fff07d5ed7efead4b56041ed44ac37200088bebf7f4beec2b23d",
+          "inputScope": "local-project-files",
+          "attribution": "recorded-revision",
+          "status": "cleaned",
+          "cleanedAfterRender": "5fca765c-2757-492a-af4b-e5810f49409e"
+        },
+        {
+          "scope": "full",
+          "id": "3945ca4d-b91c-4d93-b5f2-bdeae0c32941-7",
+          "time": 68,
+          "metadata": {
+            "width": 1920,
+            "height": 1080,
+            "zoomScale": 1,
+            "browserGpuMode": "auto",
+            "warnings": [],
+            "partial": false
+          },
+          "createdAt": 1798262099270,
+          "contentHash": "e81e083eb35fd57f509bd0fd858f3fc3f681363f3794d985adceb2e440b2bb03",
+          "revision": "08f62c5b-5e24-4990-9972-c2bc4f943a5a",
+          "inputFingerprint": "e829f0e54ab8fff07d5ed7efead4b56041ed44ac37200088bebf7f4beec2b23d",
+          "inputScope": "local-project-files",
+          "attribution": "recorded-revision",
+          "status": "cleaned",
+          "cleanedAfterRender": "5fca765c-2757-492a-af4b-e5810f49409e"
+        },
+        {
+          "scope": "full",
+          "id": "3945ca4d-b91c-4d93-b5f2-bdeae0c32941-8",
+          "time": 75,
+          "metadata": {
+            "width": 1920,
+            "height": 1080,
+            "zoomScale": 1,
+            "browserGpuMode": "auto",
+            "warnings": [],
+            "partial": false
+          },
+          "createdAt": 1798262099271,
+          "contentHash": "6a746765f3941ca45b26a6965859f5991af3e5fd8f9710e2985a376dcfe8324a",
+          "revision": "08f62c5b-5e24-4990-9972-c2bc4f943a5a",
+          "inputFingerprint": "e829f0e54ab8fff07d5ed7efead4b56041ed44ac37200088bebf7f4beec2b23d",
+          "inputScope": "local-project-files",
+          "attribution": "recorded-revision",
+          "status": "cleaned",
+          "cleanedAfterRender": "5fca765c-2757-492a-af4b-e5810f49409e"
+        },
+        {
+          "scope": "full",
+          "id": "3945ca4d-b91c-4d93-b5f2-bdeae0c32941-9",
+          "time": 83.5,
+          "metadata": {
+            "width": 1920,
+            "height": 1080,
+            "zoomScale": 1,
+            "browserGpuMode": "auto",
+            "warnings": [],
+            "partial": false
+          },
+          "createdAt": 1798262099272,
+          "contentHash": "7d948632cffa59540c4d6dad7324955a9c2d10f76863b2b523b665656d07d50c",
+          "revision": "08f62c5b-5e24-4990-9972-c2bc4f943a5a",
+          "inputFingerprint": "e829f0e54ab8fff07d5ed7efead4b56041ed44ac37200088bebf7f4beec2b23d",
+          "inputScope": "local-project-files",
+          "attribution": "recorded-revision",
+          "status": "cleaned",
+          "cleanedAfterRender": "5fca765c-2757-492a-af4b-e5810f49409e"
+        },
+        {
+          "scope": "full",
+          "id": "3945ca4d-b91c-4d93-b5f2-bdeae0c32941-10",
+          "time": 92.5,
+          "metadata": {
+            "width": 1920,
+            "height": 1080,
+            "zoomScale": 1,
+            "browserGpuMode": "auto",
+            "warnings": [],
+            "partial": false
+          },
+          "createdAt": 1798262099272,
+          "contentHash": "eae9303a0c67293eea20ed52660153c30a511415fb8f0dd1d7f6ef72e8467275",
+          "revision": "08f62c5b-5e24-4990-9972-c2bc4f943a5a",
+          "inputFingerprint": "e829f0e54ab8fff07d5ed7efead4b56041ed44ac37200088bebf7f4beec2b23d",
+          "inputScope": "local-project-files",
+          "attribution": "recorded-revision",
+          "status": "cleaned",
+          "cleanedAfterRender": "5fca765c-2757-492a-af4b-e5810f49409e"
+        },
+        {
+          "scope": "full",
+          "id": "3945ca4d-b91c-4d93-b5f2-bdeae0c32941-11",
+          "time": 104.2,
+          "metadata": {
+            "width": 1920,
+            "height": 1080,
+            "zoomScale": 1,
+            "browserGpuMode": "auto",
+            "warnings": [],
+            "partial": false
+          },
+          "createdAt": 1798262099273,
+          "contentHash": "348a58aea30922241e4e7088026dd715d7d7f99ca301d41c1ba171180778ae10",
+          "revision": "08f62c5b-5e24-4990-9972-c2bc4f943a5a",
+          "inputFingerprint": "e829f0e54ab8fff07d5ed7efead4b56041ed44ac37200088bebf7f4beec2b23d",
+          "inputScope": "local-project-files",
+          "attribution": "recorded-revision",
+          "status": "cleaned",
+          "cleanedAfterRender": "5fca765c-2757-492a-af4b-e5810f49409e"
+        },
+        {
+          "scope": "full",
+          "id": "3945ca4d-b91c-4d93-b5f2-bdeae0c32941-12",
+          "time": 113.6,
+          "metadata": {
+            "width": 1920,
+            "height": 1080,
+            "zoomScale": 1,
+            "browserGpuMode": "auto",
+            "warnings": [],
+            "partial": false
+          },
+          "createdAt": 1798262099274,
+          "contentHash": "8f98cba0f4d2bccfbdd19bad7464c6919d4507d8fdeca2f24af8e2fff152728d",
+          "revision": "08f62c5b-5e24-4990-9972-c2bc4f943a5a",
+          "inputFingerprint": "e829f0e54ab8fff07d5ed7efead4b56041ed44ac37200088bebf7f4beec2b23d",
+          "inputScope": "local-project-files",
+          "attribution": "recorded-revision",
+          "status": "cleaned",
+          "cleanedAfterRender": "5fca765c-2757-492a-af4b-e5810f49409e"
+        },
+        {
+          "scope": "full",
+          "id": "3945ca4d-b91c-4d93-b5f2-bdeae0c32941-13",
+          "time": 118.5,
+          "metadata": {
+            "width": 1920,
+            "height": 1080,
+            "zoomScale": 1,
+            "browserGpuMode": "auto",
+            "warnings": [],
+            "partial": false
+          },
+          "createdAt": 1798262099275,
+          "contentHash": "a09f3dc131f12d3463df580ebe6ecd1c4c33ccbee8fa2cb8720d8bc39851d1f4",
+          "revision": "08f62c5b-5e24-4990-9972-c2bc4f943a5a",
+          "inputFingerprint": "e829f0e54ab8fff07d5ed7efead4b56041ed44ac37200088bebf7f4beec2b23d",
+          "inputScope": "local-project-files",
+          "attribution": "recorded-revision",
+          "status": "cleaned",
+          "cleanedAfterRender": "5fca765c-2757-492a-af4b-e5810f49409e"
+        },
+        {
+          "scope": "full",
+          "id": "3945ca4d-b91c-4d93-b5f2-bdeae0c32941-14",
+          "time": 119.75,
+          "metadata": {
+            "width": 1920,
+            "height": 1080,
+            "zoomScale": 1,
+            "browserGpuMode": "auto",
+            "warnings": [],
+            "partial": false
+          },
+          "createdAt": 1798262099276,
+          "contentHash": "fbfa8c2ec2b6a8a6efc084f408e88bb1a0c6c3ddbb6e6266ec593828959933b8",
+          "revision": "08f62c5b-5e24-4990-9972-c2bc4f943a5a",
+          "inputFingerprint": "e829f0e54ab8fff07d5ed7efead4b56041ed44ac37200088bebf7f4beec2b23d",
+          "inputScope": "local-project-files",
+          "attribution": "recorded-revision",
+          "status": "cleaned",
+          "cleanedAfterRender": "5fca765c-2757-492a-af4b-e5810f49409e"
+        }
+      ],
+      "ccd35806-e815-48eb-a34e-1c80b1c4a6d9": [
+        {
+          "scope": "full",
+          "id": "967b9be9-b10a-4b34-aa4f-48979c5a6b12-0",
+          "time": 4.4,
+          "metadata": {
+            "width": 1920,
+            "height": 1080,
+            "zoomScale": 1,
+            "browserGpuMode": "auto",
+            "warnings": [],
+            "partial": false
+          },
+          "createdAt": 1798262252613,
+          "contentHash": "fc382dab05eecb5364dc89d6d69b1baba98667061e06098c2a3986fbc0d4d526",
+          "revision": "ccd35806-e815-48eb-a34e-1c80b1c4a6d9",
+          "inputFingerprint": "77a47c1b3374cdf7c49daa338f878823486646337b4b29c492382166745745c3",
+          "inputScope": "local-project-files",
+          "attribution": "recorded-revision",
+          "status": "cleaned",
+          "cleanedAfterRender": "5fca765c-2757-492a-af4b-e5810f49409e"
+        },
+        {
+          "scope": "full",
+          "id": "967b9be9-b10a-4b34-aa4f-48979c5a6b12-1",
+          "time": 53.6,
+          "metadata": {
+            "width": 1920,
+            "height": 1080,
+            "zoomScale": 1,
+            "browserGpuMode": "auto",
+            "warnings": [],
+            "partial": false
+          },
+          "createdAt": 1798262252614,
+          "contentHash": "5af9d72e056f31ab8d0662950b7a92e14a94681433481c193d3c6834d91e4c64",
+          "revision": "ccd35806-e815-48eb-a34e-1c80b1c4a6d9",
+          "inputFingerprint": "77a47c1b3374cdf7c49daa338f878823486646337b4b29c492382166745745c3",
+          "inputScope": "local-project-files",
+          "attribution": "recorded-revision",
+          "status": "cleaned",
+          "cleanedAfterRender": "5fca765c-2757-492a-af4b-e5810f49409e"
+        },
+        {
+          "scope": "full",
+          "id": "967b9be9-b10a-4b34-aa4f-48979c5a6b12-2",
+          "time": 61.6,
+          "metadata": {
+            "width": 1920,
+            "height": 1080,
+            "zoomScale": 1,
+            "browserGpuMode": "auto",
+            "warnings": [],
+            "partial": false
+          },
+          "createdAt": 1798262252615,
+          "contentHash": "bafa69ab6f0c707a61fd2eb47710e668892fc6a5167c3420103ffeeebb0bdcbf",
+          "revision": "ccd35806-e815-48eb-a34e-1c80b1c4a6d9",
+          "inputFingerprint": "77a47c1b3374cdf7c49daa338f878823486646337b4b29c492382166745745c3",
+          "inputScope": "local-project-files",
+          "attribution": "recorded-revision",
+          "status": "cleaned",
+          "cleanedAfterRender": "5fca765c-2757-492a-af4b-e5810f49409e"
+        },
+        {
+          "scope": "full",
+          "id": "967b9be9-b10a-4b34-aa4f-48979c5a6b12-3",
+          "time": 68,
+          "metadata": {
+            "width": 1920,
+            "height": 1080,
+            "zoomScale": 1,
+            "browserGpuMode": "auto",
+            "warnings": [],
+            "partial": false
+          },
+          "createdAt": 1798262252616,
+          "contentHash": "3bf11bfcb658ee57ca943c583611fd59e084f06a1654c827d2cf727d0b18b078",
+          "revision": "ccd35806-e815-48eb-a34e-1c80b1c4a6d9",
+          "inputFingerprint": "77a47c1b3374cdf7c49daa338f878823486646337b4b29c492382166745745c3",
+          "inputScope": "local-project-files",
+          "attribution": "recorded-revision",
+          "status": "cleaned",
+          "cleanedAfterRender": "5fca765c-2757-492a-af4b-e5810f49409e"
+        },
+        {
+          "scope": "full",
+          "id": "967b9be9-b10a-4b34-aa4f-48979c5a6b12-4",
+          "time": 70.9,
+          "metadata": {
+            "width": 1920,
+            "height": 1080,
+            "zoomScale": 1,
+            "browserGpuMode": "auto",
+            "warnings": [],
+            "partial": false
+          },
+          "createdAt": 1798262252617,
+          "contentHash": "fd8eb6f72fd9730a8575d7c2605087affbdaa6f88f7dc30da5514861b4b22658",
+          "revision": "ccd35806-e815-48eb-a34e-1c80b1c4a6d9",
+          "inputFingerprint": "77a47c1b3374cdf7c49daa338f878823486646337b4b29c492382166745745c3",
+          "inputScope": "local-project-files",
+          "attribution": "recorded-revision",
+          "status": "cleaned",
+          "cleanedAfterRender": "5fca765c-2757-492a-af4b-e5810f49409e"
+        },
+        {
+          "scope": "full",
+          "id": "967b9be9-b10a-4b34-aa4f-48979c5a6b12-5",
+          "time": 71.8,
+          "metadata": {
+            "width": 1920,
+            "height": 1080,
+            "zoomScale": 1,
+            "browserGpuMode": "auto",
+            "warnings": [],
+            "partial": false
+          },
+          "createdAt": 1798262252618,
+          "contentHash": "028012b54d69cedb2486578c48ac604cef9e2ffb082b503dbf1f8b31cd0dea52",
+          "revision": "ccd35806-e815-48eb-a34e-1c80b1c4a6d9",
+          "inputFingerprint": "77a47c1b3374cdf7c49daa338f878823486646337b4b29c492382166745745c3",
+          "inputScope": "local-project-files",
+          "attribution": "recorded-revision",
+          "status": "cleaned",
+          "cleanedAfterRender": "5fca765c-2757-492a-af4b-e5810f49409e"
+        },
+        {
+          "scope": "full",
+          "id": "967b9be9-b10a-4b34-aa4f-48979c5a6b12-6",
+          "time": 119.75,
+          "metadata": {
+            "width": 1920,
+            "height": 1080,
+            "zoomScale": 1,
+            "browserGpuMode": "auto",
+            "warnings": [],
+            "partial": false
+          },
+          "createdAt": 1798262252619,
+          "contentHash": "9784216f6478b9aea7b37a17f7ef46665e49579561238ffef85493b8e2610dad",
+          "revision": "ccd35806-e815-48eb-a34e-1c80b1c4a6d9",
+          "inputFingerprint": "77a47c1b3374cdf7c49daa338f878823486646337b4b29c492382166745745c3",
+          "inputScope": "local-project-files",
+          "attribution": "recorded-revision",
+          "status": "cleaned",
+          "cleanedAfterRender": "5fca765c-2757-492a-af4b-e5810f49409e"
+        }
+      ],
+      "e7347f10-f314-4fdb-bea8-223d3c8dec1b": [
+        {
+          "scope": "full",
+          "id": "0b877bcd-2600-47f3-b324-898f4dc713db-0",
+          "image": "K:\\workspace\\soft-manager\\promo-video\\film\\.hyperframes\\artifacts\\snapshots\\10cd2a3b-4d3b-4610-9646-adda0417923a\\frame-00-at-61.6s.png",
+          "time": 61.6,
+          "metadata": {
+            "width": 1920,
+            "height": 1080,
+            "zoomScale": 1,
+            "browserGpuMode": "auto",
+            "warnings": [],
+            "partial": false
+          },
+          "createdAt": 1798262297479,
+          "contentHash": "09d111fa241b1ae85bf02dfd101a19cfeee9d537762b51ae02d42000d305b121",
+          "revision": "e7347f10-f314-4fdb-bea8-223d3c8dec1b",
+          "inputFingerprint": "fadee1f2cfbc968386c77c5a632ff489e412c29e0366506f8416c0acecbacf66",
+          "inputScope": "local-project-files",
+          "attribution": "recorded-revision"
+        },
+        {
+          "scope": "full",
+          "id": "0b877bcd-2600-47f3-b324-898f4dc713db-1",
+          "image": "K:\\workspace\\soft-manager\\promo-video\\film\\.hyperframes\\artifacts\\snapshots\\10cd2a3b-4d3b-4610-9646-adda0417923a\\frame-01-at-63.3s.png",
+          "time": 63.3,
+          "metadata": {
+            "width": 1920,
+            "height": 1080,
+            "zoomScale": 1,
+            "browserGpuMode": "auto",
+            "warnings": [],
+            "partial": false
+          },
+          "createdAt": 1798262297481,
+          "contentHash": "bf20b2a8ee60a3d9d010ef0037ecb1f6be4150e36956d43744ea8113e508a445",
+          "revision": "e7347f10-f314-4fdb-bea8-223d3c8dec1b",
+          "inputFingerprint": "fadee1f2cfbc968386c77c5a632ff489e412c29e0366506f8416c0acecbacf66",
+          "inputScope": "local-project-files",
+          "attribution": "recorded-revision"
+        },
+        {
+          "scope": "full",
+          "id": "0b877bcd-2600-47f3-b324-898f4dc713db-2",
+          "image": "K:\\workspace\\soft-manager\\promo-video\\film\\.hyperframes\\artifacts\\snapshots\\10cd2a3b-4d3b-4610-9646-adda0417923a\\frame-02-at-119.75s.png",
+          "time": 119.75,
+          "metadata": {
+            "width": 1920,
+            "height": 1080,
+            "zoomScale": 1,
+            "browserGpuMode": "auto",
+            "warnings": [],
+            "partial": false
+          },
+          "createdAt": 1798262297483,
+          "contentHash": "9784216f6478b9aea7b37a17f7ef46665e49579561238ffef85493b8e2610dad",
+          "revision": "e7347f10-f314-4fdb-bea8-223d3c8dec1b",
+          "inputFingerprint": "fadee1f2cfbc968386c77c5a632ff489e412c29e0366506f8416c0acecbacf66",
+          "inputScope": "local-project-files",
+          "attribution": "recorded-revision"
+        }
+      ]
+    },
+    "unversioned": []
+  },
+  "renders": {
+    "latest": {
+      "id": "5fca765c-2757-492a-af4b-e5810f49409e",
+      "completedAt": 1798262876265,
+      "output": "K:\\workspace\\soft-manager\\promo-video\\out\\armory-promo-1080p.mp4",
+      "status": "completed",
+      "revision": "e7347f10-f314-4fdb-bea8-223d3c8dec1b"
+    },
+    "retainedRevisions": [
+      "e7347f10-f314-4fdb-bea8-223d3c8dec1b"
+    ]
+  },
+  "pendingArtifactCleanup": []
+}

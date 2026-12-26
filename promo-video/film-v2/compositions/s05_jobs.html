@@ -1,0 +1,253 @@
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #111110;
+      color: #f5f5f2;
+      font-family: "MiSans", sans-serif;
+    }
+    #s05-bg {
+      position: absolute;
+      inset: -120px;
+    }
+    #s05-glow {
+      position: absolute;
+      right: -220px;
+      top: -280px;
+      width: 1400px;
+      height: 1100px;
+      border-radius: 50%;
+      background: radial-gradient(closest-side, rgba(251, 191, 36, 0.2), rgba(251, 191, 36, 0) 70%);
+    }
+    #s05-glow2 {
+      position: absolute;
+      left: -260px;
+      bottom: -320px;
+      width: 1000px;
+      height: 900px;
+      border-radius: 50%;
+      background: radial-gradient(closest-side, rgba(245, 245, 242, 0.08), rgba(245, 245, 242, 0) 70%);
+    }
+    #s05-grid {
+      position: absolute;
+      inset: 0;
+      background-image: radial-gradient(rgba(245, 245, 242, 0.07) 1.2px, transparent 1.2px);
+      background-size: 44px 44px;
+      -webkit-mask-image: linear-gradient(90deg, #000 0%, rgba(0, 0, 0, 0.4) 46%, transparent 70%);
+      mask-image: linear-gradient(90deg, #000 0%, rgba(0, 0, 0, 0.4) 46%, transparent 70%);
+    }
+    .s05-brand {
+      position: absolute;
+      z-index: 30;
+      left: 64px;
+      top: 44px;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      font-size: 26px;
+      font-weight: 600;
+    }
+    .s05-brand img {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+    }
+    .s05-sec {
+      position: absolute;
+      z-index: 30;
+      right: 64px;
+      top: 48px;
+      font-size: 24px;
+      font-weight: 500;
+      letter-spacing: 0.06em;
+      color: #9c9a93;
+    }
+    .s05-idx {
+      position: absolute;
+      z-index: 30;
+      left: 64px;
+      bottom: 50px;
+      font-size: 24px;
+      font-weight: 600;
+      letter-spacing: 0.14em;
+      color: #7d7b75;
+    }
+    #s05-eyebrow {
+      position: absolute;
+      left: 112px;
+      top: 276px;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      font-size: 30px;
+      font-weight: 600;
+      color: #fbbf24;
+      letter-spacing: 0.08em;
+    }
+    #s05-eyebrow i {
+      width: 34px;
+      height: 4px;
+      border-radius: 4px;
+      background: #fbbf24;
+    }
+    .s05-h1 {
+      position: absolute;
+      left: 106px;
+      font-size: 108px;
+      font-weight: 900;
+      line-height: 1.07;
+      letter-spacing: 0.01em;
+      white-space: nowrap;
+    }
+    #s05-h1a {
+      top: 332px;
+    }
+    #s05-h1b {
+      top: 452px;
+    }
+    #s05-h1b em {
+      font-style: normal;
+      color: #fbbf24;
+    }
+    #s05-sub {
+      position: absolute;
+      left: 112px;
+      top: 610px;
+      font-size: 32px;
+      font-weight: 500;
+      color: #9c9a93;
+      line-height: 1.5;
+      white-space: nowrap;
+    }
+    /* 右侧产品窗口 */
+    #s05-stage {
+      position: absolute;
+      left: 800px;
+      top: 178px;
+      width: 1060px;
+      height: 676px;
+      overflow: hidden;
+      border-radius: 18px;
+      box-shadow: 0 60px 120px -30px rgba(0, 0, 0, 0.75), 0 0 0 1.5px rgba(245, 245, 242, 0.14);
+    }
+    #s05-cam {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1060px;
+      height: 676px;
+      transform-origin: 0 0;
+    }
+    #s05-win {
+      position: absolute;
+      inset: 0;
+      border-radius: 18px;
+      overflow: hidden;
+      background: #1a1a19;
+    }
+    #s05-win img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    /* 任务队列标注（推近后出现在面板左侧） */
+    .s05-chip {
+      position: absolute;
+      left: 796px;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      height: 72px;
+      padding: 0 26px 0 20px;
+      border-radius: 18px;
+      background: rgba(20, 20, 19, 0.94);
+      box-shadow: 0 24px 56px rgba(0, 0, 0, 0.55), inset 0 0 0 1.5px rgba(245, 245, 242, 0.16);
+      font-size: 28px;
+      font-weight: 700;
+      color: #f5f5f2;
+      white-space: nowrap;
+    }
+    .s05-chip i {
+      width: 6px;
+      height: 34px;
+      border-radius: 4px;
+      background: #fbbf24;
+    }
+    .s05-chip small {
+      font-size: 22px;
+      font-weight: 500;
+      color: #a3a19a;
+      margin-left: -2px;
+    }
+    #s05-c1 {
+      top: 300px;
+    }
+    #s05-c2 {
+      top: 396px;
+      left: 756px;
+    }
+    #s05-c3 {
+      top: 492px;
+    }
+  </style>
+  <div id="root" data-composition-id="s05" data-width="1920" data-height="1080">
+    <div id="s05-bg" data-layout-allow-overflow>
+      <div id="s05-glow2"></div>
+      <div id="s05-glow"></div>
+    </div>
+    <div id="s05-grid"></div>
+
+    <div class="s05-brand" data-layout-ignore><img src="assets/img/app_icon.png" alt="" /><span>藏器 · Armory</span></div>
+    <div class="s05-sec" data-layout-ignore>05 / 12 · 任务队列</div>
+    <div class="s05-idx" data-layout-ignore>QUEUE</div>
+
+    <div id="s05-eyebrow"><i></i><span>本机软件 · 一键操作与任务队列</span></div>
+    <div id="s05-h1a" class="s05-h1">一键更新</div>
+    <div id="s05-h1b" class="s05-h1"><em>队列</em>全速跑</div>
+    <div id="s05-sub">批量下发 · 8 个常驻 Worker · 并发可调</div>
+
+    <div id="s05-stage">
+      <div id="s05-cam">
+        <div id="s05-win">
+          <img src="assets/img/jobs.png" alt="藏器任务队列：下载进度、暂停、续传与完成状态" />
+        </div>
+      </div>
+    </div>
+
+    <div id="s05-c1" class="s05-chip"><i></i><span>8 个常驻 Worker</span><small>并发 1 – 8</small></div>
+    <div id="s05-c2" class="s05-chip"><i></i><span>实时速度 · 剩余时间</span></div>
+    <div id="s05-c3" class="s05-chip"><i></i><span>暂停 · 继续 · 断点续传</span></div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo("#s05-glow", { x: 60, y: -30 }, { x: -60, y: 40, duration: 9.9, ease: "sine.inOut" }, 0);
+    tl.fromTo("#s05-glow2", { x: -30 }, { x: 40, duration: 9.9, ease: "sine.inOut" }, 0);
+
+    // 窗口入场
+    tl.fromTo("#s05-win", { opacity: 0, scale: 1.07, filter: "blur(16px)" }, { opacity: 1, scale: 1, filter: "blur(0px)", duration: 0.7, ease: "expo.out" }, 0.02);
+
+    // 标题
+    tl.fromTo("#s05-eyebrow", { opacity: 0, x: -18, filter: "blur(8px)" }, { opacity: 1, x: 0, filter: "blur(0px)", duration: 0.45, ease: "expo.out" }, 0.3);
+    tl.fromTo("#s05-h1a", { opacity: 0, y: 28, filter: "blur(12px)" }, { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.5, ease: "expo.out" }, 0.5);
+    tl.fromTo("#s05-h1b", { opacity: 0, y: 28, filter: "blur(12px)" }, { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.5, ease: "expo.out" }, 0.86);
+    tl.fromTo("#s05-sub", { opacity: 0, y: 14 }, { opacity: 1, y: 0, duration: 0.42, ease: "expo.out" }, 1.2);
+
+    // 镜头推到任务队列面板
+    tl.to("#s05-cam", { scale: 1.55, x: -600, y: -252, duration: 1.0, ease: "power2.inOut" }, 2.3);
+
+    // 三条标注随旁白出现
+    tl.fromTo("#s05-c1", { opacity: 0, x: -26, filter: "blur(8px)" }, { opacity: 1, x: 0, filter: "blur(0px)", duration: 0.45, ease: "expo.out" }, 2.65);
+    tl.fromTo("#s05-c2", { opacity: 0, x: -26, filter: "blur(8px)" }, { opacity: 1, x: 0, filter: "blur(0px)", duration: 0.45, ease: "expo.out" }, 3.75);
+    tl.fromTo("#s05-c3", { opacity: 0, x: -26, filter: "blur(8px)" }, { opacity: 1, x: 0, filter: "blur(0px)", duration: 0.45, ease: "expo.out" }, 5.08);
+    tl.to("#s05-c3", { scale: 1.04, duration: 0.35, ease: "power2.out", yoyo: true, repeat: 1 }, 6.0);
+
+    // 离场：放大虚化，冲入下一幕
+    tl.to("#s05-stage", { scale: 1.06, filter: "blur(12px)", opacity: 0, duration: 0.56, ease: "power2.in" }, 9.30);
+    tl.to(".s05-chip", { opacity: 0, x: 30, duration: 0.4, ease: "power2.in" }, 9.30);
+    tl.to(["#s05-eyebrow", "#s05-h1a", "#s05-h1b", "#s05-sub"], { opacity: 0, x: -40, filter: "blur(8px)", duration: 0.46, ease: "power2.in" }, 9.34);
+    window.__timelines["s05"] = tl;
+  </script>
+</template>

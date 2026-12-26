@@ -1,0 +1,316 @@
+﻿<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #f4f3ef;
+      color: #171717;
+      font-family: "MiSans", sans-serif;
+    }
+    #s09-bg {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+    }
+    #s09-blob1 {
+      position: absolute;
+      left: -320px;
+      top: -320px;
+      width: 1200px;
+      height: 1000px;
+      border-radius: 50%;
+      background: radial-gradient(closest-side, rgba(251, 191, 36, 0.46), rgba(251, 191, 36, 0.12) 52%, rgba(251, 191, 36, 0) 74%);
+    }
+    #s09-blob2 {
+      position: absolute;
+      right: -320px;
+      bottom: -380px;
+      width: 1100px;
+      height: 940px;
+      border-radius: 50%;
+      background: radial-gradient(closest-side, rgba(23, 23, 23, 0.11), rgba(23, 23, 23, 0) 70%);
+    }
+    #s09-grid {
+      position: absolute;
+      inset: 0;
+      background-image: linear-gradient(rgba(23, 23, 23, 0.05) 1px, transparent 1px), linear-gradient(90deg, rgba(23, 23, 23, 0.05) 1px, transparent 1px);
+      background-size: 96px 96px;
+      -webkit-mask-image: linear-gradient(100deg, rgba(0, 0, 0, 0.9), rgba(0, 0, 0, 0.12) 60%, transparent 85%);
+      mask-image: linear-gradient(100deg, rgba(0, 0, 0, 0.9), rgba(0, 0, 0, 0.12) 60%, transparent 85%);
+    }
+    .s09-brand {
+      position: absolute;
+      z-index: 30;
+      left: 64px;
+      top: 44px;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      font-size: 26px;
+      font-weight: 600;
+    }
+    .s09-brand img {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+    }
+    .s09-sec {
+      position: absolute;
+      z-index: 30;
+      right: 64px;
+      top: 48px;
+      font-size: 24px;
+      font-weight: 500;
+      letter-spacing: 0.06em;
+      color: #79766e;
+    }
+    .s09-idx {
+      position: absolute;
+      z-index: 30;
+      left: 64px;
+      bottom: 50px;
+      font-size: 24px;
+      font-weight: 600;
+      letter-spacing: 0.14em;
+      color: #8b8880;
+    }
+    #s09-eyebrow {
+      position: absolute;
+      left: 112px;
+      top: 232px;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      font-size: 30px;
+      font-weight: 600;
+      color: #b45309;
+      letter-spacing: 0.08em;
+    }
+    #s09-eyebrow i {
+      width: 34px;
+      height: 4px;
+      border-radius: 4px;
+      background: #d97706;
+    }
+    .s09-h1 {
+      position: absolute;
+      left: 106px;
+      font-size: 108px;
+      font-weight: 900;
+      line-height: 1.07;
+      letter-spacing: 0.01em;
+      white-space: nowrap;
+    }
+    #s09-h1a {
+      top: 288px;
+    }
+    #s09-h1a em {
+      font-style: normal;
+      color: #b45309;
+    }
+    #s09-h1b {
+      top: 408px;
+    }
+    #s09-platforms {
+      position: absolute;
+      left: 110px;
+      top: 566px;
+      display: grid;
+      grid-template-columns: repeat(4, 150px);
+      gap: 12px;
+    }
+    .s09-pf {
+      height: 58px;
+      border-radius: 16px;
+      background: rgba(255, 255, 255, 0.88);
+      box-shadow: inset 0 0 0 1.5px rgba(23, 23, 23, 0.1), 0 12px 26px rgba(23, 23, 23, 0.08);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 27px;
+      font-weight: 700;
+      color: #171717;
+      white-space: nowrap;
+    }
+    .s09-pf.hot {
+      background: #171717;
+      color: #fbbf24;
+      box-shadow: 0 16px 34px rgba(23, 23, 23, 0.28);
+    }
+    #s09-sub {
+      position: absolute;
+      left: 112px;
+      top: 724px;
+      font-size: 28px;
+      font-weight: 500;
+      color: #4c4a45;
+      white-space: nowrap;
+    }
+    #s09-stage {
+      position: absolute;
+      left: 800px;
+      top: 178px;
+      width: 1060px;
+      height: 676px;
+      overflow: hidden;
+      border-radius: 18px;
+      box-shadow: 0 60px 110px -34px rgba(23, 23, 23, 0.5), 0 0 0 1.5px rgba(23, 23, 23, 0.1);
+    }
+    #s09-cam {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1060px;
+      height: 676px;
+      transform-origin: 0 0;
+    }
+    #s09-win {
+      position: absolute;
+      inset: 0;
+      border-radius: 18px;
+      overflow: hidden;
+      background: #fff;
+    }
+    #s09-win img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    #s09-badge1 {
+      position: absolute;
+      right: 38px;
+      top: 150px;
+      z-index: 25;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      height: 66px;
+      padding: 0 26px;
+      border-radius: 18px;
+      background: #171717;
+      color: #f7f7f5;
+      font-size: 28px;
+      font-weight: 800;
+      box-shadow: 0 24px 56px rgba(23, 23, 23, 0.36);
+      white-space: nowrap;
+    }
+    #s09-badge1 b {
+      color: #fbbf24;
+      font-weight: 900;
+    }
+    #s09-badge2 {
+      position: absolute;
+      left: 766px;
+      top: 812px;
+      z-index: 25;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      height: 66px;
+      padding: 0 26px;
+      border-radius: 18px;
+      background: #fbbf24;
+      color: #171717;
+      font-size: 27px;
+      font-weight: 800;
+      box-shadow: 0 26px 56px rgba(23, 23, 23, 0.3);
+      white-space: nowrap;
+    }
+
+    #s09-badge3 {
+      position: absolute;
+      right: 38px;
+      top: 232px;
+      z-index: 25;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      height: 60px;
+      padding: 0 24px;
+      border-radius: 18px;
+      background: rgba(255, 255, 255, 0.96);
+      color: #171717;
+      font-size: 28px;
+      font-weight: 700;
+      box-shadow: 0 22px 50px rgba(23, 23, 23, 0.2), inset 0 0 0 1.5px rgba(23, 23, 23, 0.08);
+      white-space: nowrap;
+      opacity: 0;
+    }
+    #s09-badge3 b { font-weight: 900; color: #b45309; margin-right: 2px; }
+  </style>
+  <div id="root" data-composition-id="s09" data-width="1920" data-height="1080">
+    <div id="s09-bg">
+      <div id="s09-grid"></div>
+      <div id="s09-blob1"></div>
+      <div id="s09-blob2"></div>
+    </div>
+
+    <div class="s09-brand" data-layout-ignore><img src="assets/img/app_icon.png" alt="" /><span>藏器 · Armory</span></div>
+    <div class="s09-sec" data-layout-ignore>09 / 12 · YunX 下载 · 网盘</div>
+    <div class="s09-idx" data-layout-ignore>PAN</div>
+
+    <div id="s09-eyebrow"><i></i><span>YunX 下载 · 网盘</span></div>
+    <div id="s09-h1a" class="s09-h1"><em>八大网盘</em></div>
+    <div id="s09-h1b" class="s09-h1">一个窗口收好</div>
+
+    <div id="s09-platforms">
+      <span class="s09-pf hot">夸克</span>
+      <span class="s09-pf">UC</span>
+      <span class="s09-pf">百度</span>
+      <span class="s09-pf">123</span>
+      <span class="s09-pf">115</span>
+      <span class="s09-pf">迅雷</span>
+      <span class="s09-pf">139</span>
+      <span class="s09-pf">蓝奏云</span>
+    </div>
+    <div id="s09-sub">网页登录 · 多账号 · 浏览 / 转存 / 下载</div>
+
+    <div id="s09-stage">
+      <div id="s09-cam">
+        <div id="s09-win">
+          <img src="assets/img/yunx_accounts.png" alt="YunX 下载网盘账号：八大网盘网页登录与账号管理" />
+        </div>
+      </div>
+    </div>
+    <div id="s09-badge1"><span>网页登录</span><b>· 不用抓 Cookie</b></div>
+    <div id="s09-badge2"><span>粘贴分享链接 → 自动识别平台与提取码</span></div>
+    <div id="s09-badge3"><b>整个文件夹</b>也能搬 · 按原目录结构保存</div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo("#s09-blob1", { x: -50, y: -20 }, { x: 60, y: 30, duration: 12.6, ease: "sine.inOut" }, 0);
+    tl.fromTo("#s09-blob2", { x: 30 }, { x: -40, duration: 12.6, ease: "sine.inOut" }, 0);
+
+    // 窗口入场
+    tl.fromTo("#s09-win", { opacity: 0, x: -110, scale: 1.05, filter: "blur(16px)" }, { opacity: 1, x: 0, scale: 1, filter: "blur(0px)", duration: 0.7, ease: "expo.out" }, 0.02);
+
+    // 标题
+    tl.fromTo("#s09-eyebrow", { opacity: 0, x: -18, filter: "blur(8px)" }, { opacity: 1, x: 0, filter: "blur(0px)", duration: 0.42, ease: "expo.out" }, 0.3);
+    tl.fromTo("#s09-h1a", { opacity: 0, y: 26, filter: "blur(12px)" }, { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.5, ease: "expo.out" }, 0.5);
+    tl.fromTo("#s09-h1b", { opacity: 0, y: 26, filter: "blur(12px)" }, { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.5, ease: "expo.out" }, 0.8);
+
+    // 八大平台标签依次点亮
+    tl.fromTo(".s09-pf", { opacity: 0, y: 18, scale: 0.9 }, { opacity: 1, y: 0, scale: 1, duration: 0.34, stagger: 0.1, ease: "back.out(1.7)" }, 1.5);
+
+    // 网页登录：不用自己抓 Cookie
+    tl.fromTo("#s09-sub", { opacity: 0, y: 14 }, { opacity: 1, y: 0, duration: 0.4, ease: "expo.out" }, 3.5);
+    tl.fromTo("#s09-badge1", { opacity: 0, y: -22, scale: 0.9 }, { opacity: 1, y: 0, scale: 1, duration: 0.46, ease: "back.out(1.6)" }, 3.55);
+    tl.to("#s09-cam", { scale: 1.55, x: -430, y: -110, duration: 1.0, ease: "power2.inOut" }, 3.6);
+
+    // 能逛目录、转存、下载：镜头轻移；整个文件夹也能搬
+    tl.to("#s09-cam", { scale: 1.62, x: -480, y: -150, duration: 1.0, ease: "sine.inOut" }, 5.7);
+    tl.fromTo("#s09-badge3", { opacity: 0, y: -22, scale: 0.9 }, { opacity: 1, y: 0, scale: 1, duration: 0.46, ease: "back.out(1.6)" }, 7.3);
+
+    // 分享链接自动解析
+    tl.fromTo("#s09-badge2", { opacity: 0, y: 22, scale: 0.92 }, { opacity: 1, y: 0, scale: 1, duration: 0.46, ease: "back.out(1.6)" }, 9.3);
+    tl.to("#s09-cam", { scale: 1.5, x: -540, y: -330, duration: 1.2, ease: "power2.inOut" }, 9.35);
+
+    // 离场
+    tl.to("#s09-stage", { scale: 1.06, filter: "blur(10px)", opacity: 0, duration: 0.5, ease: "power2.in" }, 12.0);
+    tl.to(["#s09-eyebrow", "#s09-h1a", "#s09-h1b", "#s09-platforms", "#s09-sub"], { opacity: 0, x: 40, filter: "blur(8px)", duration: 0.46, ease: "power2.in" }, 12.02);
+    tl.to(["#s09-badge1", "#s09-badge2", "#s09-badge3"], { opacity: 0, duration: 0.35, ease: "power2.in" }, 12.02);
+    window.__timelines["s09"] = tl;
+  </script>
+</template>

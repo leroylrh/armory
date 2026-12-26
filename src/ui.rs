@@ -32,7 +32,7 @@ const PLAT_ICON_WINDOWS: &[u8] = include_bytes!("../assets/plat_windows.rgba");
 const PLAT_ICON_MACOS: &[u8] = include_bytes!("../assets/plat_macos.rgba");
 const PLAT_ICON_LINUX: &[u8] = include_bytes!("../assets/plat_linux.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.21.24";
+pub const VERSION: &str = "1.21.25";
 /// 自动检测更新的间隔（秒）：启动约 2 秒后首次检查，之后每 6 小时
 const AUTO_UPDATE_CHECK_SECS: u64 = 6 * 3600;
 
@@ -67,6 +67,11 @@ struct Toast {
     kind: ToastKind,
     born: Instant,
 }
+
+/// 提示条存活时长（毫秒）
+const TOAST_LIFE_MS: u64 = 3600;
+/// 提示条最多同时保留几条
+const TOAST_MAX: usize = 4;
 
 /// 任务日志卡片上的操作
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -338,6 +343,8 @@ pub struct App {
     jobs_del_confirm: Option<Arc<Job>>,
 
     toasts: Vec<Toast>,
+    /// 「全部暂停」已经用汇总提示覆盖的任务 id：这些任务随后触发的 Paused 事件不再逐条弹提示
+    quiet_pause_ids: HashSet<u64>,
 
     add_open: bool,
     add: AddForm,
@@ -910,6 +917,7 @@ impl App {
             jobs_open: false,
             jobs_del_confirm: None,
             toasts: Vec::new(),
+            quiet_pause_ids: HashSet::new(),
             add_open: false,
             add: AddForm::default(),
             edit_id: None,
@@ -1243,13 +1251,20 @@ impl App {
                         app.pan_pwd_user = "13800005678".into();
                     }
                 }
-                "--demo-web-login" => {
-                    // 截图/冒烟测试用：直接打开夸克网页登录窗口
+                _ if a == "--demo-web-login" || a.starts_with("--demo-web-login=") => {
+                    // 截图/冒烟测试用：直接打开指定平台（默认夸克）的网页登录窗口
                     app.view = View::Yunx;
                     app.yunx_tab = 1;
-                    if let Some(spec) = weblogin::spec_for("quark") {
+                    let key = a.strip_prefix("--demo-web-login=").unwrap_or("quark");
+                    if let Some(spec) = weblogin::spec_for(key) {
                         app.pan_web = Some(weblogin::start(&cc.egui_ctx, spec));
                     }
+                }
+                "--demo-video-modal" => {
+                    // 截图/冒烟测试用：直接打开视频账号 Cookie 弹窗
+                    app.view = View::Yunx;
+                    app.yunx_tab = 1;
+                    app.video_open_login();
                 }
                 "--demo-yunx-fav" | "--demo-share" => {
                     // 仅用于截图验证收藏区与分享解析排版：内存里放示例数据，不写入磁盘
@@ -1757,12 +1772,25 @@ impl App {
     }
 
     fn toast(&mut self, text: impl Into<String>, kind: ToastKind) {
+        // 只在出错（异常 / 操作未通过校验）时提示：成功、完成、已开始、已复制等 Ok / Info 不再打扰
+        if matches!(kind, ToastKind::Ok | ToastKind::Info) {
+            return;
+        }
+        let text = text.into();
+        // 同样内容的提示不重复堆叠：刷新已有那一条的计时与类型，并移到最新位置
+        if let Some(pos) = self.toasts.iter().position(|t| t.text == text) {
+            let mut t = self.toasts.remove(pos);
+            t.kind = kind;
+            t.born = Instant::now();
+            self.toasts.push(t);
+            return;
+        }
         self.toasts.push(Toast {
-            text: text.into(),
+            text,
             kind,
             born: Instant::now(),
         });
-        if self.toasts.len() > 5 {
+        if self.toasts.len() > TOAST_MAX {
             self.toasts.remove(0);
         }
     }
@@ -2505,6 +2533,10 @@ impl App {
         let pal = self.pal.clone();
         let mut save = false;
         let mut cancel = false;
+        let mut web_start: Option<&'static str> = None;
+        let mut web_cancel = false;
+        let active_key = self.pan_web.as_ref().map(|s| s.key.to_string());
+        let other_web_active = active_key.is_some();
         let mframe = egui::Frame::new()
             .fill(pal.panel)
             .stroke(Stroke::new(1.0, pal.border))
@@ -2530,19 +2562,35 @@ impl App {
                 ui.add_space(4.0);
                 ui.add(
                     egui::Label::new(reg(
-                        "不登录也能解析 B 站（最高 720P）等公开内容；小红书需要网页 Cookie，B 站登录后可尝试 1080P，Pixiv 登录后可看受限作品。\n获取方式：浏览器登录对应网站 → F12 → 网络请求里复制 Cookie 请求头，粘贴到这里。凭证只保存在本机。",
+                        "不登录也能解析 B 站（最高 720P）等公开内容；小红书需要登录 Cookie，B 站登录后可尝试 1080P，Pixiv 登录后可看受限作品。\n获取方式：点下方「网页登录」在弹出的窗口里登录对应网站，成功后自动获取并填入 Cookie；也可浏览器登录后 F12 → 网络请求里复制 Cookie 请求头手动粘贴。凭证只保存在本机。",
                         11.5,
                         pal.muted,
                     ))
                     .wrap(),
                 );
                 ui.add_space(10.0);
-                for (label, hint_txt, val) in [
-                    ("哔哩哔哩 Cookie", "SESSDATA=...; bili_jct=...", &mut self.video_cookie_bilibili),
-                    ("小红书 Cookie", "web_session=...; a1=...", &mut self.video_cookie_xhs),
-                    ("Pixiv Cookie", "PHPSESSID=...", &mut self.video_cookie_pixiv),
+                for (label, hint_txt, val, key) in [
+                    ("哔哩哔哩 Cookie", "SESSDATA=...; bili_jct=...", &mut self.video_cookie_bilibili, video::COOKIE_BILIBILI),
+                    ("小红书 Cookie", "web_session=...; a1=...", &mut self.video_cookie_xhs, video::COOKIE_XHS),
+                    ("Pixiv Cookie", "PHPSESSID=...", &mut self.video_cookie_pixiv, video::COOKIE_PIXIV),
                 ] {
-                    ui.label(reg(label, 12.0, pal.text2));
+                    let web_active = active_key.as_deref() == Some(key);
+                    ui.horizontal(|ui| {
+                        ui.label(reg(label, 12.0, pal.text2));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if web_active {
+                                if button(ui, &pal, "取消登录", Btn::Ghost).clicked() {
+                                    web_cancel = true;
+                                }
+                                pill(ui, "等待网页登录…", pal.accent_bg, pal.accent);
+                            } else if button(ui, &pal, "网页登录", Btn::Soft)
+                                .on_hover_text("打开内置浏览器登录该平台，登录成功后自动获取并填入 Cookie")
+                                .clicked()
+                            {
+                                web_start = Some(if other_web_active { "__busy__" } else { key });
+                            }
+                        });
+                    });
                     ui.add(
                         egui::TextEdit::multiline(val)
                             .desired_rows(2)
@@ -2560,6 +2608,18 @@ impl App {
                     }
                 });
             });
+        if web_cancel {
+            if let Some(s) = &self.pan_web {
+                s.cancel.store(true, Ordering::Relaxed);
+            }
+        }
+        if let Some(k) = web_start {
+            if k == "__busy__" {
+                self.toast("当前已有登录窗口，请先完成或取消", ToastKind::Warn);
+            } else {
+                self.pan_begin_login(ctx, k, false);
+            }
+        }
         if cancel {
             self.video_login_open = false;
             return;
@@ -4042,10 +4102,23 @@ impl App {
                             ui.add(egui::Label::new(reg(d, 12.5, pal.text2)).wrap());
                         }
                     });
-                    // 版本 / 来源
+                    // 版本：本机已装版本与最新版本同时展示（可更新时 最新 ≠ 本机）
                     let mut meta: Vec<String> = Vec::new();
-                    if snap.installed && !snap.version.is_empty() {
-                        meta.push(format!("版本 {}", snap.version));
+                    if snap.installed {
+                        let local = if snap.version.is_empty() {
+                            "—".to_string()
+                        } else {
+                            format!("v{}", snap.version)
+                        };
+                        // winget 未报告可用更新时，最新版本即当前版本；版本获取不到时显示 —
+                        let latest = if !snap.available.is_empty() {
+                            format!("v{}", snap.available)
+                        } else if !snap.version.is_empty() {
+                            format!("v{}", snap.version)
+                        } else {
+                            "—".to_string()
+                        };
+                        meta.push(format!("本机 {} · 最新 {}", local, latest));
                     }
                     if snap.installed && !snap.via.is_empty() && snap.via != "winget" {
                         let via = match snap.via.as_str() {
@@ -5437,8 +5510,21 @@ impl App {
             }
         }
         if do_pause_all {
+            // 汇总提示已说明结果，被它覆盖的任务不再逐条弹出「已暂停：xxx」
+            let ids: Vec<u64> = self
+                .jobs
+                .list
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|j| matches!(j.status(), JobStatus::Queued | JobStatus::Running))
+                .map(|j| j.id)
+                .collect();
             let n = self.jobs.pause_all();
-            self.toast(format!("已暂停 {} 个任务", n), ToastKind::Info);
+            self.quiet_pause_ids.extend(ids);
+            if n > 0 {
+                self.toast(format!("已暂停 {} 个任务", n), ToastKind::Info);
+            }
         }
         if do_resume_all {
             let n = self.jobs.resume_all();
@@ -5451,9 +5537,8 @@ impl App {
             let title = job.title.clone();
             match act {
                 JobAct::Pause => {
-                    if self.jobs.pause(&job) {
-                        self.toast(format!("已暂停：{}", title), ToastKind::Info);
-                    }
+                    // 暂停结果统一由任务事件提示（排队中立即提示，进行中在 worker 收尾后提示），这里不再重复弹
+                    self.jobs.pause(&job);
                 }
                 JobAct::Resume => {
                     if self.jobs.resume(&job) {
@@ -8555,12 +8640,12 @@ impl App {
             ui.add_space(6.0);
             }
 
-            // 视频账号（放在云盘账号之后）：B 站 / 小红书 / Pixiv 网页 Cookie，可选
+            // 视频账号（放在云盘账号之后）：B 站 / 小红书 / Pixiv 网页 Cookie，可选；同样支持内嵌网页登录自动获取
             ui.add_space(10.0);
             section_title(ui, pal, "视频账号");
             let video_cookie_items = [
-                (video::VideoPlatform::Bilibili, "公开内容最高 720P；填写网页 Cookie 后可尝试 1080P"),
-                (video::VideoPlatform::Xhs, "小红书解析需要网页 Cookie（web_session / a1）"),
+                (video::VideoPlatform::Bilibili, "公开内容最高 720P；登录后可尝试 1080P"),
+                (video::VideoPlatform::Xhs, "小红书解析需要登录 Cookie（web_session）"),
                 (video::VideoPlatform::Pixiv, "登录后可查看受限作品并下载原图"),
             ];
             let configured_n = video_cookie_items
@@ -8578,17 +8663,20 @@ impl App {
                     pal.accent_bg,
                     pal.accent,
                 );
-                ui.label(reg("可选 · 不登录也能解析公开视频；凭证只保存在本机", 11.5, pal.muted));
+                ui.label(reg("可选 · 不登录也能解析公开视频；可网页登录自动获取 Cookie；凭证只保存在本机", 11.5, pal.muted));
             });
             ui.add_space(4.0);
             for (vp, desc) in video_cookie_items {
-                let configured = vp
-                    .cookie_key()
-                    .map(|k| !self.pan_login.get(k).trim().is_empty())
-                    .unwrap_or(false);
+                let vkey = vp.cookie_key().unwrap_or("");
+                let configured = !self.pan_login.get(vkey).trim().is_empty();
+                let web_active = active_key.as_deref() == Some(vkey);
+                let other_web_active = active_key.is_some() && !web_active;
                 egui::Frame::new()
                     .fill(pal.panel)
-                    .stroke(Stroke::new(1.0, pal.border))
+                    .stroke(Stroke::new(
+                        if web_active { 1.5 } else { 1.0 },
+                        if web_active { pal.accent } else { pal.border },
+                    ))
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(Margin::same(12))
                     .show(ui, |ui| {
@@ -8597,9 +8685,12 @@ impl App {
                             let (c0, c1) = if configured { (pal.accent, pal.accent_text) } else { pal.chip[2] };
                             cat_chip(ui, vp.badge(), c0, c1, 34.0);
                             let gap = ui.spacing().item_spacing.x;
-                            let text_w = (ui.available_width() - 108.0 - gap).max(140.0);
+                            // 右侧按钮组固定宽度先预留出来（等待网页登录时是「取消登录」+ 提示 pill，否则是「网页登录」+「设置/修改 Cookie」）
+                            let (reserve, n_btn) = if web_active { (84.0 + 112.0, 2) } else { (96.0 + 100.0, 2) };
+                            let text_w = (ui.available_width() - reserve - gap * n_btn as f32).max(140.0);
                             ui.vertical(|ui| {
                                 ui.set_max_width(text_w);
+                                ui.set_min_width(text_w);
                                 ui.spacing_mut().item_spacing.y = 3.0;
                                 ui.horizontal(|ui| {
                                     ui.label(bold(vp.label(), 14.0, pal.text));
@@ -8612,15 +8703,46 @@ impl App {
                                 ui.label(reg(desc, 11.5, pal.muted));
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let lbl = if configured { "修改 Cookie" } else { "设置 Cookie" };
-                                if button_w(ui, pal, lbl, if configured { Btn::Ghost } else { Btn::Soft }, 100.0)
-                                    .on_hover_text("打开视频账号 Cookie 配置弹窗（B 站 / 小红书 / Pixiv）")
-                                    .clicked()
-                                {
-                                    self.video_open_login();
+                                if web_active {
+                                    if button_w(ui, pal, "取消登录", Btn::Ghost, 84.0).clicked() {
+                                        web_cancel = true;
+                                    }
+                                    pill(ui, "等待网页登录…", pal.accent_bg, pal.accent);
+                                } else {
+                                    let lbl = if configured { "修改 Cookie" } else { "设置 Cookie" };
+                                    if button_w(ui, pal, lbl, Btn::Ghost, 100.0)
+                                        .on_hover_text("打开视频账号 Cookie 配置弹窗（B 站 / 小红书 / Pixiv），可手动粘贴 Cookie")
+                                        .clicked()
+                                    {
+                                        self.video_open_login();
+                                    }
+                                    if button_w(ui, pal, "网页登录", Btn::Soft, 96.0)
+                                        .on_hover_text("打开内置浏览器登录该平台，登录成功后自动获取并保存 Cookie")
+                                        .clicked()
+                                    {
+                                        web_start = Some(if other_web_active { "__busy__".into() } else { vkey.to_string() });
+                                    }
                                 }
                             });
                         });
+                        if web_active {
+                            ui.add_space(6.0);
+                            egui::Frame::new()
+                                .fill(pal.accent_bg)
+                                .corner_radius(CornerRadius::same(6))
+                                .inner_margin(Margin::same(8))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.label(reg(
+                                        format!(
+                                            "已在独立窗口打开 {} 登录页：扫码 / 验证码 / 密码登录成功后会自动获取并保存 Cookie 并关闭窗口；关闭窗口或点「取消登录」可放弃。",
+                                            vp.label()
+                                        ),
+                                        11.5,
+                                        pal.accent,
+                                    ));
+                                });
+                        }
                     });
                 ui.add_space(6.0);
             }
@@ -9310,33 +9432,84 @@ impl App {
 
     // ------------------------------------------------------------------ 提示条
 
-    // ------------------------------------------------------------------ 提示条
+    /// 底部居中浮层提示：按内容自适应宽度（上限 460px，不再被压成窄条折行），
+    /// 最新一条贴底、多条向上堆叠，带淡入上浮与淡出，轻微投影让浮层脱离页面内容。
     fn toasts_ui(&mut self, ctx: &egui::Context) {
         if self.toasts.is_empty() {
             return;
         }
+        let life_ms = TOAST_LIFE_MS as f32;
+        const FADE_IN_MS: f32 = 160.0;
+        const FADE_OUT_MS: f32 = 320.0;
         let pal = self.pal.clone();
+        let max_w = (ctx.screen_rect().width() - 48.0).clamp(220.0, 460.0);
+        let text_size = 13.0f32;
+        let pad_x = 15.0f32;
+        let pad_y = 9.0f32;
+        let dot_d = 7.0f32;
+        let dot_gap = 9.0f32;
+        let mut repaint_fast = false;
+
         egui::Area::new(egui::Id::new("toasts"))
             .order(egui::Order::Foreground)
-            .anchor(Align2::CENTER_BOTTOM, [0.0, -22.0])
+            .anchor(Align2::CENTER_BOTTOM, [0.0, -24.0])
             .interactable(false)
             .show(ctx, |ui| {
-                for t in &self.toasts {
-                    let (bg, fg) = match t.kind {
-                        ToastKind::Ok => (pal.accent, pal.accent_text),
-                        ToastKind::Err => (pal.danger, Color32::WHITE),
-                        ToastKind::Warn => (pal.warn, Color32::WHITE),
-                        ToastKind::Info => (pal.text, pal.bg),
-                    };
-                    egui::Frame::new()
-                        .fill(bg)
-                        .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::symmetric(14, 8))
-                        .show(ui, |ui| {
-                            ui.label(reg(t.text.clone(), 12.5, fg));
-                        });
-                }
+                ui.set_max_width(max_w);
+                ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    // 最新的提示排在最下方，旧的向上叠
+                    for t in self.toasts.iter().rev() {
+                        let age_ms = t.born.elapsed().as_secs_f32() * 1000.0;
+                        let a_in = (age_ms / FADE_IN_MS).clamp(0.0, 1.0);
+                        let a_out = ((life_ms - age_ms) / FADE_OUT_MS).clamp(0.0, 1.0);
+                        let alpha = a_in.min(a_out);
+                        if alpha <= 0.0 {
+                            continue;
+                        }
+                        if alpha < 1.0 {
+                            repaint_fast = true;
+                        }
+                        let (dot, shadow_a) = match t.kind {
+                            ToastKind::Ok => (pal.ok, if pal.dark { 140 } else { 44 }),
+                            ToastKind::Err => (pal.danger, if pal.dark { 140 } else { 44 }),
+                            ToastKind::Warn => (pal.warn, if pal.dark { 140 } else { 44 }),
+                            ToastKind::Info => (pal.text2, if pal.dark { 140 } else { 44 }),
+                        };
+                        let text_max = (max_w - pad_x * 2.0 - dot_d - dot_gap).max(80.0);
+                        let font = FontId::proportional(text_size);
+                        let galley = ui.fonts(|f| f.layout(t.text.clone(), font, pal.text, text_max));
+                        let w = (galley.size().x + dot_d + dot_gap + pad_x * 2.0).min(max_w).ceil();
+                        let h = (galley.size().y.max(dot_d) + pad_y * 2.0).ceil();
+                        let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h), Sense::hover());
+                        // 入场时从下方 6px 上浮到位
+                        let rect = rect.translate(egui::vec2(0.0, (1.0 - a_in) * 6.0));
+                        let mut p = ui.painter().clone();
+                        p.multiply_opacity(alpha);
+                        let shadow = egui::epaint::Shadow {
+                            offset: [0, 4],
+                            blur: 16,
+                            spread: 0,
+                            color: Color32::from_black_alpha(shadow_a),
+                        };
+                        p.add(shadow.as_shape(rect, 10));
+                        p.rect(
+                            rect,
+                            CornerRadius::same(10),
+                            pal.panel,
+                            Stroke::new(1.0, pal.border_strong),
+                            egui::StrokeKind::Inside,
+                        );
+                        let cy = rect.center().y;
+                        p.circle_filled(egui::pos2(rect.left() + pad_x + dot_d * 0.5, cy), dot_d * 0.5, dot);
+                        let text_pos = egui::pos2(rect.left() + pad_x + dot_d + dot_gap, cy - galley.size().y * 0.5);
+                        p.galley(text_pos, galley, pal.text);
+                    }
+                });
             });
+        if repaint_fast {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
     }
 }
 
@@ -11064,7 +11237,7 @@ impl eframe::App for App {
                 Err(e) => self.toast(e, ToastKind::Err),
             }
         }
-        // 云盘「网页登录」窗口结果（内嵌 WebView2 自动获取 Cookie）
+        // 账号「网页登录」窗口结果（内嵌 WebView2 自动获取 Cookie：云盘 + 视频账号共用）
         let web_ev = self.pan_web.as_ref().and_then(|s| match s.rx.try_recv() {
             Ok(ev) => Some(ev),
             Err(std::sync::mpsc::TryRecvError::Empty) => None,
@@ -11072,23 +11245,36 @@ impl eframe::App for App {
         });
         if let Some(ev) = web_ev {
             let key = self.pan_web.take().map(|s| s.key).unwrap_or("");
-            let label = yunx::account_platforms()
-                .iter()
-                .find(|p| p.key == key)
-                .map(|p| p.label)
-                .unwrap_or("云盘");
+            // 平台名优先取网页登录规格（含视频账号），其次退回云盘平台表
+            let label = weblogin::spec_for(key)
+                .map(|s| s.label)
+                .or_else(|| yunx::account_platforms().iter().find(|p| p.key == key).map(|p| p.label))
+                .unwrap_or("账号");
+            let is_video_key = matches!(key, video::COOKIE_BILIBILI | video::COOKIE_XHS | video::COOKIE_PIXIV);
             match ev {
                 weblogin::WebLoginEvent::Captured(cred) => {
-                    let add_new = self.pan_add_new;
+                    // 视频 Cookie 只有一个账号位，不走「添加账号」
+                    let add_new = self.pan_add_new && !is_video_key;
                     self.pan_add_new = false;
                     let id = self.pan_login.add_account(key, &cred, add_new, "web", "");
                     yunx::save_login(&self.pan_login);
                     if self.pan_edit_platform == key {
                         self.pan_cookie_edit = self.pan_login.get(key);
                     }
+                    if is_video_key {
+                        // 视频 Cookie 弹窗若开着，同步回填到对应输入框，方便用户确认后点保存
+                        match key {
+                            video::COOKIE_BILIBILI => self.video_cookie_bilibili = cred.clone(),
+                            video::COOKIE_XHS => self.video_cookie_xhs = cred.clone(),
+                            video::COOKIE_PIXIV => self.video_cookie_pixiv = cred.clone(),
+                            _ => {}
+                        }
+                    }
                     if drive::platform_of_key(key).map(drive::is_drive_platform).unwrap_or(false) {
                         self.start_pan_refresh(ctx, Some((key.to_string(), id)));
                         self.toast(format!("已通过网页登录获取 {} 登录信息，正在校验并获取账号信息…", label), ToastKind::Info);
+                    } else if is_video_key {
+                        self.toast(format!("已通过网页登录获取 {} Cookie 并保存", label), ToastKind::Ok);
                     } else {
                         self.toast(format!("已通过网页登录获取 {} 登录信息并保存", label), ToastKind::Ok);
                     }
@@ -11349,7 +11535,9 @@ impl eframe::App for App {
                     }
                 }
                 crate::jobs::JobOutcome::Paused => {
-                    self.toast(format!("已暂停：{}", title), ToastKind::Info);
+                    if !self.quiet_pause_ids.remove(&id) {
+                        self.toast(format!("已暂停：{}", title), ToastKind::Info);
+                    }
                 }
                 crate::jobs::JobOutcome::Failed => {
                     self.komi_pending.retain(|(jid, _)| *jid != id);
@@ -11358,7 +11546,7 @@ impl eframe::App for App {
             }
         }
         // 5) 清理过期 toast
-        self.toasts.retain(|t| t.born.elapsed() < Duration::from_millis(3600));
+        self.toasts.retain(|t| t.born.elapsed() < Duration::from_millis(TOAST_LIFE_MS));
 
         // 6) 界面
         self.workspace_tabs(ctx);

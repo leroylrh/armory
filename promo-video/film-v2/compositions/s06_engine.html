@@ -1,0 +1,404 @@
+﻿<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #f4f3ef;
+      color: #171717;
+      font-family: "MiSans", sans-serif;
+    }
+    #s06-bg {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+    }
+    #s06-blob1 {
+      position: absolute;
+      left: -300px;
+      top: -320px;
+      width: 1200px;
+      height: 1000px;
+      border-radius: 50%;
+      background: radial-gradient(closest-side, rgba(251, 191, 36, 0.5), rgba(251, 191, 36, 0.14) 52%, rgba(251, 191, 36, 0) 74%);
+    }
+    #s06-blob2 {
+      position: absolute;
+      right: -320px;
+      bottom: -360px;
+      width: 1100px;
+      height: 940px;
+      border-radius: 50%;
+      background: radial-gradient(closest-side, rgba(23, 23, 23, 0.12), rgba(23, 23, 23, 0) 70%);
+    }
+    #s06-grid {
+      position: absolute;
+      inset: 0;
+      background-image: linear-gradient(rgba(23, 23, 23, 0.05) 1px, transparent 1px), linear-gradient(90deg, rgba(23, 23, 23, 0.05) 1px, transparent 1px);
+      background-size: 96px 96px;
+      -webkit-mask-image: linear-gradient(260deg, rgba(0, 0, 0, 0.9), rgba(0, 0, 0, 0.12) 60%, transparent 85%);
+      mask-image: linear-gradient(260deg, rgba(0, 0, 0, 0.9), rgba(0, 0, 0, 0.12) 60%, transparent 85%);
+    }
+    .s06-brand {
+      position: absolute;
+      z-index: 30;
+      left: 64px;
+      top: 44px;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      font-size: 26px;
+      font-weight: 600;
+      color: #171717;
+    }
+    .s06-brand img {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+    }
+    .s06-sec {
+      position: absolute;
+      z-index: 30;
+      right: 64px;
+      top: 48px;
+      font-size: 24px;
+      font-weight: 500;
+      letter-spacing: 0.06em;
+      color: #79766e;
+    }
+    .s06-idx {
+      position: absolute;
+      z-index: 30;
+      left: 64px;
+      bottom: 50px;
+      font-size: 24px;
+      font-weight: 600;
+      letter-spacing: 0.14em;
+      color: #8b8880;
+    }
+    /* 右栏文案 */
+    #s06-text {
+      position: absolute;
+      left: 1196px;
+      top: 250px;
+      width: 680px;
+    }
+    #s06-eyebrow {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      font-size: 30px;
+      font-weight: 600;
+      color: #b45309;
+      letter-spacing: 0.08em;
+    }
+    #s06-eyebrow i {
+      width: 34px;
+      height: 4px;
+      border-radius: 4px;
+      background: #d97706;
+    }
+    .s06-h1 {
+      margin-top: 22px;
+      font-size: 104px;
+      font-weight: 900;
+      line-height: 1.07;
+      letter-spacing: 0.01em;
+      white-space: nowrap;
+    }
+    .s06-h1 em {
+      font-style: normal;
+      color: #b45309;
+    }
+    #s06-h1b {
+      margin-top: 2px;
+    }
+    #s06-sub {
+      margin-top: 40px;
+      font-size: 30px;
+      font-weight: 500;
+      color: #4c4a45;
+      line-height: 1.55;
+    }
+    #s06-pipeline {
+      margin-top: 34px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      width: 640px;
+    }
+    .s06-step {
+      height: 52px;
+      padding: 0 20px;
+      border-radius: 14px;
+      background: rgba(23, 23, 23, 0.06);
+      box-shadow: inset 0 0 0 1.5px rgba(23, 23, 23, 0.12);
+      display: inline-flex;
+      align-items: center;
+      font-size: 25px;
+      font-weight: 600;
+      color: #2b2a27;
+      white-space: nowrap;
+    }
+    /* 左侧产品窗口 */
+    #s06-stage {
+      position: absolute;
+      left: 64px;
+      top: 178px;
+      width: 1060px;
+      height: 676px;
+    }
+    #s06-win {
+      position: absolute;
+      inset: 0;
+      border-radius: 18px;
+      overflow: hidden;
+      box-shadow: 0 60px 110px -34px rgba(23, 23, 23, 0.5), 0 0 0 1.5px rgba(23, 23, 23, 0.1);
+      background: #fff;
+    }
+    #s06-win img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    /* 镜像测速浮卡 */
+    #s06-race {
+      position: absolute;
+      left: 104px;
+      top: 528px;
+      width: 690px;
+      padding: 24px 28px 22px;
+      border-radius: 22px;
+      background: rgba(255, 255, 255, 0.96);
+      box-shadow: 0 40px 90px -20px rgba(23, 23, 23, 0.36), inset 0 0 0 1.5px rgba(23, 23, 23, 0.08);
+    }
+    #s06-racehead {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 14px;
+    }
+    #s06-racetitle {
+      font-size: 25px;
+      font-weight: 800;
+      color: #171717;
+      letter-spacing: 0.02em;
+    }
+    #s06-count {
+      font-size: 22px;
+      font-weight: 700;
+      color: #b45309;
+      background: rgba(251, 191, 36, 0.24);
+      padding: 6px 14px;
+      border-radius: 999px;
+    }
+    .s06-mrow {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      height: 28px;
+    }
+    .s06-name {
+      width: 236px;
+      font-family: "Consolas", "MiSans", monospace;
+      font-size: 19px;
+      line-height: 1;
+      font-weight: 600;
+      color: #4c4a45;
+      white-space: nowrap;
+    }
+    .s06-track {
+      position: relative;
+      flex: 1;
+      height: 10px;
+      border-radius: 999px;
+      background: rgba(23, 23, 23, 0.08);
+      overflow: hidden;
+    }
+    .s06-bar {
+      position: absolute;
+      left: 0;
+      top: 0;
+      height: 100%;
+      border-radius: 999px;
+      background: #a8a59d;
+      transform-origin: 0 50%;
+    }
+    .s06-val {
+      width: 104px;
+      text-align: right;
+      font-size: 19px;
+      line-height: 1;
+      font-weight: 700;
+      color: #6b6963;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    #s06-win1 {
+      border-radius: 8px;
+      background: rgba(251, 191, 36, 0.16);
+      margin: 0 -10px;
+      padding: 0 10px;
+    }
+    #s06-win1 .s06-name {
+      color: #171717;
+      font-weight: 800;
+    }
+    #s06-win1 .s06-bar {
+      background: #f59e0b;
+    }
+    #s06-win1 .s06-val {
+      color: #b45309;
+    }
+    #s06-fast {
+      margin-left: 6px;
+      padding: 3px 10px;
+      border-radius: 8px;
+      background: #171717;
+      color: #fbbf24;
+      font-size: 17px;
+      font-weight: 800;
+      white-space: nowrap;
+    }
+    #s06-toast {
+      position: absolute;
+      left: 668px;
+      top: 470px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      height: 62px;
+      padding: 0 24px;
+      border-radius: 16px;
+      background: #171717;
+      color: #f7f7f5;
+      font-size: 25px;
+      font-weight: 700;
+      white-space: nowrap;
+      box-shadow: 0 26px 60px rgba(23, 23, 23, 0.36);
+    }
+    #s06-toast b {
+      color: #fbbf24;
+      font-weight: 900;
+    }
+  </style>
+  <div id="root" data-composition-id="s06" data-width="1920" data-height="1080">
+    <div id="s06-bg">
+      <div id="s06-grid"></div>
+      <div id="s06-blob1"></div>
+      <div id="s06-blob2"></div>
+    </div>
+
+    <div class="s06-brand" data-layout-ignore><img src="assets/img/app_icon.png" alt="" /><span>藏器 · Armory</span></div>
+    <div class="s06-sec" data-layout-ignore>06 / 12 · 下载引擎</div>
+    <div class="s06-idx" data-layout-ignore>ENGINE</div>
+
+    <div id="s06-text">
+      <div id="s06-eyebrow"><i></i><span>下载引擎</span></div>
+      <div class="s06-h1" id="s06-h1a"><em>32</em> 线程分块</div>
+      <div class="s06-h1" id="s06-h1b">镜像择优加速</div>
+      <div id="s06-sub">Range 预探测 · 分块并发写入<br />失败换道重试 · 断点续传</div>
+      <div id="s06-pipeline">
+        <span class="s06-step">Range 探测</span>
+        <span class="s06-step">每块独立写入</span>
+        <span class="s06-step">进度原子累加</span>
+        <span class="s06-step">.shxmeta 续传</span>
+      </div>
+    </div>
+
+    <div id="s06-stage">
+      <div id="s06-win">
+        <img src="assets/img/mirror_settings.png" alt="下载与网络设置：并发、线程数与 GitHub 镜像加速" />
+      </div>
+    </div>
+
+    <div id="s06-race">
+      <div id="s06-racehead">
+        <span id="s06-racetitle">GitHub 镜像 · 并发测速</span>
+        <span id="s06-count">9 条通道</span>
+      </div>
+      <div class="s06-mrow" id="s06-win1">
+        <span class="s06-name">gh-proxy.org</span>
+        <span class="s06-track"><span class="s06-bar" style="width: 94%"></span></span>
+        <span class="s06-val">8.6 MB/s</span>
+        <span id="s06-fast">最快</span>
+      </div>
+      <div class="s06-mrow">
+        <span class="s06-name">v4.gh-proxy.org</span>
+        <span class="s06-track"><span class="s06-bar" style="width: 86%"></span></span>
+        <span class="s06-val">7.9 MB/s</span>
+      </div>
+      <div class="s06-mrow">
+        <span class="s06-name">ghproxy.net</span>
+        <span class="s06-track"><span class="s06-bar" style="width: 74%"></span></span>
+        <span class="s06-val">6.8 MB/s</span>
+      </div>
+      <div class="s06-mrow">
+        <span class="s06-name">gh-proxy.com</span>
+        <span class="s06-track"><span class="s06-bar" style="width: 66%"></span></span>
+        <span class="s06-val">6.1 MB/s</span>
+      </div>
+      <div class="s06-mrow">
+        <span class="s06-name">ghfast.top</span>
+        <span class="s06-track"><span class="s06-bar" style="width: 58%"></span></span>
+        <span class="s06-val">5.4 MB/s</span>
+      </div>
+      <div class="s06-mrow">
+        <span class="s06-name">mirror.ghproxy.com</span>
+        <span class="s06-track"><span class="s06-bar" style="width: 50%"></span></span>
+        <span class="s06-val">4.7 MB/s</span>
+      </div>
+      <div class="s06-mrow">
+        <span class="s06-name">cdn.gh-proxy.org</span>
+        <span class="s06-track"><span class="s06-bar" style="width: 44%"></span></span>
+        <span class="s06-val">4.1 MB/s</span>
+      </div>
+      <div class="s06-mrow">
+        <span class="s06-name">v6.gh-proxy.org</span>
+        <span class="s06-track"><span class="s06-bar" style="width: 34%"></span></span>
+        <span class="s06-val">3.2 MB/s</span>
+      </div>
+      <div class="s06-mrow">
+        <span class="s06-name">axisnow.gh-proxy.org</span>
+        <span class="s06-track"><span class="s06-bar" style="width: 26%"></span></span>
+        <span class="s06-val">2.4 MB/s</span>
+      </div>
+    </div>
+    <div id="s06-toast"><span>某条通道超时</span><b>→ 自动换下一条，每块最多 4 次</b></div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo("#s06-blob1", { x: -60, y: -30 }, { x: 70, y: 40, duration: 9.3, ease: "sine.inOut" }, 0);
+    tl.fromTo("#s06-blob2", { x: 40 }, { x: -50, duration: 9.3, ease: "sine.inOut" }, 0);
+
+    // 窗口从左侧滑入
+    tl.fromTo("#s06-win", { opacity: 0, x: -130, scale: 1.05, filter: "blur(16px)" }, { opacity: 1, x: 0, scale: 1, filter: "blur(0px)", duration: 0.72, ease: "expo.out" }, 0.02);
+    tl.to("#s06-win", { scale: 1.03, y: -8, duration: 7.5, ease: "sine.inOut" }, 1.0);
+
+    // 右栏文案
+    tl.fromTo("#s06-eyebrow", { opacity: 0, x: 20, filter: "blur(8px)" }, { opacity: 1, x: 0, filter: "blur(0px)", duration: 0.45, ease: "expo.out" }, 0.3);
+    tl.fromTo("#s06-h1a", { opacity: 0, y: 26, filter: "blur(12px)" }, { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.5, ease: "expo.out" }, 0.52);
+    tl.fromTo("#s06-h1b", { opacity: 0, y: 26, filter: "blur(12px)" }, { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.5, ease: "expo.out" }, 0.86);
+    tl.fromTo("#s06-sub", { opacity: 0, y: 14 }, { opacity: 1, y: 0, duration: 0.42, ease: "expo.out" }, 3.0);
+    tl.fromTo(".s06-step", { opacity: 0, y: 16, scale: 0.94 }, { opacity: 1, y: 0, scale: 1, duration: 0.38, stagger: 0.16, ease: "back.out(1.4)" }, 6.5);
+
+    // 镜像测速浮卡
+    tl.fromTo("#s06-race", { opacity: 0, y: 34, scale: 0.94, filter: "blur(10px)" }, { opacity: 1, y: 0, scale: 1, filter: "blur(0px)", duration: 0.55, ease: "expo.out" }, 3.05);
+    tl.fromTo(".s06-bar", { scaleX: 0 }, { scaleX: 1, duration: 0.5, stagger: 0.075, ease: "power3.out" }, 3.3);
+    tl.fromTo("#s06-count", { opacity: 0, scale: 0.8 }, { opacity: 1, scale: 1, duration: 0.35, ease: "back.out(1.8)" }, 3.5);
+
+    // 哪条快走哪条
+    tl.fromTo("#s06-win1", { backgroundColor: "rgba(251,191,36,0)", padding: "0 10px" }, { backgroundColor: "rgba(251,191,36,0.18)", duration: 0.4, ease: "power2.out" }, 5.28);
+    tl.fromTo("#s06-fast", { opacity: 0, scale: 0.6 }, { opacity: 1, scale: 1, duration: 0.34, ease: "back.out(2)" }, 5.36);
+
+    // 失败换道提示
+    tl.fromTo("#s06-toast", { opacity: 0, x: 30, filter: "blur(8px)" }, { opacity: 1, x: 0, filter: "blur(0px)", duration: 0.45, ease: "expo.out" }, 6.5);
+
+    // 离场：轻微放大 + 淡出
+    tl.to("#s06-stage", { scale: 1.05, filter: "blur(10px)", opacity: 0, duration: 0.5, ease: "power2.in" }, 8.78);
+    tl.to(["#s06-race", "#s06-toast"], { opacity: 0, y: -16, duration: 0.4, ease: "power2.in" }, 8.78);
+    tl.to("#s06-text", { opacity: 0, x: 40, filter: "blur(8px)", duration: 0.46, ease: "power2.in" }, 8.8);
+    window.__timelines["s06"] = tl;
+  </script>
+</template>

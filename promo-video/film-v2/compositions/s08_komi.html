@@ -1,0 +1,405 @@
+﻿<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #f4f3ef;
+      color: #171717;
+      font-family: "MiSans", sans-serif;
+    }
+    /* ---------- A：浅色世界（列表） ---------- */
+    #s08-a {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #f4f3ef;
+      color: #171717;
+    }
+    #s08-a-blob1 {
+      position: absolute;
+      right: -300px;
+      top: -340px;
+      width: 1200px;
+      height: 1000px;
+      border-radius: 50%;
+      background: radial-gradient(closest-side, rgba(251, 191, 36, 0.48), rgba(251, 191, 36, 0.12) 52%, rgba(251, 191, 36, 0) 74%);
+    }
+    #s08-a-blob2 {
+      position: absolute;
+      left: -320px;
+      bottom: -380px;
+      width: 1080px;
+      height: 900px;
+      border-radius: 50%;
+      background: radial-gradient(closest-side, rgba(23, 23, 23, 0.11), rgba(23, 23, 23, 0) 70%);
+    }
+    #s08-a-grid {
+      position: absolute;
+      inset: 0;
+      background-image: linear-gradient(rgba(23, 23, 23, 0.05) 1px, transparent 1px), linear-gradient(90deg, rgba(23, 23, 23, 0.05) 1px, transparent 1px);
+      background-size: 96px 96px;
+      -webkit-mask-image: linear-gradient(100deg, rgba(0, 0, 0, 0.9), rgba(0, 0, 0, 0.12) 60%, transparent 85%);
+      mask-image: linear-gradient(100deg, rgba(0, 0, 0, 0.9), rgba(0, 0, 0, 0.12) 60%, transparent 85%);
+    }
+    .s08-brand {
+      position: absolute;
+      z-index: 30;
+      left: 64px;
+      top: 44px;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      font-size: 26px;
+      font-weight: 600;
+    }
+    .s08-brand img {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+    }
+    .s08-sec {
+      position: absolute;
+      z-index: 30;
+      right: 64px;
+      top: 48px;
+      font-size: 24px;
+      font-weight: 500;
+      letter-spacing: 0.06em;
+      color: #79766e;
+    }
+    .s08-idx {
+      position: absolute;
+      z-index: 30;
+      left: 64px;
+      bottom: 50px;
+      font-size: 24px;
+      font-weight: 600;
+      letter-spacing: 0.14em;
+      color: #8b8880;
+    }
+    #s08-a-text {
+      position: absolute;
+      left: 106px;
+      top: 256px;
+      width: 680px;
+    }
+    .s08-eyebrow {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      font-size: 30px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+    }
+    .s08-eyebrow i {
+      width: 34px;
+      height: 4px;
+      border-radius: 4px;
+    }
+    .s08-h1 {
+      margin-top: 22px;
+      font-size: 104px;
+      font-weight: 900;
+      line-height: 1.07;
+      letter-spacing: 0.01em;
+      white-space: nowrap;
+    }
+    .s08-h1 em {
+      font-style: normal;
+    }
+    .s08-sub {
+      margin-top: 38px;
+      font-size: 31px;
+      font-weight: 500;
+      line-height: 1.5;
+      white-space: nowrap;
+    }
+    #s08-a-text .s08-eyebrow {
+      color: #b45309;
+    }
+    #s08-a-text .s08-eyebrow i {
+      background: #d97706;
+    }
+    #s08-a-text .s08-h1 em {
+      color: #b45309;
+    }
+    #s08-a-text .s08-sub {
+      color: #4c4a45;
+    }
+    #s08-a-tags {
+      position: absolute;
+      left: 110px;
+      top: 648px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      width: 640px;
+    }
+    .s08-tag {
+      height: 54px;
+      padding: 0 22px;
+      border-radius: 14px;
+      background: rgba(255, 255, 255, 0.86);
+      box-shadow: inset 0 0 0 1.5px rgba(23, 23, 23, 0.12), 0 12px 26px rgba(23, 23, 23, 0.08);
+      display: inline-flex;
+      align-items: center;
+      font-size: 26px;
+      font-weight: 600;
+      color: #2b2a27;
+      white-space: nowrap;
+    }
+    #s08-a-stage {
+      position: absolute;
+      left: 800px;
+      top: 178px;
+      width: 1060px;
+      height: 676px;
+      overflow: hidden;
+      border-radius: 18px;
+      box-shadow: 0 60px 110px -34px rgba(23, 23, 23, 0.5), 0 0 0 1.5px rgba(23, 23, 23, 0.1);
+    }
+    #s08-a-cam {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1060px;
+      height: 676px;
+      transform-origin: 0 0;
+    }
+    .s08-win {
+      position: absolute;
+      inset: 0;
+      border-radius: 18px;
+      overflow: hidden;
+      background: #fff;
+    }
+
+    .s08-win img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    /* ---------- B：深色世界（详情页） ---------- */
+    #s08-b {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #111110;
+      color: #f5f5f2;
+      opacity: 0;
+    }
+    #s08-b-glow {
+      position: absolute;
+      right: -200px;
+      top: -260px;
+      width: 1300px;
+      height: 1000px;
+      border-radius: 50%;
+      background: radial-gradient(closest-side, rgba(251, 191, 36, 0.2), rgba(251, 191, 36, 0) 70%);
+    }
+    #s08-b-glow2 {
+      position: absolute;
+      left: -260px;
+      bottom: -300px;
+      width: 960px;
+      height: 860px;
+      border-radius: 50%;
+      background: radial-gradient(closest-side, rgba(245, 245, 242, 0.08), rgba(245, 245, 242, 0) 70%);
+    }
+    #s08-b-grid {
+      position: absolute;
+      inset: 0;
+      background-image: radial-gradient(rgba(245, 245, 242, 0.07) 1.2px, transparent 1.2px);
+      background-size: 44px 44px;
+      -webkit-mask-image: linear-gradient(90deg, #000 0%, rgba(0, 0, 0, 0.4) 46%, transparent 70%);
+      mask-image: linear-gradient(90deg, #000 0%, rgba(0, 0, 0, 0.4) 46%, transparent 70%);
+    }
+    #s08-b .s08-sec {
+      color: #9c9a93;
+    }
+    #s08-b .s08-idx {
+      color: #7d7b75;
+    }
+    #s08-b-text {
+      position: absolute;
+      left: 106px;
+      top: 236px;
+      width: 690px;
+    }
+    #s08-b-text .s08-eyebrow {
+      color: #fbbf24;
+    }
+    #s08-b-text .s08-eyebrow i {
+      background: #fbbf24;
+    }
+    #s08-b-text .s08-h1 {
+      font-size: 92px;
+    }
+    #s08-b-text .s08-h1 em {
+      color: #fbbf24;
+    }
+    #s08-b-text .s08-sub {
+      color: #9c9a93;
+    }
+    #s08-b-list {
+      position: absolute;
+      left: 110px;
+      top: 620px;
+      width: 620px;
+    }
+    .s08-brow {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      height: 64px;
+      margin-bottom: 12px;
+      padding: 0 22px;
+      border-radius: 16px;
+      background: rgba(245, 245, 242, 0.06);
+      box-shadow: inset 0 0 0 1.3px rgba(245, 245, 242, 0.12);
+      font-size: 28px;
+      font-weight: 600;
+      color: #e6e4dd;
+      white-space: nowrap;
+    }
+    .s08-brow b {
+      color: #fbbf24;
+      font-weight: 900;
+      margin-right: 4px;
+    }
+    .s08-brow small {
+      margin-left: auto;
+      font-size: 22px;
+      font-weight: 600;
+      color: #a3a19a;
+    }
+    #s08-b-stage {
+      position: absolute;
+      left: 800px;
+      top: 178px;
+      width: 1060px;
+      height: 676px;
+      overflow: hidden;
+      border-radius: 18px;
+      box-shadow: 0 60px 120px -30px rgba(0, 0, 0, 0.8), 0 0 0 1.5px rgba(245, 245, 242, 0.14);
+    }
+    #s08-b-cam {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1060px;
+      height: 676px;
+      transform-origin: 0 0;
+    }
+    #s08-b-win {
+      background: #1a1a19;
+    }
+  </style>
+  <div id="root" data-composition-id="s08" data-width="1920" data-height="1080">
+    <!-- A：Komi Store 列表（浅色） -->
+    <div id="s08-a">
+      <div id="s08-a-blob2"></div>
+      <div id="s08-a-blob1"></div>
+      <div id="s08-a-grid"></div>
+      <div class="s08-brand" data-layout-ignore><img src="assets/img/app_icon.png" alt="" /><span>藏器 · Armory</span></div>
+      <div class="s08-sec" data-layout-ignore>08 / 12 · Komi Store</div>
+      <div class="s08-idx" data-layout-ignore>KOMI STORE</div>
+
+      <div id="s08-a-text">
+        <div class="s08-eyebrow" id="s08-a-eyebrow"><i></i><span>Komi Store · 发现</span></div>
+        <div class="s08-h1" id="s08-a-h1a"><em>GitHub</em> 宝藏</div>
+        <div class="s08-h1" id="s08-a-h1b">按平台分类逛</div>
+        <div class="s08-sub" id="s08-a-sub">平台 · 分类 · 排行榜 · 关键词搜索</div>
+      </div>
+      <div id="s08-a-tags">
+        <span class="s08-tag" id="s08-tag1">Windows 热门</span>
+        <span class="s08-tag" id="s08-tag2">实用工具</span>
+        <span class="s08-tag" id="s08-tag3">开发工具</span>
+        <span class="s08-tag" id="s08-tag4">Star 最多</span>
+        <span class="s08-tag" id="s08-tag5">最近更新</span>
+      </div>
+
+      <div id="s08-a-stage">
+        <div id="s08-a-cam">
+          <div id="s08-a-win" class="s08-win">
+            <img src="assets/img/komi_list.png" alt="Komi Store 列表：平台与分类筛选、排行榜与卡片" />
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- B：详情页（深色，颜色涌染切入） -->
+    <div id="s08-b">
+      <div id="s08-b-glow2"></div>
+      <div id="s08-b-glow"></div>
+      <div id="s08-b-grid"></div>
+      <div class="s08-brand" data-layout-ignore><img src="assets/img/app_icon.png" alt="" /><span>藏器 · Armory</span></div>
+      <div class="s08-sec" data-layout-ignore>08 / 12 · Komi Store · 详情</div>
+      <div class="s08-idx" data-layout-ignore>DETAIL</div>
+
+      <div id="s08-b-text">
+        <div class="s08-eyebrow" id="s08-b-eyebrow"><i></i><span>Komi Store · 详情页</span></div>
+        <div class="s08-h1" id="s08-b-h1a">自动挑好安装包</div>
+        <div class="s08-h1" id="s08-b-h1b">连 <em>README</em><br />都译成中文</div>
+      </div>
+      <div id="s08-b-list">
+        <div class="s08-brow" id="s08-br1"><b>01</b><span>按系统挑资产</span><small>.msi &gt; .exe &gt; .zip</small></div>
+        <div class="s08-brow" id="s08-br2"><b>02</b><span>装完就记入本机清单</span><small>以后照常更新</small></div>
+        <div class="s08-brow" id="s08-br3"><b>03</b><span>简介 · RELEASE · README</span><small>一键译成中文</small></div>
+      </div>
+
+      <div id="s08-b-stage">
+        <div id="s08-b-cam">
+          <div id="s08-b-win" class="s08-win">
+            <img src="assets/img/komi_detail.png" alt="Komi Store 详情页：Release 资产、中文简介与 README" />
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+
+    // ---- A 世界：Komi Store 列表（浅色） ----
+    tl.fromTo("#s08-a-blob1", { x: 60, y: -20, scale: 0.95 }, { x: -40, y: 30, scale: 1.05, duration: 5.0, ease: "sine.inOut" }, 0);
+    tl.fromTo("#s08-a-blob2", { x: -30 }, { x: 40, duration: 5.0, ease: "sine.inOut" }, 0);
+    tl.fromTo("#s08-a-win", { opacity: 0, x: 130, scale: 1.05, filter: "blur(16px)" }, { opacity: 1, x: 0, scale: 1, filter: "blur(0px)", duration: 0.72, ease: "expo.out" }, 0.02);
+    tl.fromTo("#s08-a-eyebrow", { opacity: 0, x: -18, filter: "blur(8px)" }, { opacity: 1, x: 0, filter: "blur(0px)", duration: 0.42, ease: "expo.out" }, 0.3);
+    tl.fromTo("#s08-a-h1a", { opacity: 0, y: 26, filter: "blur(12px)" }, { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.5, ease: "expo.out" }, 0.5);
+    tl.fromTo("#s08-a-h1b", { opacity: 0, y: 26, filter: "blur(12px)" }, { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.5, ease: "expo.out" }, 0.78);
+    tl.fromTo("#s08-a-sub", { opacity: 0, y: 14 }, { opacity: 1, y: 0, duration: 0.4, ease: "expo.out" }, 1.1);
+
+    // 平台 / 分类 / 排行榜标签随旁白弹出
+    tl.fromTo(".s08-tag", { opacity: 0, y: 16, scale: 0.92 }, { opacity: 1, y: 0, scale: 1, duration: 0.36, stagger: 0.16, ease: "back.out(1.6)" }, 1.65);
+    tl.to("#s08-a-cam", { scale: 1.72, x: 8, y: -108, duration: 0.95, ease: "power2.inOut" }, 1.75);
+    tl.to("#s08-a-cam", { x: -96, y: -128, duration: 0.95, ease: "sine.inOut" }, 3.15);
+
+    // 颜色涌染：切入深色详情页
+    tl.to("#s08-b", { opacity: 1, duration: 0.46, ease: "power2.inOut" }, 4.82);
+    tl.set("#s08-a", { opacity: 0 }, 5.30);
+
+    // ---- B 世界：详情页（深色） ----
+    tl.fromTo("#s08-b-win", { opacity: 0, scale: 1.1, filter: "blur(18px)" }, { opacity: 1, scale: 1, filter: "blur(0px)", duration: 0.72, ease: "expo.out" }, 4.98);
+    tl.fromTo("#s08-b-glow", { x: 50, y: -20 }, { x: -50, y: 30, duration: 9.0, ease: "sine.inOut" }, 4.9);
+    tl.fromTo("#s08-b-eyebrow", { opacity: 0, x: -18, filter: "blur(8px)" }, { opacity: 1, x: 0, filter: "blur(0px)", duration: 0.4, ease: "expo.out" }, 5.12);
+    tl.fromTo("#s08-b-h1a", { opacity: 0, y: 26, filter: "blur(12px)" }, { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.5, ease: "expo.out" }, 5.3);
+    tl.fromTo("#s08-b-h1b", { opacity: 0, y: 26, filter: "blur(12px)" }, { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.5, ease: "expo.out" }, 9.8);
+
+    // 三条要点：按系统挑资产 → 装完记入清单 → 一键译中文
+    tl.fromTo("#s08-br1", { opacity: 0, x: -26, filter: "blur(6px)" }, { opacity: 1, x: 0, filter: "blur(0px)", duration: 0.42, ease: "expo.out" }, 5.36);
+    tl.fromTo("#s08-br2", { opacity: 0, x: -26, filter: "blur(6px)" }, { opacity: 1, x: 0, filter: "blur(0px)", duration: 0.42, ease: "expo.out" }, 7.52);
+    tl.fromTo("#s08-br3", { opacity: 0, x: -26, filter: "blur(6px)" }, { opacity: 1, x: 0, filter: "blur(0px)", duration: 0.42, ease: "expo.out" }, 9.82);
+
+    // 镜头：安装包推荐行 → 安装按钮 → Release → README 译文
+    tl.to("#s08-b-cam", { scale: 1.6, x: -430, y: -40, duration: 1.1, ease: "power2.inOut" }, 5.34);
+    tl.to("#s08-b-cam", { scale: 1.72, x: -560, y: -60, duration: 1.4, ease: "power2.inOut" }, 7.6);
+    tl.to("#s08-b-cam", { scale: 1.5, x: -520, y: -300, duration: 1.4, ease: "power2.inOut" }, 9.9);
+    tl.to("#s08-b-cam", { scale: 1.56, x: -545, y: -338, duration: 1.4, ease: "sine.inOut" }, 11.95);
+
+    // 离场
+    tl.to("#s08-b", { scale: 1.05, filter: "blur(12px)", opacity: 0, duration: 0.56, ease: "power2.in" }, 13.5);
+    window.__timelines["s08"] = tl;
+  </script>
+</template>

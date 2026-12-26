@@ -1,0 +1,296 @@
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #f4f3ef;
+      color: #171717;
+      font-family: "MiSans", sans-serif;
+    }
+    #s10-bg {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+    }
+    #s10-blob1 {
+      position: absolute;
+      left: -300px;
+      top: -320px;
+      width: 1200px;
+      height: 1000px;
+      border-radius: 50%;
+      background: radial-gradient(closest-side, rgba(251, 191, 36, 0.46), rgba(251, 191, 36, 0.12) 52%, rgba(251, 191, 36, 0) 74%);
+    }
+    #s10-blob2 {
+      position: absolute;
+      right: -320px;
+      bottom: -380px;
+      width: 1100px;
+      height: 940px;
+      border-radius: 50%;
+      background: radial-gradient(closest-side, rgba(23, 23, 23, 0.11), rgba(23, 23, 23, 0) 70%);
+    }
+    #s10-grid {
+      position: absolute;
+      inset: 0;
+      background-image: linear-gradient(rgba(23, 23, 23, 0.05) 1px, transparent 1px), linear-gradient(90deg, rgba(23, 23, 23, 0.05) 1px, transparent 1px);
+      background-size: 96px 96px;
+      -webkit-mask-image: linear-gradient(260deg, rgba(0, 0, 0, 0.9), rgba(0, 0, 0, 0.12) 60%, transparent 85%);
+      mask-image: linear-gradient(260deg, rgba(0, 0, 0, 0.9), rgba(0, 0, 0, 0.12) 60%, transparent 85%);
+    }
+    .s10-brand {
+      position: absolute;
+      left: 64px;
+      top: 44px;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      font-size: 26px;
+      font-weight: 600;
+    }
+    .s10-brand img {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+    }
+    .s10-sec {
+      position: absolute;
+      right: 64px;
+      top: 48px;
+      font-size: 24px;
+      font-weight: 500;
+      letter-spacing: 0.06em;
+      color: #79766e;
+    }
+    .s10-idx {
+      position: absolute;
+      left: 64px;
+      bottom: 50px;
+      font-size: 24px;
+      font-weight: 600;
+      letter-spacing: 0.14em;
+      color: #8b8880;
+    }
+    #s10-text {
+      position: absolute;
+      left: 1196px;
+      top: 236px;
+      width: 680px;
+    }
+    #s10-eyebrow {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      font-size: 30px;
+      font-weight: 600;
+      color: #b45309;
+      letter-spacing: 0.08em;
+    }
+    #s10-eyebrow i {
+      width: 34px;
+      height: 4px;
+      border-radius: 4px;
+      background: #d97706;
+    }
+    .s10-h1 {
+      margin-top: 22px;
+      font-size: 104px;
+      font-weight: 900;
+      line-height: 1.07;
+      letter-spacing: 0.01em;
+      white-space: nowrap;
+    }
+    .s10-h1 em {
+      font-style: normal;
+      color: #b45309;
+    }
+    #s10-sub {
+      margin-top: 36px;
+      font-size: 30px;
+      font-weight: 500;
+      color: #4c4a45;
+      line-height: 1.5;
+      white-space: nowrap;
+    }
+    #s10-plats {
+      margin-top: 34px;
+      display: grid;
+      grid-template-columns: repeat(4, 150px);
+      gap: 12px;
+    }
+    .s10-pf {
+      height: 56px;
+      border-radius: 16px;
+      background: rgba(255, 255, 255, 0.88);
+      box-shadow: inset 0 0 0 1.5px rgba(23, 23, 23, 0.1), 0 12px 26px rgba(23, 23, 23, 0.08);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 26px;
+      font-weight: 700;
+      color: #171717;
+      white-space: nowrap;
+    }
+    .s10-pf.hot {
+      background: #171717;
+      color: #fbbf24;
+    }
+    #s10-stage {
+      position: absolute;
+      left: 64px;
+      top: 178px;
+      width: 1060px;
+      height: 676px;
+      overflow: hidden;
+      border-radius: 18px;
+      box-shadow: 0 60px 110px -34px rgba(23, 23, 23, 0.5), 0 0 0 1.5px rgba(23, 23, 23, 0.1);
+    }
+    #s10-cam {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1060px;
+      height: 676px;
+      transform-origin: 0 0;
+    }
+    #s10-win {
+      position: absolute;
+      inset: 0;
+      border-radius: 18px;
+      overflow: hidden;
+      background: #fff;
+    }
+    #s10-win img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    /* 右下角剪贴板浮窗 */
+    #s10-toast {
+      position: absolute;
+      left: 500px;
+      top: 636px;
+      z-index: 25;
+      width: 640px;
+      height: 170px;
+      border-radius: 18px;
+      overflow: hidden;
+      box-shadow: 0 44px 90px -18px rgba(23, 23, 23, 0.46), 0 0 0 1.5px rgba(23, 23, 23, 0.14);
+      background: #171717;
+    }
+    #s10-toast img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    #s10-toast-sheen {
+      position: absolute;
+      left: -40%;
+      top: -20%;
+      width: 36%;
+      height: 140%;
+      background: linear-gradient(100deg, rgba(255, 255, 255, 0), rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0));
+    }
+    #s10-toast-tag {
+      position: absolute;
+      left: -14px;
+      top: -24px;
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      height: 44px;
+      padding: 0 18px;
+      border-radius: 12px;
+      background: #fbbf24;
+      color: #171717;
+      font-size: 23px;
+      font-weight: 800;
+      white-space: nowrap;
+      box-shadow: 0 14px 30px rgba(23, 23, 23, 0.24);
+    }
+    #s10-toast-tag i {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #171717;
+    }
+  </style>
+  <div id="root" data-composition-id="s10" data-width="1920" data-height="1080">
+    <div id="s10-bg">
+      <div id="s10-grid"></div>
+      <div id="s10-blob1"></div>
+      <div id="s10-blob2"></div>
+    </div>
+
+    <div class="s10-brand"><img src="assets/img/app_icon.png" alt="" /><span>藏器 · Armory</span></div>
+    <div class="s10-sec">10 / 12 · 视频与剪贴板</div>
+    <div class="s10-idx">VIDEO</div>
+
+    <div id="s10-text">
+      <div id="s10-eyebrow"><i></i><span>YunX 下载 · 视频与剪贴板</span></div>
+      <div class="s10-h1" id="s10-h1a">七个平台</div>
+      <div class="s10-h1" id="s10-h1b"><em>贴链接</em>就能下</div>
+      <div id="s10-sub">视频 · 图文 · 清晰度可选<br />复制分享链接，右下角悄悄提醒</div>
+      <div id="s10-plats">
+        <span class="s10-pf hot">哔哩哔哩</span>
+        <span class="s10-pf hot">抖音</span>
+        <span class="s10-pf">快手</span>
+        <span class="s10-pf">微博</span>
+        <span class="s10-pf">AcFun</span>
+        <span class="s10-pf">小红书</span>
+        <span class="s10-pf">Pixiv</span>
+      </div>
+    </div>
+
+    <div id="s10-stage">
+      <div id="s10-cam">
+        <div id="s10-win">
+          <img src="assets/img/video_douyin.png" alt="YunX 下载视频解析结果：抖音图文与清晰度选择" />
+        </div>
+      </div>
+    </div>
+
+    <div id="s10-toast">
+      <img src="assets/img/clipboard_popup.png" alt="剪贴板识别浮窗：发现分享链接，忽略或打开" />
+      <div id="s10-toast-sheen"></div>
+      <div id="s10-toast-tag"><i></i><span>剪贴板自动识别 · 不抢焦点</span></div>
+    </div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo("#s10-blob1", { x: -60, y: -20 }, { x: 60, y: 30, duration: 11.1, ease: "sine.inOut" }, 0);
+    tl.fromTo("#s10-blob2", { x: 30 }, { x: -40, duration: 11.1, ease: "sine.inOut" }, 0);
+
+    // 窗口从左侧滑入
+    tl.fromTo("#s10-win", { opacity: 0, x: -120, scale: 1.05, filter: "blur(16px)" }, { opacity: 1, x: 0, scale: 1, filter: "blur(0px)", duration: 0.72, ease: "expo.out" }, 0.02);
+
+    // 右栏文案
+    tl.fromTo("#s10-eyebrow", { opacity: 0, x: 20, filter: "blur(8px)" }, { opacity: 1, x: 0, filter: "blur(0px)", duration: 0.42, ease: "expo.out" }, 0.3);
+    tl.fromTo("#s10-h1a", { opacity: 0, y: 26, filter: "blur(12px)" }, { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.5, ease: "expo.out" }, 0.5);
+    tl.fromTo("#s10-h1b", { opacity: 0, y: 26, filter: "blur(12px)" }, { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.5, ease: "expo.out" }, 0.8);
+    tl.fromTo("#s10-sub", { opacity: 0, y: 14 }, { opacity: 1, y: 0, duration: 0.42, ease: "expo.out" }, 1.12);
+
+    // 平台标签随旁白依次点亮
+    tl.fromTo(".s10-pf", { opacity: 0, y: 18, scale: 0.9 }, { opacity: 1, y: 0, scale: 1, duration: 0.34, stagger: 0.14, ease: "back.out(1.7)" }, 1.0);
+
+    // 镜头推进到解析结果
+    tl.to("#s10-cam", { scale: 1.14, x: -50, y: -36, duration: 1.3, ease: "power2.inOut" }, 3.4);
+
+    // 剪贴板浮窗弹出（右下角、不抢焦点）
+    tl.fromTo("#s10-toast", { opacity: 0, x: 240, y: 30, scale: 0.9, filter: "blur(10px)" }, { opacity: 1, x: 0, y: 0, scale: 1, filter: "blur(0px)", duration: 0.55, ease: "back.out(1.5)" }, 6.08);
+    tl.fromTo("#s10-toast-tag", { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: 0.36, ease: "expo.out" }, 6.42);
+    // 扫光提示「已识别」
+    tl.fromTo("#s10-toast-sheen", { x: 0, opacity: 0 }, { x: 900, opacity: 1, duration: 0.9, ease: "power2.inOut" }, 7.1);
+    tl.to("#s10-toast-sheen", { opacity: 0, duration: 0.2 }, 8.05);
+    tl.to("#s10-toast", { y: -8, duration: 1.8, ease: "sine.inOut", yoyo: true, repeat: 1 }, 7.0);
+
+    // 离场
+    tl.to("#s10-stage", { scale: 1.05, filter: "blur(10px)", opacity: 0, duration: 0.5, ease: "power2.in" }, 10.56);
+    tl.to("#s10-toast", { opacity: 0, x: 60, filter: "blur(8px)", duration: 0.45, ease: "power2.in" }, 10.58);
+    tl.to("#s10-text", { opacity: 0, x: 40, filter: "blur(8px)", duration: 0.46, ease: "power2.in" }, 10.6);
+    window.__timelines["s10"] = tl;
+  </script>
+</template>

@@ -1,0 +1,145 @@
+
+  Hyperframes collects usage data to improve the tool, pseudonymous (a random id) until you sign in.
+  File paths and composition content are never collected.
+  If you sign in to HeyGen, your usage is linked to your account through an id derived from your
+  username, so HeyGen can see CLI, web and Desktop use together. Your email is not sent.
+
+  Nothing is sent on this first run. To keep it that way:
+  hyperframes telemetry disable
+  or set HYPERFRAMES_NO_TELEMETRY=1
+  Details: https://hyperframes.heygen.com/privacy
+
+{
+  "ok": true,
+  "renderReady": false,
+  "warnings": [
+    "whisper-cpp",
+    "TTS (Kokoro)",
+    "BGM (MusicGen)",
+    "Docker",
+    "Docker running"
+  ],
+  "platform": "win32",
+  "arch": "x64",
+  "checks": [
+    {
+      "name": "Version",
+      "ok": true,
+      "detail": "0.10.72 (not checked yet)",
+      "optional": true
+    },
+    {
+      "name": "CLI binary",
+      "ok": true,
+      "detail": "project-local install (node_modules) · K:\\workspace\\soft-manager\\promo-video\\node_modules\\hyperframes\\bin\\hyperframes.mjs"
+    },
+    {
+      "name": "Node.js",
+      "ok": true,
+      "detail": "v22.23.2 (win32 x64)"
+    },
+    {
+      "name": "CPU",
+      "ok": true,
+      "detail": "20 cores · 12th Gen Intel(R) Core(TM) i7-12700F @ 2112MHz"
+    },
+    {
+      "name": "Memory",
+      "ok": true,
+      "detail": "31.8 GB total · 11.8 GB available"
+    },
+    {
+      "name": "Disk",
+      "ok": true,
+      "detail": "20.5 GB free"
+    },
+    {
+      "name": "Frames cache",
+      "ok": true,
+      "detail": "$HOME\\AppData\\Local\\Temp\\hyperframes-extract-cache-u · 40.8 GB free at $HOME\\AppData\\Local\\Temp · default"
+    },
+    {
+      "name": "Archive extractor",
+      "ok": true,
+      "detail": "Built into Windows"
+    },
+    {
+      "name": "Settings lock",
+      "ok": true,
+      "detail": "Not locked"
+    },
+    {
+      "name": "Environment",
+      "ok": true,
+      "detail": "non-TTY"
+    },
+    {
+      "name": "whisper-cpp",
+      "ok": false,
+      "detail": "Not found (optional — needed for transcription)",
+      "hint": "winget install -e --id Git.Git && winget install -e --id Kitware.CMake && winget install -e --id Microsoft.VisualStudio.2022.BuildTools --override \"--passive --add Microsoft.VisualStudio.Workload.VCTools\", then run hyperframes transcribe in a new terminal (or set HYPERFRAMES_WHISPER_PATH to the whisper-cli.exe in whisper-bin-x64.zip from https://github.com/ggml-org/whisper.cpp/releases)",
+      "optional": true
+    },
+    {
+      "name": "TTS (Kokoro)",
+      "ok": false,
+      "detail": "Not installed (optional — local voice fallback)",
+      "hint": "pip install kokoro-onnx soundfile",
+      "optional": true
+    },
+    {
+      "name": "BGM (MusicGen)",
+      "ok": false,
+      "detail": "Not installed (optional — local music fallback)",
+      "hint": "pip install transformers torch soundfile numpy",
+      "optional": true
+    },
+    {
+      "name": "onnxruntime-node",
+      "ok": true,
+      "detail": "Not installed (installs on first use)",
+      "optional": true
+    },
+    {
+      "name": "@google/genai",
+      "ok": true,
+      "detail": "Not installed (installs on first use)",
+      "optional": true
+    },
+    {
+      "name": "FFmpeg",
+      "ok": true,
+      "detail": "ffmpeg 9.1-full_build-www.gyan.dev at $HOME\\AppData\\Local\\Microsoft\\WinGet\\Links\\ffmpeg.exe; loudness numbers are only comparable on 8.1.2"
+    },
+    {
+      "name": "FFprobe",
+      "ok": true,
+      "detail": "ffprobe 9.1-full_build-www.gyan.dev at $HOME\\AppData\\Local\\Microsoft\\WinGet\\Links\\ffprobe.exe"
+    },
+    {
+      "name": "Chrome",
+      "ok": true,
+      "detail": "Not downloaded yet: render downloads chrome-headless-shell 158.0.8127.107 first.",
+      "hint": "Run: npx hyperframes browser ensure"
+    },
+    {
+      "name": "Docker",
+      "ok": false,
+      "detail": "Not found",
+      "hint": "https://docs.docker.com/get-docker/",
+      "optional": true
+    },
+    {
+      "name": "Docker running",
+      "ok": false,
+      "detail": "Not running",
+      "hint": "Start Docker Desktop or run: sudo systemctl start docker",
+      "optional": true
+    }
+  ],
+  "_meta": {
+    "version": "0.10.72",
+    "updateAvailable": false
+  }
+}
+

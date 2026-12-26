@@ -1,0 +1,389 @@
+﻿<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #f4f3ef;
+      color: #171717;
+      font-family: "MiSans", sans-serif;
+    }
+    #s07-bg {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+    }
+    #s07-blob1 {
+      position: absolute;
+      left: 50%;
+      top: -520px;
+      width: 1600px;
+      height: 1000px;
+      margin-left: -800px;
+      border-radius: 50%;
+      background: radial-gradient(closest-side, rgba(251, 191, 36, 0.46), rgba(251, 191, 36, 0.12) 50%, rgba(251, 191, 36, 0) 74%);
+    }
+    #s07-blob2 {
+      position: absolute;
+      left: 50%;
+      bottom: -560px;
+      width: 1700px;
+      height: 900px;
+      margin-left: -850px;
+      border-radius: 50%;
+      background: radial-gradient(closest-side, rgba(23, 23, 23, 0.1), rgba(23, 23, 23, 0) 70%);
+    }
+    .s07-brand {
+      position: absolute;
+      left: 64px;
+      top: 44px;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      font-size: 26px;
+      font-weight: 600;
+    }
+    .s07-brand img {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+    }
+    .s07-sec {
+      position: absolute;
+      right: 64px;
+      top: 48px;
+      font-size: 24px;
+      font-weight: 500;
+      letter-spacing: 0.06em;
+      color: #79766e;
+    }
+    .s07-idx {
+      position: absolute;
+      left: 64px;
+      bottom: 50px;
+      font-size: 24px;
+      font-weight: 600;
+      letter-spacing: 0.14em;
+      color: #8b8880;
+    }
+    #s07-eyebrow {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 98px;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      gap: 16px;
+      font-size: 30px;
+      font-weight: 600;
+      color: #b45309;
+      letter-spacing: 0.1em;
+    }
+    #s07-eyebrow i {
+      width: 34px;
+      height: 4px;
+      border-radius: 4px;
+      background: #d97706;
+    }
+    #s07-h1 {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 148px;
+      text-align: center;
+      font-size: 92px;
+      font-weight: 900;
+      letter-spacing: 0.01em;
+      line-height: 1.1;
+      white-space: nowrap;
+    }
+    #s07-h1 em {
+      font-style: normal;
+      color: #b45309;
+    }
+    /* 体检面板 */
+    #s07-panel {
+      position: absolute;
+      left: 300px;
+      top: 304px;
+      width: 1320px;
+      height: 574px;
+      border-radius: 28px;
+      background: rgba(255, 255, 255, 0.94);
+      box-shadow: 0 60px 120px -36px rgba(23, 23, 23, 0.36), inset 0 0 0 1.5px rgba(23, 23, 23, 0.08);
+      overflow: hidden;
+    }
+    #s07-head {
+      position: absolute;
+      left: 44px;
+      right: 44px;
+      top: 30px;
+      height: 60px;
+      display: flex;
+      align-items: center;
+    }
+    #s07-ptitle {
+      font-size: 32px;
+      font-weight: 800;
+      letter-spacing: 0.02em;
+    }
+    #s07-countbox {
+      position: relative;
+      margin-left: 22px;
+      width: 190px;
+      height: 48px;
+    }
+    .s07-count {
+      position: absolute;
+      left: 0;
+      top: 0;
+      display: inline-flex;
+      align-items: center;
+      height: 48px;
+      padding: 0 20px;
+      border-radius: 999px;
+      background: rgba(23, 23, 23, 0.07);
+      font-size: 26px;
+      font-weight: 800;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    #s07-count-b {
+      background: #171717;
+      color: #fbbf24;
+    }
+    #s07-btnbox {
+      position: relative;
+      margin-left: auto;
+      width: 250px;
+      height: 60px;
+    }
+    .s07-btn {
+      position: absolute;
+      right: 0;
+      top: 0;
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      height: 60px;
+      padding: 0 30px;
+      border-radius: 16px;
+      font-size: 28px;
+      font-weight: 800;
+      white-space: nowrap;
+    }
+    #s07-btn-a {
+      background: #fbbf24;
+      color: #171717;
+      box-shadow: 0 16px 36px rgba(217, 119, 6, 0.3);
+    }
+    #s07-btn-b {
+      background: #171717;
+      color: #fbbf24;
+    }
+    #s07-rows {
+      position: absolute;
+      left: 44px;
+      right: 44px;
+      top: 112px;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px 22px;
+    }
+    .s07-cell {
+      position: relative;
+      box-sizing: border-box;
+      height: 86px;
+      border-radius: 18px;
+      background: rgba(23, 23, 23, 0.035);
+      box-shadow: inset 0 0 0 1.5px rgba(23, 23, 23, 0.07);
+      padding: 14px 22px;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      overflow: hidden;
+    }
+    .s07-flash {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(90deg, rgba(251, 191, 36, 0), rgba(251, 191, 36, 0.42), rgba(251, 191, 36, 0));
+      opacity: 0;
+    }
+    .s07-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      flex: 1;
+      min-width: 0;
+    }
+    .s07-name {
+      font-family: "Consolas", "MiSans", monospace;
+      font-size: 27px;
+      font-weight: 700;
+      line-height: 1.15;
+      letter-spacing: 0.01em;
+      color: #171717;
+      white-space: nowrap;
+    }
+    .s07-path {
+      font-size: 20px;
+      font-weight: 500;
+      line-height: 1.15;
+      color: #6b6963;
+      white-space: nowrap;
+    }
+    .s07-st {
+      position: relative;
+      width: 122px;
+      height: 42px;
+      flex: none;
+    }
+    .s07-st span {
+      position: absolute;
+      right: 0;
+      top: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 42px;
+      padding: 0 16px;
+      border-radius: 999px;
+      font-size: 22px;
+      font-weight: 800;
+      white-space: nowrap;
+    }
+    .s07-pending {
+      background: rgba(245, 158, 11, 0.2);
+      color: #92400e;
+    }
+    .s07-ready {
+      background: rgba(23, 23, 23, 0.08);
+      color: #171717;
+    }
+    #s07-foot {
+      position: absolute;
+      left: 44px;
+      right: 44px;
+      bottom: 26px;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      font-size: 23px;
+      font-weight: 500;
+      color: #6b6963;
+      white-space: nowrap;
+    }
+    #s07-foot b {
+      font-weight: 800;
+      color: #171717;
+    }
+    #s07-foot .sep {
+      color: rgba(23, 23, 23, 0.25);
+    }
+    /* 指针 */
+    #s07-cursor {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 46px;
+      height: 46px;
+      pointer-events: none;
+      filter: drop-shadow(0 8px 12px rgba(0, 0, 0, 0.3));
+    }
+  </style>
+  <div id="root" data-composition-id="s07" data-width="1920" data-height="1080">
+    <div id="s07-bg">
+      <div id="s07-blob1"></div>
+      <div id="s07-blob2"></div>
+    </div>
+
+    <div class="s07-brand" data-layout-ignore><img src="assets/img/app_icon.png" alt="" /><span>藏器 · Armory</span></div>
+    <div class="s07-sec" data-layout-ignore>07 / 12 · 环境配置</div>
+    <div class="s07-idx" data-layout-ignore>ENV</div>
+
+    <div id="s07-eyebrow"><i></i><span>环境配置 · 8 项体检</span></div>
+    <div id="s07-h1">只补缺失，<em>不动原配置</em></div>
+
+    <div id="s07-panel">
+      <div id="s07-head">
+        <span id="s07-ptitle">开发环境体检</span>
+        <div id="s07-countbox">
+          <span class="s07-count" id="s07-count-a">已就绪 5 / 8</span>
+          <span class="s07-count" id="s07-count-b">已就绪 8 / 8</span>
+        </div>
+        <div id="s07-btnbox">
+          <span class="s07-btn" id="s07-btn-a">一键修复（3）</span>
+          <span class="s07-btn" id="s07-btn-b">全部就绪 ✓</span>
+        </div>
+      </div>
+
+      <div id="s07-rows">
+        <div class="s07-cell"><span class="s07-flash"></span><div class="s07-meta"><span class="s07-name">JAVA_HOME</span><span class="s07-path">C:\Program Files\Java\jdk-17</span></div><span class="s07-st"><span class="s07-pending">待修复</span><span class="s07-ready">已就绪 ✓</span></span></div>
+        <div class="s07-cell fix"><span class="s07-flash"></span><div class="s07-meta"><span class="s07-name">MAVEN_HOME</span><span class="s07-path">C:\Maven\apache-maven-3.9.9</span></div><span class="s07-st"><span class="s07-pending">待修复</span><span class="s07-ready">已就绪 ✓</span></span></div>
+        <div class="s07-cell fix"><span class="s07-flash"></span><div class="s07-meta"><span class="s07-name">ANDROID_SDK_ROOT</span><span class="s07-path">C:\Android\Sdk</span></div><span class="s07-st"><span class="s07-pending">缺失</span><span class="s07-ready">已就绪 ✓</span></span></div>
+        <div class="s07-cell"><span class="s07-flash"></span><div class="s07-meta"><span class="s07-name">PYTHON_HOME</span><span class="s07-path">C:\Python\Python312</span></div><span class="s07-st"><span class="s07-pending">待修复</span><span class="s07-ready">已就绪 ✓</span></span></div>
+        <div class="s07-cell fix"><span class="s07-flash"></span><div class="s07-meta"><span class="s07-name">NODE_HOME</span><span class="s07-path">C:\Program Files\nodejs</span></div><span class="s07-st"><span class="s07-pending">不一致</span><span class="s07-ready">已就绪 ✓</span></span></div>
+        <div class="s07-cell"><span class="s07-flash"></span><div class="s07-meta"><span class="s07-name">DOTNET_ROOT</span><span class="s07-path">C:\Program Files\dotnet</span></div><span class="s07-st"><span class="s07-pending">待修复</span><span class="s07-ready">已就绪 ✓</span></span></div>
+        <div class="s07-cell"><span class="s07-flash"></span><div class="s07-meta"><span class="s07-name">GOROOT</span><span class="s07-path">C:\Go</span></div><span class="s07-st"><span class="s07-pending">待修复</span><span class="s07-ready">已就绪 ✓</span></span></div>
+        <div class="s07-cell fix"><span class="s07-flash"></span><div class="s07-meta"><span class="s07-name">CARGO_HOME</span><span class="s07-path">C:\Users\Administrator\.cargo</span></div><span class="s07-st"><span class="s07-pending">缺失</span><span class="s07-ready">已就绪 ✓</span></span></div>
+      </div>
+
+      <div id="s07-foot"><span>写入位置：<b>HKCU\Environment</b></span><span class="sep">|</span><span>PATH 以 <b>%VAR%</b> 追加，<b>不重复</b>、<b>不破坏原有顺序</b></span></div>
+
+      <svg id="s07-cursor" viewBox="0 0 24 24" width="46" height="46">
+        <path d="M4 2 L4 20 L9.2 15.6 L12.6 22 L15.4 20.6 L12 14.4 L18.6 14.4 Z" fill="#171717" stroke="#f7f7f5" stroke-width="1.4" stroke-linejoin="round" />
+      </svg>
+    </div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo("#s07-blob1", { scale: 0.94, y: 20 }, { scale: 1.05, y: -20, duration: 7.2, ease: "sine.inOut" }, 0);
+    tl.fromTo("#s07-blob2", { x: -30 }, { x: 30, duration: 7.2, ease: "sine.inOut" }, 0);
+
+    // 初始状态：3 项待修复（琥珀），5 项已就绪
+    tl.set(".s07-cell .s07-ready", { opacity: 0 }, 0);
+    tl.fromTo(".s07-cell", { opacity: 0, y: 26, scale: 0.97, filter: "blur(8px)" }, { opacity: 1, y: 0, scale: 1, filter: "blur(0px)", duration: 0.48, stagger: 0.055, ease: "expo.out" }, 0.42);
+
+    tl.fromTo("#s07-eyebrow", { opacity: 0, y: -12, filter: "blur(8px)" }, { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.42, ease: "expo.out" }, 0.28);
+    tl.fromTo("#s07-h1", { opacity: 0, y: 24, filter: "blur(12px)" }, { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.52, ease: "expo.out" }, 0.48);
+    tl.fromTo("#s07-panel", { opacity: 0, y: 44, scale: 0.96, filter: "blur(14px)" }, { opacity: 1, y: 0, scale: 1, filter: "blur(0px)", duration: 0.62, ease: "expo.out" }, 0.1);
+
+    // 状态开关：初始为待修复项显示琥珀标签
+    tl.set(".s07-cell:not(.fix) .s07-pending", { opacity: 0 }, 0);
+    tl.set(".s07-cell:not(.fix) .s07-ready", { opacity: 1 }, 0);
+    tl.set("#s07-count-b", { opacity: 0 }, 0);
+    tl.set("#s07-btn-b", { opacity: 0, scale: 0.94 }, 0);
+
+    // 指针滑到「一键修复」并点击
+    tl.fromTo("#s07-cursor", { x: 1560, y: 760, opacity: 0 }, { x: 1440, y: 350, opacity: 1, duration: 0.42, ease: "power3.out" }, 3.01);
+    tl.to("#s07-cursor", { scale: 0.82, duration: 0.08, ease: "power2.in" }, 3.37);
+    tl.to("#s07-cursor", { scale: 1, duration: 0.16, ease: "power2.out" }, 3.47);
+    tl.to("#s07-btn-a", { scale: 0.94, duration: 0.09, ease: "power2.in" }, 3.37);
+    tl.to("#s07-btn-a", { scale: 1, duration: 0.2, ease: "back.out(1.6)" }, 3.47);
+
+    // 三项修复：闪光扫过、标签翻新
+    const fixes = [".s07-cell.fix", ".s07-cell.fix"];
+    const fixCells = gsap.utils.toArray(".s07-cell.fix");
+    fixCells.forEach((cell, i) => {
+      const t = 3.53 + i * 0.17;
+      tl.fromTo(cell.querySelector(".s07-flash"), { x: -420, opacity: 0 }, { x: 420, opacity: 1, duration: 0.5, ease: "power2.inOut" }, t);
+      tl.to(cell, { backgroundColor: "rgba(23, 23, 23, 0.035)", duration: 0.3 }, t + 0.25);
+      tl.to(cell.querySelector(".s07-pending"), { opacity: 0, y: -10, duration: 0.2, ease: "power2.in" }, t + 0.18);
+      tl.fromTo(cell.querySelector(".s07-ready"), { opacity: 0, y: 10, scale: 0.9 }, { opacity: 1, y: 0, scale: 1, duration: 0.3, ease: "back.out(1.8)" }, t + 0.25);
+    });
+
+    // 计数与按钮翻新
+    tl.to("#s07-count-a", { opacity: 0, y: -14, duration: 0.2, ease: "power2.in" }, 4.05);
+    tl.fromTo("#s07-count-b", { opacity: 0, y: 14 }, { opacity: 1, y: 0, duration: 0.34, ease: "expo.out" }, 4.17);
+    tl.to("#s07-btn-a", { opacity: 0, y: -10, duration: 0.2 }, 4.07);
+    tl.fromTo("#s07-btn-b", { opacity: 0, scale: 0.9 }, { opacity: 1, scale: 1, duration: 0.4, ease: "back.out(1.7)" }, 4.19);
+    tl.to("#s07-cursor", { x: 1500, y: 430, opacity: 0, duration: 0.5, ease: "power2.in" }, 4.75);
+
+    // 离场
+    tl.to("#s07-panel", { opacity: 0, scale: 1.04, filter: "blur(10px)", duration: 0.55, ease: "power2.in" }, 6.56);
+    tl.to(["#s07-eyebrow", "#s07-h1"], { opacity: 0, y: -16, filter: "blur(8px)", duration: 0.45, ease: "power2.in" }, 6.60);
+    window.__timelines["s07"] = tl;
+  </script>
+</template>
