@@ -512,3 +512,9 @@ src/util.rs      时间/字节格式化、路径归一化等小工具
 - **根因**：正文区嵌套在外层详情滚动区里，`ScrollArea.max_height(360)` 只设了上限，实际高度会被外层当前剩余可视高度压缩，滚到页面下方时正文框只剩一百来像素
 - **修复**：Release 与 README 正文区同时设置 `max_height(360).min_scrolled_height(360)`，固定至少 360px 高，不再随外层滚动位置变矮；README 与最新 Release 高度保持一致
 - 验证截图：`shots/v1222-komi-bodies-height.png`
+
+## v1.21.13 修复 Release / README 正文出现窄列问题
+
+- **原因**：正文内层 `ScrollArea::vertical()` 默认横向 `auto_shrink = true`，翻译后的中文行较短时，滚动区宽度会收缩到内容宽度，导致正文只占左半列、滚动条停在中间、右侧大片空白
+- **修复**：Release 与 README 正文滚动区改为 `.auto_shrink([false, true])`，宽度始终撑满卡片，仅高度按 360px 内滚动；正文不再出现两列观感
+- 验证截图：`shots/v1223-komi-bodies-fullwidth.png`

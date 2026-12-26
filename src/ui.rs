@@ -32,7 +32,7 @@ const PLAT_ICON_WINDOWS: &[u8] = include_bytes!("../assets/plat_windows.rgba");
 const PLAT_ICON_MACOS: &[u8] = include_bytes!("../assets/plat_macos.rgba");
 const PLAT_ICON_LINUX: &[u8] = include_bytes!("../assets/plat_linux.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.21.12";
+pub const VERSION: &str = "1.21.13";
 /// 自动检测更新的间隔（秒）：启动约 2 秒后首次检查，之后每 6 小时
 const AUTO_UPDATE_CHECK_SECS: u64 = 6 * 3600;
 
@@ -6833,6 +6833,8 @@ impl App {
                             ScrollArea::vertical()
                                 .max_height(360.0)
                                 .min_scrolled_height(360.0)
+                                // 横向不收缩到内容宽度，避免译文行较短时正文只占半列
+                                .auto_shrink([false, true])
                                 .id_salt("komi_rel_body")
                                 .show(ui, |ui| {
                                 ui.add(egui::Label::new(reg(rel_shown, 12.0, pal.text2)).wrap());
@@ -6922,6 +6924,7 @@ impl App {
                         ScrollArea::vertical()
                             .max_height(360.0)
                             .min_scrolled_height(360.0)
+                            .auto_shrink([false, true])
                             .id_salt("komi_readme")
                             .show(ui, |ui| {
                             ui.add(egui::Label::new(reg(shown, 12.0, pal.text2)).wrap());

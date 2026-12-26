@@ -4,8 +4,8 @@ fn main() {
         res.set_icon("assets/icon.ico");
         res.set("ProductName", "Armory");
         res.set("FileDescription", "Armory - local software inventory, one-click install & update");
-        res.set("ProductVersion", "1.21.12");
-        res.set("FileVersion", "1.21.12.0");
+        res.set("ProductVersion", "1.21.13");
+        res.set("FileVersion", "1.21.13.0");
         let _ = res.compile();
     }
 }
