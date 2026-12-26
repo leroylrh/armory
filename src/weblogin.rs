@@ -83,16 +83,20 @@ pub enum Probe {
 
 const SCRIPT_123: &str = r#"(function(){try{return String(localStorage.getItem('authorToken')||'');}catch(e){return '';}})()"#;
 
+// 迅雷网页端（pan.xunlei.com）生产环境 clientId 为 Xqp0kJBXWhwaTpB6（见 drive::XL_WEB_CLIENT_ID），
+// 登录凭据存于 localStorage：`credentials_<clientId>` 或多账号时的 `credentials_<clientId>@<sub>`，
+// 验证码令牌存于 `captcha_<clientId>`（{token, expires_at}）。
 const SCRIPT_XUNLEI: &str = r#"(function(){try{
-var prefix='credentials_Qxp0kJBXWhwaTpB6';
-var sub=localStorage.getItem('current_sub');
-var raw=sub?localStorage.getItem(prefix+'@'+sub):localStorage.getItem(prefix);
-if(!raw)return '';
-var data=JSON.parse(raw);
+var cid='Xqp0kJBXWhwaTpB6';
+var pick='';
+try{var sub=localStorage.getItem('current_sub');if(sub)pick=localStorage.getItem('credentials_'+cid+'@'+sub)||'';}catch(e){}
+if(!pick){try{pick=localStorage.getItem('credentials_'+cid)||'';}catch(e){}}
+if(!pick){try{for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);if(!k||k.indexOf('credentials_')!==0)continue;var s=localStorage.getItem(k);if(s&&s.indexOf('access_token')>-1){pick=s;break;}}}catch(e){}}
+if(!pick)return '';
+var data=JSON.parse(pick);
 if(!data||typeof data!=='object'||Array.isArray(data))return '';
-if(sub&&data.sub&&String(data.sub)!==sub)return '';
-try{var c=JSON.parse(localStorage.getItem('captcha_Qxp0kJBXWhwaTpB6')||'{}');if(c&&c.token&&Date.parse(c.expires_at)>Date.now())data.captcha_token=c.token;}catch(e){}
-try{var all=document.cookie.split(';');for(var i=0;i<all.length;i++){var s=all[i].trim();if(s.indexOf('deviceid=')!==0)continue;var d=decodeURIComponent(s.slice(9));data.device_id=(d.indexOf('.')>-1&&d.length>32)?d.split('.')[1].slice(0,32):d;break;}}catch(e){}
+try{var c=JSON.parse(localStorage.getItem('captcha_'+cid)||'{}');if(c&&c.token&&Date.parse(c.expires_at)>Date.now())data.captcha_token=c.token;}catch(e){}
+try{var all=document.cookie.split(';');for(var j=0;j<all.length;j++){var d0=all[j].trim();if(d0.indexOf('deviceid=')!==0)continue;var d=decodeURIComponent(d0.slice(9));data.device_id=(d.indexOf('.')>-1&&d.length>32)?d.split('.')[1].slice(0,32):d;break;}}catch(e){}
 return JSON.stringify(data);
 }catch(e){return '';}})()"#;
 
@@ -365,6 +369,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
     }
 }
 
+/// 弹窗（window.open / target=_blank）里的链接是否允许由 WebView2 自己开子窗口承载。
+/// http(s) 走内嵌弹窗（共享登录态），其它协议（自定义 scheme 等）一律拦掉，不唤起外部程序。
+fn keep_in_app_popup(url: &str) -> bool {
+    let u = url.trim().to_ascii_lowercase();
+    u.starts_with("http://") || u.starts_with("https://")
+}
+
 fn cookie_matches_domain(domain: &str, domains: &[&str]) -> bool {
     let d = domain.trim().trim_start_matches('.').to_ascii_lowercase();
     domains.iter().any(|suffix| {
@@ -557,10 +568,14 @@ fn run_login_window(spec: &'static LoginSpec, cancel: Arc<AtomicBool>) -> Result
             .with_devtools(true)
             .with_clipboard(true)
             .with_new_window_req_handler(|url, _features| {
-                if url.starts_with("http://") || url.starts_with("https://") {
-                    crate::util::open_url(&url);
+                if keep_in_app_popup(&url) {
+                    // 留在内嵌 WebView2 里开子窗口：与主窗口共享同一临时配置目录 / Cookie 罐和 window.opener。
+                    // 之前用系统默认浏览器打开，微信扫码等第三方登录（如百度网盘微信登录）完成后 Cookie 只落在
+                    // 系统浏览器里，本应用永远抓不到登录态。
+                    NewWindowResponse::Allow
+                } else {
+                    NewWindowResponse::Deny
                 }
-                NewWindowResponse::Deny
             });
         let webview = match builder.build(&HwndHandle(hwnd)) {
             Ok(wv) => wv,
@@ -663,6 +678,24 @@ mod tests {
         );
         assert!(parse_123("\"\"").is_none());
         assert!(parse_123("\"short\"").is_none());
+    }
+
+    #[test]
+    fn popup_stays_in_app_for_http() {
+        // 微信扫码等第三方登录弹窗必须留在内嵌 WebView2（共享 Cookie 罐），不能丢给系统浏览器
+        assert!(keep_in_app_popup("https://open.weixin.qq.com/connect/qrconnect?appid=wx123"));
+        assert!(keep_in_app_popup("http://passport.baidu.com/"));
+        assert!(!keep_in_app_popup("baiduyun://action=open"));
+        assert!(!keep_in_app_popup(""));
+    }
+
+    #[test]
+    fn xunlei_script_uses_api_client_id() {
+        // 网页端 localStorage 键名必须与接口签名用的 clientId 一致，避免字母顺序写错导致永远读不到凭据
+        assert!(SCRIPT_XUNLEI.contains(&format!("'{}'", crate::drive::XL_WEB_CLIENT_ID)));
+        assert!(crate::yunx::account_platforms()
+            .iter()
+            .any(|p| p.key == "xunlei" && p.hint.contains(&format!("credentials_{}", crate::drive::XL_WEB_CLIENT_ID))));
     }
 
     #[test]

@@ -218,7 +218,7 @@ pub fn account_platforms() -> Vec<AccountPlatform> {
             label: "迅雷云盘",
             web: "https://pan.xunlei.com/",
             embed: false,
-            hint: "网页登录会自动读取网页端登录凭据；手动兜底：F12 → Application → Local Storage → 复制 credentials_Qxp0kJBXWhwaTpB6 的 JSON 值",
+            hint: "网页登录会自动读取网页端登录凭据；手动兜底：F12 → Application → Local Storage → 复制 credentials_Xqp0kJBXWhwaTpB6 的 JSON 值",
         },
         AccountPlatform {
             key: "139",
@@ -422,6 +422,9 @@ impl PanLogin {
                 self.primary.insert(k.clone(), fallback);
             }
         }
+        // 迁移完成后清掉旧版兼容字段（cookies / quark_cookie），否则它们会在退出账号后「复活」成幽灵已登录态
+        self.cookies.clear();
+        self.quark_cookie.clear();
     }
 
     /// 平台全部账号（主账号排第一位）
@@ -591,8 +594,8 @@ impl PanLogin {
         }
         let empty = self.accounts.get(key).map(|l| l.is_empty()).unwrap_or(true);
         if empty {
-            self.accounts.remove(key);
-            self.primary.remove(key);
+            // 同时清掉旧版兼容字段：否则 get()/logged_in() 会回退读到残留 Cookie，界面仍显示「已登录」
+            self.clear(key);
         } else {
             let pid = self.primary_id(key);
             let primary_ok = self
@@ -664,10 +667,17 @@ impl PanLogin {
 fn sync_memory_cookies(l: &PanLogin) {
     if let Ok(mut g) = cookies_cell().lock() {
         g.clear();
-        for k in l.accounts.keys() {
+        // 按「账号表 ∪ 兼容字段」的全部平台取主凭证，保证内存态与 logged_in()/get() 判断一致
+        let mut keys: Vec<&str> = l.accounts.keys().map(|s| s.as_str()).collect();
+        for k in l.cookies.keys() {
+            if !keys.contains(&k.as_str()) {
+                keys.push(k.as_str());
+            }
+        }
+        for k in keys {
             let c = l.get(k).replace(['\r', '\n'], " ").trim().to_string();
             if !c.is_empty() {
-                g.insert(k.clone(), c);
+                g.insert(k.to_string(), c);
             }
         }
     }
@@ -694,6 +704,35 @@ pub fn save_login(l: &PanLogin) {
     if let Ok(s) = serde_json::to_string_pretty(&saved) {
         let _ = fs::write(pan_login_path(), s);
     }
+}
+
+/// 用新凭证替换某平台主账号的凭证（内存态 + 落盘），用于补全会话 Cookie / 刷新令牌等
+pub fn update_credential(key: &str, new_cookie: &str) -> bool {
+    let cleaned = new_cookie.replace(['\r', '\n'], " ").trim().to_string();
+    if cleaned.is_empty() {
+        return false;
+    }
+    let mut l = load_login();
+    let id = l.primary_id(key);
+    let mut ok = false;
+    if let Some(list) = l.accounts.get_mut(key) {
+        for a in list.iter_mut() {
+            if a.id == id {
+                a.cookie = cleaned.clone();
+                ok = true;
+                break;
+            }
+        }
+    }
+    if ok {
+        save_login(&l);
+    } else {
+        // 兼容旧版只有兼容字段没有账号表的情况
+        l.cookies.insert(key.to_string(), cleaned.clone());
+        save_login(&l);
+    }
+    set_pan_cookie(key, &cleaned);
+    ok
 }
 
 /// 校验夸克 Cookie 是否可用：调用夸克账号信息接口，成功返回昵称/手机号掩码
@@ -1459,6 +1498,27 @@ mod tests {
         assert_eq!(l.primary_id("baidu"), "baidu");
         assert!(l.logged_in("baidu"));
         assert_eq!(l.account_count("uc"), 0);
+        // 迁移后旧版兼容字段应被清空，退出最后一个账号不会再「复活」出已登录态
+        assert!(l.cookies.is_empty());
+        assert!(l.remove_account("baidu", "baidu"));
+        assert!(!l.logged_in("baidu"));
+        assert_eq!(l.get("baidu"), "");
+    }
+
+    #[test]
+    fn remove_last_account_clears_stale_legacy_cookie() {
+        // 模拟旧版内存态：accounts 与旧版 cookies 兼容字段同时存着百度 Cookie
+        let mut l = PanLogin {
+            cookies: [("baidu".to_string(), "BDUSS=x".to_string())].into_iter().collect(),
+            ..Default::default()
+        };
+        l.add_account("baidu", "BDUSS=x", false, "web", "");
+        assert_eq!(l.get("baidu"), "BDUSS=x");
+        assert!(l.remove_account("baidu", "baidu"));
+        assert!(!l.logged_in("baidu"));
+        assert!(l.get("baidu").is_empty());
+        assert!(l.cookies.is_empty());
+        assert_eq!(l.account_count("baidu"), 0);
     }
 
     #[test]

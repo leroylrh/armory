@@ -41,6 +41,16 @@ pub struct DlSpec {
     pub headers: Vec<(String, String)>,
 }
 
+/// 创建分享链接的结果
+#[derive(Clone, Debug)]
+pub struct ShareOut {
+    pub url: String,
+    /// 提取码（空表示无需提取码）
+    pub pwd: String,
+    /// 有效期（天，0 表示永久）
+    pub period_days: u32,
+}
+
 pub fn key_of(p: Platform) -> &'static str {
     match p {
         Platform::Quark => "quark",
@@ -532,6 +542,92 @@ fn qk_delete(agent: &ureq::Agent, p: Platform, e: &Entry) -> Result<(), String> 
     } else {
         Err(format!("{}删除失败：{}", p.label(), qk_msg(&v)))
     }
+}
+
+fn qk_move(agent: &ureq::Agent, p: Platform, entries: &[Entry], dest: &str) -> Result<(), String> {
+    if entries.is_empty() {
+        return Err("请先选择要移动的文件".into());
+    }
+    let q = qk(p);
+    let to = if dest.trim().is_empty() { "0" } else { dest };
+    let fids: Vec<String> = entries.iter().map(|e| e.id.clone()).collect();
+    let v = qk_req(
+        agent,
+        p,
+        "POST",
+        &format!("/file/move?{}&uc_param_str=", q.prfr),
+        Some(json!({"action_type": 1, "to_pdir_fid": to, "filelist": fids, "exclude_fids": []})),
+    )?;
+    if qk_ok(&v) {
+        Ok(())
+    } else {
+        Err(format!("{}移动失败：{}", p.label(), qk_msg(&v)))
+    }
+}
+
+fn qk_create_share(agent: &ureq::Agent, p: Platform, entries: &[Entry], period: u32) -> Result<ShareOut, String> {
+    if p == Platform::Uc {
+        return Err("UC 网盘创建分享暂未接入，可先在网页端分享".into());
+    }
+    let q = qk(p);
+    let fids: Vec<String> = entries.iter().map(|e| e.id.clone()).collect();
+    if fids.is_empty() {
+        return Err("请先选择要分享的文件".into());
+    }
+    let title = entries.first().map(|e| e.name.clone()).unwrap_or_else(|| "分享文件".into());
+    // 夸克：expired_type 1 = 永久有效（URL 类型 1 = 公开链接，提取码由服务端按需生成）
+    let _ = period;
+    let v = qk_req(
+        agent,
+        p,
+        "POST",
+        &format!("/share?{}&uc_param_str=", q.prfr),
+        Some(json!({
+            "fid_list": fids,
+            "title": title,
+            "url_type": 1,
+            "passcode": "",
+            "expired_type": 1,
+            "support_error_code": ["41060"]
+        })),
+    )?;
+    if !qk_ok(&v) {
+        return Err(format!("{}创建分享失败：{}", p.label(), qk_msg(&v)));
+    }
+    let task_id = val_str(v.get("data").unwrap_or(&Value::Null), &["task_id"]);
+    if task_id.is_empty() {
+        return Err(format!("{}创建分享失败：未返回任务 ID", p.label()));
+    }
+    let mut share_id = String::new();
+    for _ in 0..15 {
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        let tv = qk_req(agent, p, "GET", &format!("/task?{}&task_id={}&retry_index=0", q.prfr, enc(&task_id)), None)?;
+        if let Some(data) = tv.get("data") {
+            if data.get("status").and_then(|x| x.as_i64()) == Some(2) {
+                share_id = val_str(data, &["share_id"]);
+                if !share_id.is_empty() {
+                    break;
+                }
+            }
+        }
+    }
+    if share_id.is_empty() {
+        return Err(format!("{}创建分享超时，请稍后重试", p.label()));
+    }
+    let iv = qk_req(
+        agent,
+        p,
+        "POST",
+        &format!("/share/password?{}&uc_param_str=", q.prfr),
+        Some(json!({"share_id": share_id})),
+    )?;
+    let d = iv.get("data").unwrap_or(&Value::Null);
+    let url = val_str(d, &["share_url"]);
+    if url.is_empty() {
+        return Err(format!("{}创建分享失败：未返回分享链接", p.label()));
+    }
+    let pwd = val_str(d, &["passcode"]);
+    Ok(ShareOut { url, pwd, period_days: 0 })
 }
 
 fn qk_share_parse(agent: &ureq::Agent, p: Platform, text: &str, parsed: &yunx::Parsed) -> Result<(ShareCtx, Vec<Entry>), String> {
@@ -1032,14 +1128,177 @@ fn p123_share_save(agent: &ureq::Agent, ctx: &ShareCtx, entries: &[Entry], to_di
 // ----------------------------------------------------------------------------
 const BAIDU_APPID: &str = "250528";
 
+// ---- 百度网盘 pan 会话 Cookie 补齐 -------------------------------------------
+// 网页登录刚完成时凭据里只有 passport 域下发的 BDUSS/STOKEN 等 Cookie；pan.baidu.com 自己的会话
+// Cookie（PANPSC 等）要在访问 pan.baidu.com 走一次 SSO 302 跳转链后由 Set-Cookie 下发，
+// 缺少它时 /api/list、/api/create 等接口一律返回 errno=-6。
+
+/// 解析一行 Set-Cookie 的 name=value 并应用到键值表（删除型指令则移除）；返回是否应用成功
+fn cookie_jar_apply(jar: &mut Vec<(String, String)>, set_cookie: &str) -> bool {
+    let first = set_cookie.split(';').next().unwrap_or("").trim();
+    let eq = match first.find('=') {
+        Some(i) if i > 0 => i,
+        _ => return false,
+    };
+    let name = first[..eq].trim().to_string();
+    let value = first[eq + 1..].trim().to_string();
+    let low = set_cookie.to_ascii_lowercase();
+    let clearing = value.is_empty()
+        || low.contains("max-age=0")
+        || low.contains("max-age=-")
+        || low.contains("1900")
+        || low.contains("1970")
+        || low.contains("1969");
+    if let Some(pos) = jar.iter().position(|(k, _)| *k == name) {
+        if clearing {
+            jar.remove(pos);
+        } else {
+            jar[pos].1 = value;
+        }
+        return true;
+    }
+    if clearing {
+        return false;
+    }
+    jar.push((name, value));
+    true
+}
+
+fn cookie_jar_header(jar: &[(String, String)]) -> String {
+    jar.iter().map(|(k, v)| format!("{}={}", k, v)).collect::<Vec<_>>().join("; ")
+}
+
+/// 把 Location 解析成绝对地址（支持绝对 / 协议相对 / 站内相对路径）
+fn resolve_location(base: &str, loc: &str) -> String {
+    let loc = loc.trim();
+    if loc.starts_with("http://") || loc.starts_with("https://") {
+        return loc.to_string();
+    }
+    let scheme_end = base.find("://").map(|i| i + 3).unwrap_or(0);
+    let host_end = base[scheme_end..].find('/').map(|i| scheme_end + i).unwrap_or(base.len());
+    if loc.starts_with("//") {
+        format!("{}:{}", &base[..scheme_end.saturating_sub(3)], loc)
+    } else if loc.starts_with('/') {
+        format!("{}{}", &base[..host_end], loc)
+    } else {
+        let path = &base[host_end..];
+        let dir = match path.rfind('/') {
+            Some(i) => &path[..=i],
+            None => "/",
+        };
+        format!("{}{}{}", &base[..host_end], dir, loc)
+    }
+}
+
+/// 走一次 pan.baidu.com SSO 跳转链，收集沿途 Set-Cookie，返回补齐后的整行 Cookie；无变化返回空串
+fn baidu_bootstrap(cookie: &str) -> String {
+    let ag = ureq::AgentBuilder::new().redirects(0).timeout(std::time::Duration::from_secs(12)).build();
+    let mut jar: Vec<(String, String)> = Vec::new();
+    for pt in cookie.split(';') {
+        let t = pt.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if let Some(i) = t.find('=') {
+            if i > 0 {
+                jar.push((t[..i].trim().to_string(), t[i + 1..].trim().to_string()));
+            }
+        }
+    }
+    if jar.is_empty() {
+        return String::new();
+    }
+    let mut changed = false;
+    let mut url = "https://pan.baidu.com/".to_string();
+    for _ in 0..12 {
+        let ck = cookie_jar_header(&jar);
+        let resp = ag
+            .get(&url)
+            .set("Cookie", &ck)
+            .set("User-Agent", UA_WIN)
+            .set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .set("Accept-Language", "zh-CN,zh;q=0.9")
+            .call();
+        let r = match resp {
+            Ok(r) => r,
+            Err(ureq::Error::Status(_, r)) => r,
+            Err(_) => break,
+        };
+        let status = r.status();
+        let loc = r.header("location").unwrap_or("").to_string();
+        let scs: Vec<String> = r.all("set-cookie").into_iter().map(|s| s.to_string()).collect();
+        let _ = r.into_string();
+        for sc in scs {
+            if cookie_jar_apply(&mut jar, &sc) {
+                changed = true;
+            }
+        }
+        if (300..400).contains(&status) && !loc.is_empty() {
+            let next = resolve_location(&url, &loc);
+            let host = next
+                .split("://")
+                .nth(1)
+                .unwrap_or("")
+                .split('/')
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            // 只跟随百度自家域名，避免把凭据带去第三方
+            if host == "baidu.com" || host.ends_with(".baidu.com") {
+                url = next;
+                continue;
+            }
+        }
+        break;
+    }
+    if changed {
+        cookie_jar_header(&jar)
+    } else {
+        String::new()
+    }
+}
+
+/// 百度网盘操作前确保 Cookie 带有 pan 会话（缺 PANPSC 时自动补一次，并回写保存）
+fn baidu_cookie_ready(cookie: &str) -> String {
+    let has_pansc = cookie.split(';').any(|p| {
+        let t = p.trim();
+        t.starts_with("PANPSC=") && t.len() > "PANPSC=".len()
+    });
+    if has_pansc {
+        return cookie.to_string();
+    }
+    let merged = baidu_bootstrap(cookie);
+    if merged.is_empty() || !merged.contains("BDUSS=") {
+        return cookie.to_string();
+    }
+    if merged != cookie {
+        yunx::update_credential("baidu", &merged);
+    }
+    merged
+}
+
 fn baidu_bdstoken(agent: &ureq::Agent, cookie: &str) -> Result<String, String> {
     let url = format!(
         "https://pan.baidu.com/api/gettemplatevariable?clienttype=0&app_id={}&web=1&fields=%5B%22bdstoken%22%5D",
         BAIDU_APPID
     );
-    let h = vec![hdr("Cookie", cookie), hdr("User-Agent", UA_WIN)];
-    let (v, _) = http_json(agent, "GET", &url, &h, None)?;
-    Ok(val_str(v.get("result").unwrap_or(&Value::Null), &["bdstoken"]))
+    let h = vec![
+        hdr("Cookie", cookie),
+        hdr("User-Agent", UA_WIN),
+        hdr("Referer", "https://pan.baidu.com/"),
+        hdr("Accept", "*/*"),
+    ];
+    let mut tok = String::new();
+    if let Ok((v, _)) = http_json(agent, "GET", &url, &h, None) {
+        tok = baidu_pick_field(&v, &["bdstoken"]);
+    }
+    // 模板变量接口取不到时，用网页端同款 loginStatus 拿 login_info.bdstoken（没有 bdstoken 列目录会 errno=-6）
+    if tok.is_empty() {
+        if let Ok(v) = baidu_login_status_resp(agent, cookie) {
+            tok = baidu_pick_field(&v, &["bdstoken"]);
+        }
+    }
+    Ok(tok)
 }
 
 fn baidu_get(agent: &ureq::Agent, url: &str, cookie: &str) -> Result<Value, String> {
@@ -1097,8 +1356,9 @@ fn baidu_list(agent: &ureq::Agent, cookie: &str, dir: &str) -> Result<Vec<Entry>
             }
             let is_dir = val_u64(it, &["isdir"]) == 1;
             Some(Entry {
-                id: if is_dir { path.clone() } else { fs_id },
-                parent: dir.to_string(),
+                id: if is_dir { path.clone() } else { fs_id.clone() },
+                // 百度分享 / 移动等接口需要 fs_id：文件存在 id，目录的 id 是路径，这里把 fs_id 放在 parent 里备用
+                parent: fs_id.clone(),
                 name: val_str(it, &["server_filename"]),
                 size: val_u64(it, &["size"]),
                 is_dir,
@@ -1202,6 +1462,88 @@ fn baidu_delete(agent: &ureq::Agent, cookie: &str, e: &Entry) -> Result<(), Stri
     } else {
         Err(format!("百度网盘删除失败（errno={}）", v.get("errno").and_then(|x| x.as_i64()).unwrap_or(-1)))
     }
+}
+
+fn baidu_fid(e: &Entry) -> String {
+    if e.is_dir {
+        e.parent.clone()
+    } else {
+        e.id.clone()
+    }
+}
+
+fn baidu_move(agent: &ureq::Agent, cookie: &str, entries: &[Entry], dest: &str) -> Result<(), String> {
+    if entries.is_empty() {
+        return Err("请先选择要移动的文件".into());
+    }
+    let token = baidu_bdstoken(agent, cookie)?;
+    let dest = if dest.trim().is_empty() { "/" } else { dest };
+    let arr: Vec<Value> = entries
+        .iter()
+        .map(|e| json!({"path": e.token, "dest": dest, "newname": e.name}))
+        .collect();
+    let fl = serde_json::to_string(&arr).unwrap_or_else(|_| "[]".into());
+    let body = format!("filelist={}", enc(&fl));
+    let url = format!(
+        "https://pan.baidu.com/api/filemanager?async=2&onnest=fail&opera=move&bdstoken={}&clienttype=0&app_id={}&web=1",
+        token, BAIDU_APPID
+    );
+    let v = baidu_form(agent, &url, cookie, "", &body)?;
+    if v.get("errno").and_then(|x| x.as_i64()).unwrap_or(-1) == 0 {
+        Ok(())
+    } else {
+        Err(format!("百度网盘移动失败（errno={}）", v.get("errno").and_then(|x| x.as_i64()).unwrap_or(-1)))
+    }
+}
+
+fn baidu_create_share(agent: &ureq::Agent, cookie: &str, entries: &[Entry], period: u32) -> Result<ShareOut, String> {
+    let token = baidu_bdstoken(agent, cookie)?;
+    let fids: Vec<String> = entries.iter().map(baidu_fid).filter(|s| !s.is_empty()).collect();
+    if fids.is_empty() {
+        return Err("缺少文件标识，无法创建分享".into());
+    }
+    let fl = format!("[{}]", fids.join(","));
+    // 百度网盘创建分享必须带 4 位提取码：自动生成一个易输入的 4 位码
+    let pwd: String = {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| (d.as_nanos() as u64) ^ 0x9e3779b97f4a7c15)
+            .unwrap_or(0x1234_5678);
+        let mut x = seed;
+        const CS: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
+        (0..4)
+            .map(|_| {
+                x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                CS[((x >> 33) as usize) % CS.len()] as char
+            })
+            .collect()
+    };
+    let body = format!(
+        "fid_list={}&schannel=4&channel_list=%5B%5D&period={}&pwd={}",
+        enc(&fl),
+        period,
+        enc(&pwd)
+    );
+    let url = format!(
+        "https://pan.baidu.com/share/set?channel=chunlei&web=1&app_id={}&bdstoken={}&clienttype=0",
+        BAIDU_APPID, token
+    );
+    let v = baidu_form(agent, &url, cookie, "", &body)?;
+    let errno = v.get("errno").and_then(|x| x.as_i64()).unwrap_or(-1);
+    if errno != 0 {
+        return Err(format!("百度网盘创建分享失败（errno={}）", errno));
+    }
+    let mut link = val_str(&v, &["shorturl"]);
+    if link.is_empty() {
+        link = val_str(&v, &["link"]);
+    }
+    if link.is_empty() {
+        return Err("百度网盘未返回分享链接".into());
+    }
+    if !link.starts_with("http") {
+        link = format!("https://pan.baidu.com/s/{}", link.trim_start_matches('/'));
+    }
+    Ok(ShareOut { url: link, pwd, period_days: period })
 }
 
 fn baidu_surl(url: &str) -> String {
@@ -1844,7 +2186,7 @@ fn p115_share_save(agent: &ureq::Agent, ctx: &ShareCtx, entries: &[Entry], to_di
 // ----------------------------------------------------------------------------
 const XL_PAN: &str = "https://api-pan.xunlei.com";
 const XL_AUTH: &str = "https://xluser-ssl.xunlei.com";
-const XL_WEB_CLIENT_ID: &str = "Xqp0kJBXWhwaTpB6";
+pub(crate) const XL_WEB_CLIENT_ID: &str = "Xqp0kJBXWhwaTpB6";
 const XL_WEB_VERSION: &str = "1.93.10";
 const XL_SALTS: [&str; 9] = [
     "DVM8BRQfJWDsIE0JbH5GCUM0z0jU1yGymBTj4Eyloazv1F+w0G7ig",
@@ -2364,6 +2706,67 @@ pub fn share_seg(url: &str) -> String {
         .unwrap_or_default()
 }
 
+/// 清理云端名称作为本地路径片段：替换 Windows 非法字符与路径分隔符，去掉末尾点 / 空格，规避保留设备名
+pub fn sanitize_component(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        let bad = matches!(ch, '<' | '>' | ':' | '"' | '|' | '?' | '*' | '/' | '\\') || (ch as u32) < 0x20;
+        out.push(if bad { '_' } else { ch });
+    }
+    let mut r = out.trim().trim_end_matches(|c: char| c == '.' || c == ' ').to_string();
+    if r.is_empty() || r == "." || r == ".." {
+        r = "_".to_string();
+    }
+    let stem = r.split('.').next().unwrap_or("").to_ascii_uppercase();
+    const RESERVED: [&str; 22] = [
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1",
+        "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
+    if RESERVED.contains(&stem.as_str()) {
+        r = format!("_{}", r);
+    }
+    r
+}
+
+/// 递归列出文件夹内全部文件：返回（「相对路径 / Entry」列表，读取失败的子目录说明列表）
+/// 相对路径以 `/` 分隔并已清理非法字符；单个子目录读取失败不会丢弃其它已枚举到的文件
+pub fn drive_walk_files(p: Platform, dir_id: &str, prefix: &str) -> (Vec<(String, Entry)>, Vec<String>) {
+    let mut out = Vec::new();
+    let mut errs = Vec::new();
+    walk_collect(p, dir_id, prefix, 0, &mut out, &mut errs);
+    (out, errs)
+}
+
+fn walk_collect(
+    p: Platform,
+    dir_id: &str,
+    prefix: &str,
+    depth: usize,
+    out: &mut Vec<(String, Entry)>,
+    errs: &mut Vec<String>,
+) {
+    if depth > 32 {
+        errs.push(format!("「{}」目录层级超过 32 层，已跳过", prefix));
+        return;
+    }
+    let entries = match drive_list(p, dir_id) {
+        Ok(v) => v,
+        Err(x) => {
+            errs.push(format!("读取子目录「{}」失败：{}", prefix, x));
+            return;
+        }
+    };
+    for e in entries {
+        let nm = sanitize_component(&e.name);
+        let rel = if prefix.is_empty() { nm } else { format!("{}/{}", prefix, nm) };
+        if e.is_dir {
+            walk_collect(p, &e.id, &rel, depth + 1, out, errs);
+        } else {
+            out.push((rel, e));
+        }
+    }
+}
+
 /// 个人网盘列目录；`dir` 为空表示根目录
 pub fn drive_list(p: Platform, dir: &str) -> Result<Vec<Entry>, String> {
     let agent = yunx::browser_agent();
@@ -2371,6 +2774,7 @@ pub fn drive_list(p: Platform, dir: &str) -> Result<Vec<Entry>, String> {
     if cookie.is_empty() {
         return Err(format!("{} 还没有登录，请先在账号页网页登录", p.label()));
     }
+    let cookie = if p == Platform::Baidu { baidu_cookie_ready(&cookie) } else { cookie };
     match p {
         Platform::Quark | Platform::Uc => qk_list(&agent, p, dir),
         Platform::Pan123 => p123_list(&agent, &p123_token(&cookie), dir),
@@ -2390,6 +2794,7 @@ pub fn drive_download(p: Platform, e: &Entry) -> Result<DlSpec, String> {
     if cookie.is_empty() {
         return Err(format!("{} 还没有登录，请先在账号页网页登录", p.label()));
     }
+    let cookie = if p == Platform::Baidu { baidu_cookie_ready(&cookie) } else { cookie };
     match p {
         Platform::Quark | Platform::Uc => qk_dl(&agent, p, &e.id),
         Platform::Pan123 => p123_dl(&agent, &p123_token(&cookie), e),
@@ -2402,6 +2807,42 @@ pub fn drive_download(p: Platform, e: &Entry) -> Result<DlSpec, String> {
     }
 }
 
+/// 移动网盘条目到另一个目录；`dest` 为空表示根目录
+pub fn drive_move(p: Platform, entries: &[Entry], dest: &str) -> Result<(), String> {
+    if entries.is_empty() {
+        return Err("请先选择要移动的文件".into());
+    }
+    let agent = yunx::browser_agent();
+    let cookie = cookie_of(p);
+    if cookie.is_empty() {
+        return Err(format!("{} 还没有登录，请先在账号页网页登录", p.label()));
+    }
+    let cookie = if p == Platform::Baidu { baidu_cookie_ready(&cookie) } else { cookie };
+    match p {
+        Platform::Baidu => baidu_move(&agent, &cookie, entries, dest),
+        Platform::Quark | Platform::Uc => qk_move(&agent, p, entries, dest),
+        _ => Err(format!("{} 暂未接入移动，可先在网页端操作", p.label())),
+    }
+}
+
+/// 为自己的网盘条目创建分享链接（默认有效期 `period_days` 天）
+pub fn drive_share(p: Platform, entries: &[Entry], period_days: u32) -> Result<ShareOut, String> {
+    if entries.is_empty() {
+        return Err("请先选择要分享的文件".into());
+    }
+    let agent = yunx::browser_agent();
+    let cookie = cookie_of(p);
+    if cookie.is_empty() {
+        return Err(format!("{} 还没有登录，请先在账号页网页登录", p.label()));
+    }
+    let cookie = if p == Platform::Baidu { baidu_cookie_ready(&cookie) } else { cookie };
+    match p {
+        Platform::Baidu => baidu_create_share(&agent, &cookie, entries, period_days),
+        Platform::Quark | Platform::Uc => qk_create_share(&agent, p, entries, period_days),
+        _ => Err(format!("{} 暂未接入创建分享，可先在网页端分享", p.label())),
+    }
+}
+
 pub fn drive_mkdir(p: Platform, parent: &str, name: &str) -> Result<(), String> {
     if name.trim().is_empty() {
         return Err("文件夹名不能为空".into());
@@ -2411,6 +2852,7 @@ pub fn drive_mkdir(p: Platform, parent: &str, name: &str) -> Result<(), String> 
     if cookie.is_empty() {
         return Err(format!("{} 还没有登录，请先在账号页网页登录", p.label()));
     }
+    let cookie = if p == Platform::Baidu { baidu_cookie_ready(&cookie) } else { cookie };
     match p {
         Platform::Quark | Platform::Uc => qk_mkdir(&agent, p, parent, name.trim()),
         Platform::Pan123 => p123_mkdir(&agent, &p123_token(&cookie), parent, name.trim()),
@@ -2432,6 +2874,7 @@ pub fn drive_rename(p: Platform, e: &Entry, new_name: &str) -> Result<(), String
     if cookie.is_empty() {
         return Err(format!("{} 还没有登录，请先在账号页网页登录", p.label()));
     }
+    let cookie = if p == Platform::Baidu { baidu_cookie_ready(&cookie) } else { cookie };
     match p {
         Platform::Quark | Platform::Uc => qk_rename(&agent, p, e, new_name.trim()),
         Platform::Pan123 => p123_rename(&agent, &p123_token(&cookie), e, new_name.trim()),
@@ -2450,6 +2893,7 @@ pub fn drive_delete(p: Platform, e: &Entry) -> Result<(), String> {
     if cookie.is_empty() {
         return Err(format!("{} 还没有登录，请先在账号页网页登录", p.label()));
     }
+    let cookie = if p == Platform::Baidu { baidu_cookie_ready(&cookie) } else { cookie };
     match p {
         Platform::Quark | Platform::Uc => qk_delete(&agent, p, e),
         Platform::Pan123 => p123_delete(&agent, &p123_token(&cookie), e),
@@ -2709,6 +3153,76 @@ fn p123_account_info(agent: &ureq::Agent, cred: &str) -> AccountInfo {
     info
 }
 
+/// 从百度网盘接口响应里按字段名取值：`result` 可能是 `{"字段":"值"}`、`[{"key":"字段","value":"值"}]`
+/// 或 `[{"字段":"值"}]`，也兼容 `login_info.字段` / 顶层字段
+fn baidu_pick_field(v: &Value, keys: &[&str]) -> String {
+    let r = v.get("result").unwrap_or(&Value::Null);
+    for k in keys {
+        let direct = val_str(r, &[*k]);
+        if !direct.is_empty() {
+            return direct;
+        }
+        if let Some(arr) = r.as_array() {
+            for it in arr {
+                let kk = val_str(it, &["key", "field", "name"]);
+                if kk == *k {
+                    let val = val_str(it, &["value", "val"]);
+                    if !val.is_empty() {
+                        return val;
+                    }
+                }
+                let u = val_str(it, &[*k]);
+                if !u.is_empty() {
+                    return u;
+                }
+            }
+        }
+        let li = val_str(v.get("login_info").unwrap_or(&Value::Null), &[*k]);
+        if !li.is_empty() {
+            return li;
+        }
+        let top = val_str(v, &[*k]);
+        if !top.is_empty() {
+            return top;
+        }
+    }
+    String::new()
+}
+
+/// 从百度网盘接口响应里取用户名
+fn baidu_pick_username(v: &Value) -> String {
+    baidu_pick_field(v, &["username", "uname", "name"])
+}
+
+/// 百度网盘网页端同款 loginStatus 接口原始响应（含 login_info：username / bdstoken 等）
+fn baidu_login_status_resp(agent: &ureq::Agent, cookie: &str) -> Result<Value, String> {
+    let url = format!(
+        "https://pan.baidu.com/api/loginStatus?clienttype=0&app_id={}&web=1&channel=chunlei&version={}",
+        BAIDU_APPID,
+        now_ms()
+    );
+    let h = vec![
+        hdr("Cookie", cookie),
+        hdr("User-Agent", UA_WIN),
+        hdr("Accept", "*/*"),
+        hdr("X-Requested-With", "XMLHttpRequest"),
+        hdr("Referer", "https://pan.baidu.com/disk/main"),
+    ];
+    let (v, _) = http_json(agent, "GET", &url, &h, None)?;
+    let errno = v.get("errno").and_then(|x| x.as_i64()).unwrap_or(-1);
+    if errno == 0 {
+        Ok(v)
+    } else {
+        let m = val_str(&v, &["show_msg", "errmsg", "msg"]);
+        Err(if m.is_empty() { format!("errno={}", errno) } else { m })
+    }
+}
+
+/// 百度网盘登录态校验（网页端同款 loginStatus 接口），成功返回用户名
+fn baidu_login_status(agent: &ureq::Agent, cookie: &str) -> Result<String, String> {
+    baidu_login_status_resp(agent, cookie).map(|v| baidu_pick_username(&v))
+}
+
 fn baidu_account_info(agent: &ureq::Agent, cookie: &str) -> AccountInfo {
     let mut info = AccountInfo::default();
     let url = format!(
@@ -2721,19 +3235,42 @@ fn baidu_account_info(agent: &ureq::Agent, cookie: &str) -> AccountInfo {
         hdr("Referer", "https://pan.baidu.com/"),
         hdr("Accept", "*/*"),
     ];
+    let mut errno = -1i64;
+    let mut name = String::new();
     match http_json(agent, "GET", &url, &h, None) {
         Ok((v, _)) => {
-            let errno = v.get("errno").and_then(|x| x.as_i64()).unwrap_or(-1);
-            let name = val_str(v.get("result").unwrap_or(&Value::Null), &["username"]);
-            if errno == 0 && !name.is_empty() {
-                info.valid = Some(true);
-                info.nickname = name;
-            } else {
-                info.valid = Some(false);
-                info.err = if errno == -6 { "百度网盘登录态已失效，请重新登录".into() } else { format!("百度网盘账号信息获取失败（errno={}）", errno) };
-            }
+            errno = v.get("errno").and_then(|x| x.as_i64()).unwrap_or(-1);
+            name = baidu_pick_username(&v);
         }
         Err(e) => info.err = e,
+    }
+    // 模板变量接口只要 errno==0 就说明登录态有效；用户名字段随接口版本变过，取不到不判失效
+    if errno == 0 {
+        info.valid = Some(true);
+        info.nickname = name;
+    } else {
+        // 模板变量接口不认时再用网页端同款 loginStatus 复核一次，避免接口改版把有效凭证误判成失效
+        match baidu_login_status(agent, cookie) {
+            Ok(n) => {
+                info.valid = Some(true);
+                info.nickname = n;
+            }
+            Err(msg) => {
+                info.valid = Some(false);
+                info.err = if errno == -6 || msg.contains("过期") || msg.contains("登陆") || msg.contains("登录") {
+                    "百度网盘登录态已失效，请重新登录".into()
+                } else if !msg.is_empty() {
+                    msg
+                } else {
+                    format!("百度网盘账号信息获取失败（errno={}）", errno)
+                };
+            }
+        }
+    }
+    if info.valid == Some(true) && info.nickname.trim().is_empty() {
+        if let Ok(n) = baidu_login_status(agent, cookie) {
+            info.nickname = n;
+        }
     }
     let qurl = format!(
         "https://pan.baidu.com/api/quota?clienttype=0&app_id={}&web=1&channel=chunlei&version={}",
@@ -3287,6 +3824,60 @@ mod tests {
     fn lanzou_acw_sc_v2_vector() {
         assert_eq!(lz_acw_sc_v2("0123456789ABCDEF0123456789ABCDEF01234567"), "d2c7186598ab1a508a4f6064e4fa746323ab17c6");
         assert_eq!(lz_acw_sc_v2("short"), "");
+    }
+
+    #[test]
+    fn sanitize_component_works() {
+        assert_eq!(sanitize_component("资料 2026"), "资料 2026");
+        assert_eq!(sanitize_component("a/b\\c:d*e?f"), "a_b_c_d_e_f");
+        assert_eq!(sanitize_component(".."), "_");
+        assert_eq!(sanitize_component("tail. "), "tail");
+        assert_eq!(sanitize_component("CON"), "_CON");
+        assert_eq!(sanitize_component(""), "_");
+    }
+
+    #[test]
+    fn baidu_username_shapes() {
+        let obj: Value = serde_json::from_str(r#"{"errno":0,"result":{"username":"张三"}}"#).unwrap();
+        assert_eq!(baidu_pick_username(&obj), "张三");
+        let kv: Value = serde_json::from_str(r#"{"errno":0,"result":[{"key":"username","value":"李四"}]}"#).unwrap();
+        assert_eq!(baidu_pick_username(&kv), "李四");
+        let arr: Value = serde_json::from_str(r#"{"errno":0,"result":[{"username":"王五"}]}"#).unwrap();
+        assert_eq!(baidu_pick_username(&arr), "王五");
+        let ls: Value = serde_json::from_str(r#"{"errno":0,"login_info":{"username":"赵六"}}"#).unwrap();
+        assert_eq!(baidu_pick_username(&ls), "赵六");
+        let none: Value = serde_json::from_str(r#"{"errno":-6,"result":[]}"#).unwrap();
+        assert_eq!(baidu_pick_username(&none), "");
+        // bdstoken：gettemplatevariable 对象 / 数组 与 loginStatus 的 login_info.bdstoken 都能取到
+        let t1: Value = serde_json::from_str(r#"{"errno":0,"result":{"bdstoken":"abc123"}}"#).unwrap();
+        assert_eq!(baidu_pick_field(&t1, &["bdstoken"]), "abc123");
+        let t2: Value = serde_json::from_str(r#"{"errno":0,"result":[{"key":"bdstoken","value":"def456"}]}"#).unwrap();
+        assert_eq!(baidu_pick_field(&t2, &["bdstoken"]), "def456");
+        let t3: Value = serde_json::from_str(r#"{"errno":0,"login_info":{"username":"u","bdstoken":"ghi789"}}"#).unwrap();
+        assert_eq!(baidu_pick_field(&t3, &["bdstoken"]), "ghi789");
+        assert_eq!(baidu_pick_field(&none, &["bdstoken"]), "");
+    }
+
+    #[test]
+    fn baidu_cookie_jar_and_redirect() {
+        let mut jar: Vec<(String, String)> = vec![("BDUSS".into(), "old".into()), ("STOKEN".into(), "s".into())];
+        // 新增（HttpOnly 的 PANPSC 由 Set-Cookie 下发）
+        assert!(cookie_jar_apply(&mut jar, "PANPSC=abc123; Path=/; Domain=pan.baidu.com; HttpOnly"));
+        assert!(jar.iter().any(|(k, v)| k == "PANPSC" && v == "abc123"));
+        // 覆盖同名
+        assert!(cookie_jar_apply(&mut jar, "BDUSS=newv; path=/; domain=.baidu.com"));
+        assert_eq!(jar.iter().find(|(k, _)| k == "BDUSS").unwrap().1, "newv");
+        // 删除型指令（过期）应移除而不是写入空值
+        cookie_jar_apply(&mut jar, "PANPSC=; expires=Fri, 01-Apr-1900 00:00:00 GMT; path=/; domain=pan.baidu.com; HttpOnly");
+        assert!(!jar.iter().any(|(k, _)| k == "PANPSC"));
+        let h = cookie_jar_header(&jar);
+        assert!(h.contains("BDUSS=newv") && h.contains("STOKEN=s"));
+        // Location 解析
+        assert_eq!(resolve_location("https://pan.baidu.com/", "https://passport.baidu.com/v3/login"), "https://passport.baidu.com/v3/login");
+        assert_eq!(resolve_location("https://pan.baidu.com/", "/?_at_=123"), "https://pan.baidu.com/?_at_=123");
+        assert_eq!(resolve_location("https://pan.baidu.com/", "/disk/main?_at_=1"), "https://pan.baidu.com/disk/main?_at_=1");
+        assert_eq!(resolve_location("https://pan.baidu.com/x/y", "z?q=1"), "https://pan.baidu.com/x/z?q=1");
+        assert_eq!(resolve_location("https://pan.baidu.com/", "//passport.baidu.com/a"), "https://passport.baidu.com/a");
     }
 
     #[test]

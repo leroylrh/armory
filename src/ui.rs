@@ -32,7 +32,7 @@ const PLAT_ICON_WINDOWS: &[u8] = include_bytes!("../assets/plat_windows.rgba");
 const PLAT_ICON_MACOS: &[u8] = include_bytes!("../assets/plat_macos.rgba");
 const PLAT_ICON_LINUX: &[u8] = include_bytes!("../assets/plat_linux.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.21.13";
+pub const VERSION: &str = "1.21.21";
 /// 自动检测更新的间隔（秒）：启动约 2 秒后首次检查，之后每 6 小时
 const AUTO_UPDATE_CHECK_SECS: u64 = 6 * 3600;
 
@@ -180,6 +180,9 @@ fn komi_is_feed_tab(tab: usize) -> bool {
     tab == 0 || tab == KOMI_TAB_RANK
 }
 
+/// Komi 卡片列表触底自动加载下一页的触发距离：距底部 ≤ 该像素即请求下一页
+const KOMI_AUTOLOAD_GAP: f32 = 240.0;
+
 /// 排行榜卡片角标（热门：#名次；新发布：NEW）
 struct KomiBadge {
     text: String,
@@ -286,10 +289,22 @@ enum DriveMsg {
     },
     Dl {
         items: Vec<(String, Result<drive::DlSpec, String>)>,
+        /// 文件夹批量下载时：线程侧已枚举完文件夹，界面侧统一打开一次该本地目录（空则按普通文件处理）
+        open_dir: Option<std::path::PathBuf>,
     },
     Done {
         title: String,
         res: Result<(), String>,
+    },
+    /// 移动弹窗里浏览目标文件夹的结果
+    MoveListed {
+        gen: u64,
+        res: Result<Vec<drive::Entry>, String>,
+    },
+    /// 创建分享链接的结果
+    ShareDone {
+        title: String,
+        res: Result<drive::ShareOut, String>,
     },
 }
 
@@ -377,6 +392,11 @@ pub struct App {
     komi_page: usize,
     komi_has_more: bool,
     komi_more_loading: bool,
+    /// 触底自动加载下一页：上次自动触发时的滚动偏移。None = 允许在触底时自动加载；
+    /// Some(y) = 已在该偏移触发过，需用户继续滚动（偏移变化）或成功追加新条目后才再次触发，避免失败时反复请求
+    komi_auto_more_y: Option<f32>,
+    /// 仅用于截图验证触底自动加载：强制把列表滚到底，直到加载到该页（0 = 关闭）
+    komi_demo_bottom: usize,
     komi_tr_rx: Option<Receiver<(String, String, Result<String, String>)>>,
     komi_tr_busy: HashSet<String>,
     /// 已翻译但用户切回「原文」显示的仓库
@@ -478,6 +498,8 @@ pub struct App {
 
     // ---- 网盘浏览 / 分享子目录 ----
     drive_rx: Option<Receiver<DriveMsg>>,
+    /// 移动目标目录浏览 / 创建分享链接等弹窗用的独立后台通道（不干扰主列表加载状态）
+    drive_aux_rx: Option<Receiver<DriveMsg>>,
     drive_gen: u64,
     drive_busy: bool,
     /// 新建文件夹输入框
@@ -487,6 +509,25 @@ pub struct App {
     drive_edit: Option<(String, String)>,
     /// 等待确认删除的条目
     drive_confirm_del: Vec<drive::Entry>,
+    /// 网盘列表排序：0 名称升序 / 1 名称降序 / 2 大小降序 / 3 大小升序（文件夹始终在前）
+    drive_sort: u8,
+    /// 是否处于「多选」模式（默认关闭：不显示复选框，避免一进网盘就像批量管理）
+    drive_multi: bool,
+    /// 移动弹窗：待移动条目（非空 = 弹窗打开）
+    drive_move_entries: Vec<drive::Entry>,
+    drive_move_trail: Vec<(String, String)>,
+    drive_move_dirs: Vec<drive::Entry>,
+    drive_move_busy: bool,
+    drive_move_err: String,
+    drive_move_gen: u64,
+    /// 分享弹窗
+    drive_share_open: bool,
+    drive_share_busy: bool,
+    drive_share_entry: Option<drive::Entry>,
+    drive_share_url: String,
+    drive_share_pwd: String,
+    drive_share_err: String,
+    drive_share_period: u32,
 
     // ---- 调试截图（--shot=<png> / --shot-delay=<ms>）：延迟后用 eframe 截图接口保存并退出 ----
     shot_path: Option<String>,
@@ -904,6 +945,8 @@ impl App {
             komi_page: 1,
             komi_has_more: false,
             komi_more_loading: false,
+            komi_auto_more_y: None,
+            komi_demo_bottom: 0,
             komi_tr_rx: None,
             komi_tr_busy: HashSet::new(),
             komi_orig: HashSet::new(),
@@ -974,12 +1017,28 @@ impl App {
             pan_pwd_rx: None,
             pan_web: None,
             drive_rx: None,
+            drive_aux_rx: None,
             drive_gen: 0,
             drive_busy: false,
             drive_creating: false,
             drive_new_name: String::new(),
             drive_edit: None,
             drive_confirm_del: Vec::new(),
+            drive_sort: 0,
+            drive_multi: false,
+            drive_move_entries: Vec::new(),
+            drive_move_trail: Vec::new(),
+            drive_move_dirs: Vec::new(),
+            drive_move_busy: false,
+            drive_move_err: String::new(),
+            drive_move_gen: 0,
+            drive_share_open: false,
+            drive_share_busy: false,
+            drive_share_entry: None,
+            drive_share_url: String::new(),
+            drive_share_pwd: String::new(),
+            drive_share_err: String::new(),
+            drive_share_period: 7,
             shot_path: None,
             shot_delay_ms: 3000,
             shot_at: None,
@@ -1059,6 +1118,14 @@ impl App {
                     app.komi_tab = 0;
                     app.komi_platform = komi::FeedPlatform::Windows;
                     app.komi_category = komi::FeedCategory::Ai;
+                }
+                _ if a.starts_with("--demo-komi-bottom=") => {
+                    // 仅用于截图验证「触底自动加载下一页」：Windows · 全部分类，强制滚到底直到加载到指定页
+                    app.view = View::Komi;
+                    app.komi_tab = 0;
+                    app.komi_platform = komi::FeedPlatform::Windows;
+                    app.komi_category = komi::FeedCategory::All;
+                    app.komi_demo_bottom = a["--demo-komi-bottom=".len()..].parse().unwrap_or(2);
                 }
                 _ if a.starts_with("--demo-komi-rank") => {
                     // 仅用于截图验证排行榜：--demo-komi-rank[=trending|releases|popular]，默认全部平台 + 趋势
@@ -1819,6 +1886,7 @@ impl App {
         self.komi_page = 1;
         self.komi_has_more = false;
         self.komi_more_loading = false;
+        self.komi_auto_more_y = None;
         let tx = self.komi_res_tx.clone();
         let token = self.settings.github_token.clone();
         let ui = ctx.clone();
@@ -2338,6 +2406,10 @@ impl App {
     }
 
     fn yunx_submit_with_headers(&mut self, name: &str, url: &str, headers: Vec<(String, String)>) {
+        self.yunx_submit_with_headers_ex(name, url, headers, true);
+    }
+
+    fn yunx_submit_with_headers_ex(&mut self, name: &str, url: &str, headers: Vec<(String, String)>, auto_open: bool) {
         if url.trim().is_empty() {
             self.toast("没有可下载的地址", ToastKind::Warn);
             return;
@@ -2355,6 +2427,7 @@ impl App {
                 mirrors,
                 auto_mirror: self.settings.auto_mirror,
                 headers,
+                auto_open,
                 opts: self.settings.download_opts(),
             },
             Some(prog),
@@ -2363,7 +2436,11 @@ impl App {
     }
 
     fn yunx_submit_spec(&mut self, name: &str, spec: &drive::DlSpec) {
-        self.yunx_submit_with_headers(name, &spec.url, spec.headers.clone());
+        self.yunx_submit_with_headers_ex(name, &spec.url, spec.headers.clone(), true);
+    }
+
+    fn yunx_submit_spec_quiet(&mut self, name: &str, spec: &drive::DlSpec) {
+        self.yunx_submit_with_headers_ex(name, &spec.url, spec.headers.clone(), false);
     }
 
     /// 提交一个视频平台解析出的媒体（普通直链走多线程分片，HLS 走分片合并）
@@ -2406,6 +2483,7 @@ impl App {
                 mirrors,
                 auto_mirror: self.settings.auto_mirror,
                 headers: m.headers.clone(),
+                auto_open: true,
                 opts: self.settings.download_opts(),
             },
             Some(prog),
@@ -2499,6 +2577,19 @@ impl App {
         }
     }
 
+    /// 退出网盘浏览，回到账号列表
+    fn yunx_leave_drive(&mut self) {
+        self.yunx_state = YunxUi::Idle;
+        self.drive_busy = false;
+        self.drive_edit = None;
+        self.drive_confirm_del.clear();
+        self.drive_creating = false;
+        self.drive_multi = false;
+        self.drive_move_entries.clear();
+        self.drive_share_open = false;
+        self.drive_share_busy = false;
+    }
+
     /// 打开已登录平台的个人网盘（根目录）
     fn yunx_drive_open(&mut self, ctx: &egui::Context, p: yunx::Platform) {
         self.yunx_tab = 1;
@@ -2508,6 +2599,7 @@ impl App {
         self.drive_new_name.clear();
         self.drive_edit = None;
         self.drive_confirm_del.clear();
+        self.drive_multi = false;
         self.yunx_state = YunxUi::Drive(DriveUi {
             platform: p,
             trail: Vec::new(),
@@ -2528,6 +2620,7 @@ impl App {
 
     /// 当前网盘 / 分享页进入某目录（trail 为目标路径栈，空 = 根目录）
     fn yunx_enter_dir(&mut self, ctx: &egui::Context, trail: Vec<(String, String)>) {
+        self.drive_multi = false;
         let dir = trail.last().map(|t| t.0.clone()).unwrap_or_default();
         let gen = self.drive_gen;
         let (tx, rx) = channel();
@@ -2596,7 +2689,7 @@ impl App {
                 let r = drive::share_download(&s.ctx, &e);
                 items.push((e.name.clone(), r));
             }
-            let _ = tx.send(DriveMsg::Dl { items });
+            let _ = tx.send(DriveMsg::Dl { items, open_dir: None });
             ui.request_repaint();
         });
     }
@@ -2604,7 +2697,7 @@ impl App {
     fn yunx_drive_download(&mut self, ctx: &egui::Context, entries: Vec<drive::Entry>) {
         let YunxUi::Drive(d) = self.yunx_state.clone() else { return };
         if entries.is_empty() {
-            self.toast("请先勾选要下载的文件", ToastKind::Warn);
+            self.toast("请先勾选要下载的文件或文件夹", ToastKind::Warn);
             return;
         }
         let p = d.platform;
@@ -2613,12 +2706,32 @@ impl App {
         self.drive_busy = true;
         let ui = ctx.clone();
         std::thread::spawn(move || {
-            let mut items = Vec::new();
+            let mut items: Vec<(String, Result<drive::DlSpec, String>)> = Vec::new();
+            // 只要选中了文件夹，就按「文件夹批量下载」处理：逐个枚举子目录并保留相对目录结构，
+            // 下载任务不各自弹资源管理器，由界面在提交完后统一打开一次顶层文件夹
+            let mut open_dir: Option<std::path::PathBuf> = None;
             for e in entries {
-                let r = drive::drive_download(p, &e);
-                items.push((e.name.clone(), r));
+                if e.is_dir {
+                    let root = drive::sanitize_component(&e.name);
+                    if open_dir.is_none() {
+                        let dir_path = yunx::yunx_dir().join(&root);
+                        let _ = std::fs::create_dir_all(&dir_path);
+                        open_dir = Some(dir_path);
+                    }
+                    let (files, errs) = drive::drive_walk_files(p, &e.id, &root);
+                    for (rel, fe) in files {
+                        let r = drive::drive_download(p, &fe);
+                        items.push((rel, r));
+                    }
+                    for x in errs {
+                        items.push((e.name.clone(), Err(x)));
+                    }
+                } else {
+                    let r = drive::drive_download(p, &e);
+                    items.push((e.name.clone(), r));
+                }
             }
-            let _ = tx.send(DriveMsg::Dl { items });
+            let _ = tx.send(DriveMsg::Dl { items, open_dir });
             ui.request_repaint();
         });
     }
@@ -2722,6 +2835,353 @@ impl App {
             let _ = tx.send(DriveMsg::Done { title: format!("删除 {} 项", n), res });
             ui.request_repaint();
         });
+    }
+
+    /// 打开「移动到」弹窗，并从根目录开始浏览目标文件夹
+    fn drive_move_open(&mut self, ctx: &egui::Context, entries: Vec<drive::Entry>) {
+        if entries.is_empty() {
+            self.toast("请先选择要移动的文件", ToastKind::Warn);
+            return;
+        }
+        self.drive_move_entries = entries;
+        self.drive_move_trail.clear();
+        self.drive_move_dirs.clear();
+        self.drive_move_err.clear();
+        self.drive_move_load(ctx, Vec::new());
+    }
+
+    fn drive_move_load(&mut self, ctx: &egui::Context, trail: Vec<(String, String)>) {
+        let YunxUi::Drive(d) = self.yunx_state.clone() else { return };
+        self.drive_move_trail = trail.clone();
+        self.drive_move_dirs.clear();
+        self.drive_move_err.clear();
+        self.drive_move_busy = true;
+        self.drive_move_gen += 1;
+        let gen = self.drive_move_gen;
+        let dir = trail.last().map(|t| t.0.clone()).unwrap_or_default();
+        let p = d.platform;
+        let (tx, rx) = channel();
+        self.drive_aux_rx = Some(rx);
+        let ui = ctx.clone();
+        std::thread::spawn(move || {
+            let res = drive::drive_list(p, &dir);
+            let _ = tx.send(DriveMsg::MoveListed { gen, res });
+            ui.request_repaint();
+        });
+    }
+
+    fn yunx_drive_move(&mut self, ctx: &egui::Context, dest: String) {
+        let YunxUi::Drive(d) = self.yunx_state.clone() else { return };
+        let entries = std::mem::take(&mut self.drive_move_entries);
+        if entries.is_empty() {
+            return;
+        }
+        let n = entries.len();
+        let p = d.platform;
+        self.drive_move_trail.clear();
+        self.drive_move_dirs.clear();
+        self.drive_move_busy = false;
+        self.drive_move_err.clear();
+        let (tx, rx) = channel();
+        self.drive_rx = Some(rx);
+        self.drive_busy = true;
+        let ui = ctx.clone();
+        std::thread::spawn(move || {
+            let res = drive::drive_move(p, &entries, &dest);
+            let _ = tx.send(DriveMsg::Done { title: format!("移动 {} 项", n), res });
+            ui.request_repaint();
+        });
+    }
+
+    fn yunx_drive_share(&mut self, ctx: &egui::Context, e: drive::Entry) {
+        let YunxUi::Drive(d) = self.yunx_state.clone() else { return };
+        self.drive_share_open = true;
+        self.drive_share_busy = true;
+        self.drive_share_entry = Some(e.clone());
+        self.drive_share_url.clear();
+        self.drive_share_pwd.clear();
+        self.drive_share_err.clear();
+        self.drive_share_period = 7;
+        let p = d.platform;
+        let (tx, rx) = channel();
+        self.drive_aux_rx = Some(rx);
+        let ui = ctx.clone();
+        std::thread::spawn(move || {
+            let res = drive::drive_share(p, &[e], 7);
+            let _ = tx.send(DriveMsg::ShareDone { title: String::new(), res });
+            ui.request_repaint();
+        });
+    }
+
+    fn drive_move_modal(&mut self, ctx: &egui::Context, pal: &Palette) {
+        if self.drive_move_entries.is_empty() {
+            return;
+        }
+        let mut close = false;
+        let mut goto: Option<Vec<(String, String)>> = None;
+        let mut confirm = false;
+        let mut retry = false;
+        let trail = self.drive_move_trail.clone();
+        let dirs = self.drive_move_dirs.clone();
+        let busy = self.drive_move_busy;
+        let err = self.drive_move_err.clone();
+        let entries = self.drive_move_entries.clone();
+        let moving_dirs: std::collections::HashSet<String> =
+            entries.iter().filter(|e| e.is_dir).map(|e| e.id.clone()).collect();
+        let dest_inside = trail.iter().any(|(id, _)| moving_dirs.contains(id));
+        let dest = trail.last().map(|t| t.0.clone()).unwrap_or_default();
+        let dest_label = trail
+            .last()
+            .map(|t| shorten(&t.1, 24))
+            .unwrap_or_else(|| "根目录".into());
+        let win = egui::Window::new("移动到")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .min_width(460.0)
+            .max_width(460.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(pal.panel)
+                    .stroke(Stroke::new(1.0, pal.border))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::same(16)),
+            );
+        win.show(ctx, |ui| {
+            let names: Vec<String> = entries.iter().take(3).map(|e| format!("「{}」", shorten(&e.name, 16))).collect();
+            let extra = if entries.len() > 3 { format!(" 等 {} 项", entries.len()) } else { String::new() };
+            ui.label(reg(format!("将 {}{} 移动到：", names.join("、"), extra), 12.0, pal.text2));
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                let root_style = if trail.is_empty() {
+                    bold("根目录", 12.0, pal.accent)
+                } else {
+                    reg("根目录", 12.0, pal.text2)
+                };
+                let rr = ui
+                    .add(egui::Label::new(root_style).sense(Sense::click()))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if rr.clicked() {
+                    goto = Some(Vec::new());
+                }
+                for (i, (_, name)) in trail.iter().enumerate() {
+                    ui.label(reg("/", 12.0, pal.muted));
+                    let is_last = i + 1 == trail.len();
+                    let txt = if is_last {
+                        bold(shorten(name, 18), 12.0, pal.accent)
+                    } else {
+                        reg(shorten(name, 18), 12.0, pal.text2)
+                    };
+                    let r = ui
+                        .add(egui::Label::new(txt).sense(Sense::click()))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if r.clicked() {
+                        goto = Some(trail[..=i].to_vec());
+                    }
+                }
+            });
+            ui.add_space(6.0);
+            egui::Frame::new()
+                .fill(pal.bg)
+                .stroke(Stroke::new(1.0, pal.border))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(Margin::same(6))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ScrollArea::vertical()
+                        .id_salt("drive_move_scroll")
+                        .max_height(230.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            if busy {
+                                ui.add_space(18.0);
+                                ui.vertical_centered(|ui| {
+                                    ui.label(reg("正在读取文件夹…", 12.5, pal.muted));
+                                });
+                                ui.add_space(18.0);
+                            } else if !err.is_empty() {
+                                ui.add_space(10.0);
+                                ui.label(reg(err.clone(), 12.0, pal.danger));
+                                ui.add_space(4.0);
+                                if button(ui, &pal, "重试", Btn::Soft).clicked() {
+                                    retry = true;
+                                }
+                                ui.add_space(10.0);
+                            } else if dirs.is_empty() {
+                                ui.add_space(18.0);
+                                ui.vertical_centered(|ui| {
+                                    ui.label(reg("当前目录没有子文件夹，可直接移动到此处", 12.0, pal.muted));
+                                });
+                                ui.add_space(18.0);
+                            } else {
+                                for f in &dirs {
+                                    let r = ui
+                                        .add(
+                                            egui::Label::new(reg(format!("▸  {}", shorten(&f.name, 36)), 12.5, pal.text))
+                                                .sense(Sense::click()),
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    if r.clicked() {
+                                        let mut t = trail.clone();
+                                        t.push((f.id.clone(), f.name.clone()));
+                                        goto = Some(t);
+                                    }
+                                }
+                            }
+                        });
+                });
+            ui.add_space(6.0);
+            if dest_inside {
+                ui.label(reg("不能移动到所选文件夹自身或其子目录", 11.5, pal.warn));
+            }
+            ui.horizontal(|ui| {
+                ui.label(reg(format!("目标：{}", dest_label), 11.5, pal.muted));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if button(ui, &pal, "取消", Btn::Ghost).clicked() {
+                        close = true;
+                    }
+                    let can_go = !busy && err.is_empty() && !dest_inside;
+                    if button(ui, &pal, &format!("移动到此处（{} 项）", entries.len()), Btn::Primary).clicked()
+                        && can_go
+                    {
+                        confirm = true;
+                    }
+                });
+            });
+        });
+        if let Some(t) = goto {
+            self.drive_move_load(ctx, t);
+            return;
+        }
+        if retry {
+            self.drive_move_load(ctx, trail);
+            return;
+        }
+        if close {
+            self.drive_move_entries.clear();
+            self.drive_move_trail.clear();
+            self.drive_move_dirs.clear();
+            self.drive_move_err.clear();
+            self.drive_move_busy = false;
+            return;
+        }
+        if confirm {
+            self.yunx_drive_move(ctx, dest);
+        }
+    }
+
+    fn drive_share_modal(&mut self, ctx: &egui::Context, pal: &Palette) {
+        if !self.drive_share_open {
+            return;
+        }
+        let mut close = false;
+        let mut copy_link = false;
+        let mut copy_text = false;
+        let mut retry = false;
+        let title = self
+            .drive_share_entry
+            .as_ref()
+            .map(|e| shorten(&e.name, 24))
+            .unwrap_or_default();
+        let busy = self.drive_share_busy;
+        let err = self.drive_share_err.clone();
+        let url = self.drive_share_url.clone();
+        let pwd = self.drive_share_pwd.clone();
+        let period = self.drive_share_period;
+        let win = egui::Window::new("分享")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .min_width(440.0)
+            .max_width(440.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(pal.panel)
+                    .stroke(Stroke::new(1.0, pal.border))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::same(16)),
+            );
+        win.show(ctx, |ui| {
+            ui.label(bold(format!("分享「{}」", title), 13.0, pal.text));
+            ui.add_space(6.0);
+            if busy {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(reg("正在创建分享链接，请稍候…", 12.0, pal.text2));
+                });
+            } else if !err.is_empty() {
+                ui.label(reg(err.clone(), 12.0, pal.danger));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if button(ui, &pal, "重试", Btn::Soft).clicked() {
+                        retry = true;
+                    }
+                    if button(ui, &pal, "关闭", Btn::Ghost).clicked() {
+                        close = true;
+                    }
+                });
+            } else {
+                ui.label(reg("分享链接：", 11.5, pal.muted));
+                let mut link_buf = url.clone();
+                ui.add(
+                    egui::TextEdit::singleline(&mut link_buf)
+                        .desired_width(f32::INFINITY)
+                        .interactive(false),
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if pwd.is_empty() {
+                        ui.label(reg("无需提取码", 12.0, pal.ok));
+                    } else {
+                        ui.label(reg(format!("提取码：{}", pwd), 12.0, pal.text));
+                    }
+                    ui.label(reg(
+                        if period == 0 { "· 永久有效".to_string() } else { format!("· 有效期 {} 天", period) },
+                        11.5,
+                        pal.muted,
+                    ));
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if button(ui, &pal, "关闭", Btn::Ghost).clicked() {
+                        close = true;
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if button(ui, &pal, "复制链接", Btn::Soft).clicked() {
+                            copy_link = true;
+                        }
+                        if button(ui, &pal, "复制分享文案", Btn::Primary).clicked() {
+                            copy_text = true;
+                        }
+                    });
+                });
+            }
+        });
+        if close {
+            self.drive_share_open = false;
+            self.drive_share_busy = false;
+            self.drive_share_err.clear();
+            return;
+        }
+        if retry {
+            if let Some(e) = self.drive_share_entry.clone() {
+                self.yunx_drive_share(ctx, e);
+            }
+            return;
+        }
+        if copy_link {
+            ctx.copy_text(url);
+            self.toast("已复制分享链接", ToastKind::Ok);
+        }
+        if copy_text {
+            let body = if pwd.is_empty() {
+                format!("链接：{}", self.drive_share_url)
+            } else {
+                format!("链接：{} 提取码：{}", self.drive_share_url, self.drive_share_pwd)
+            };
+            ctx.copy_text(body);
+            self.toast("已复制分享文案", ToastKind::Ok);
+        }
     }
 
     fn submit_install(&mut self, e: &Entry) -> bool {
@@ -3136,7 +3596,7 @@ impl App {
             View::Yunx => {
                 if self.yunx_tab == 1 {
                     if let YunxUi::Drive(d) = &self.yunx_state {
-                        format!("YunX 下载 · {} 网盘", d.platform.label())
+                        format!("YunX 下载 · {}", d.platform.label())
                     } else {
                         "YunX 下载 · 账号".to_string()
                     }
@@ -3168,6 +3628,7 @@ impl App {
             String::new()
         };
         let active_jobs = self.jobs.running_count();
+        let in_drive = self.view == View::Yunx && self.yunx_tab == 1 && matches!(self.yunx_state, YunxUi::Drive(_));
 
         egui::TopBottomPanel::top("topbar")
             .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin {
@@ -3178,6 +3639,18 @@ impl App {
             }))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
+                    // 网盘浏览页：返回账号列表按钮迁到标题栏左侧（贴近页面标题），不再占用内容卡片
+                    if in_drive {
+                        let bb = egui::Button::new(reg("←  返回账号列表", 12.5, pal.text2))
+                            .fill(Color32::TRANSPARENT)
+                            .stroke(Stroke::new(1.0, pal.border))
+                            .corner_radius(CornerRadius::same(6))
+                            .min_size(Vec2::new(0.0, 30.0));
+                        if ui.add(bb).on_hover_text("返回账号列表（Esc）").clicked() {
+                            self.yunx_leave_drive();
+                        }
+                        ui.add_space(6.0);
+                    }
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
                         ui.label(bold(title, 20.0, pal.text));
@@ -3760,7 +4233,12 @@ impl App {
             sa = sa.vertical_scroll_offset(self.demo_scroll);
             self.komi_list_scroll_top = false;
         }
-        sa.show(ui, |ui| {
+        // 仅截图验证用：还没加载到目标页时，把列表钉在底部，模拟用户滚到底
+        let demo_hold = self.komi_demo_bottom > 0 && self.komi_page >= self.komi_demo_bottom;
+        if self.komi_demo_bottom > 0 && self.komi_page <= self.komi_demo_bottom {
+            sa = sa.stick_to_bottom(true);
+        }
+        let out = sa.show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             if self.komi_tab == 4 {
                 self.komi_installed_list(ctx, ui, &pal);
@@ -3906,6 +4384,23 @@ impl App {
                 }
             }
         });
+
+        // 触底自动加载下一页：滚动到距底部 KOMI_AUTOLOAD_GAP 以内时自动请求下一页（底部「加载更多」按钮保留作兜底）
+        if komi_is_feed_tab(self.komi_tab) && matches!(self.komi_feed, KomiFeed::Done(Ok(_))) {
+            let y = out.state.offset.y;
+            // 用户滚动过（偏移与上次自动触发位置不同）→ 解除「同一位置不重复触发」限制
+            if let Some(ty) = self.komi_auto_more_y {
+                if (y - ty).abs() > 1.0 {
+                    self.komi_auto_more_y = None;
+                }
+            }
+            let max_y = (out.content_size.y - out.inner_rect.height()).max(0.0);
+            let near_bottom = max_y > 0.0 && y >= max_y - KOMI_AUTOLOAD_GAP;
+            if near_bottom && self.komi_has_more && !self.komi_more_loading && self.komi_auto_more_y.is_none() && !demo_hold {
+                self.komi_auto_more_y = Some(y);
+                self.komi_fetch_more(ctx);
+            }
+        }
     }
 
     fn komi_favorites_list(&mut self, ctx: &egui::Context, ui: &mut Ui, pal: &Palette) {
@@ -7196,6 +7691,14 @@ impl App {
         let mut del_confirm = false;
         let mut del_cancel = false;
         let mut back_accounts = false;
+        let mut sort_cycle = false;
+        let mut copied: Option<String> = None;
+        let mut multi_on = false;
+        let mut multi_off = false;
+        let mut move_single: Option<drive::Entry> = None;
+        let mut move_selected = false;
+        let mut share_entry: Option<drive::Entry> = None;
+        let multi = self.drive_multi;
         ui.spacing_mut().item_spacing.y = 8.0;
         // 顶部（路径导航 / 批量操作 / 新建与删除确认）固定在滚动区外，不随文件列表滚动
         settings_card(ui, &pal, |ui| {
@@ -7205,8 +7708,8 @@ impl App {
                 let here = if d.trail.is_empty() { "根目录" } else { d.trail.last().map(|t| t.1.as_str()).unwrap_or("根目录") };
                 ui.add(egui::Label::new(reg(format!("我的网盘 · {}", shorten(here, 30)), 12.5, pal.text2)).truncate());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if button(ui, &pal, "返回账号列表", Btn::Ghost).clicked() {
-                        back_accounts = true;
+                    if self.drive_multi && !d.selected.is_empty() {
+                        pill(ui, &format!("已选 {} 项", d.selected.len()), pal.accent_bg, pal.accent);
                     }
                     ui.label(reg(format!("共 {} 项", d.files.len()), 12.0, pal.muted));
                 });
@@ -7291,32 +7794,73 @@ impl App {
                         });
                     });
             }
-            let sel_files: Vec<drive::Entry> = d.files.iter().filter(|f| d.selected.contains(&f.id) && !f.is_dir).cloned().collect();
             let sel_all: Vec<drive::Entry> = d.files.iter().filter(|f| d.selected.contains(&f.id)).cloned().collect();
+            let sel_dirs_n = sel_all.iter().filter(|f| f.is_dir).count();
+            let all_selected = !d.files.is_empty() && d.selected.len() >= d.files.len();
+            let (sort_lbl, sort_tip) = match self.drive_sort {
+                1 => ("排序：名称 ↓", "当前按名称 Z→A，点击切换排序方式"),
+                2 => ("排序：大小 ↓", "当前按大小从大到小，点击切换排序方式"),
+                3 => ("排序：大小 ↑", "当前按大小从小到大，点击切换排序方式"),
+                _ => ("排序：名称 ↑", "当前按名称 A→Z，点击切换排序方式"),
+            };
             ui.horizontal(|ui| {
-                if button(ui, &pal, "全选 / 取消全选", Btn::Ghost).clicked() {
-                    toggle_all = true;
-                }
-                let dl_lbl = if sel_files.is_empty() {
-                    "下载所选".to_string()
+                if !multi {
+                    if button(ui, &pal, "多选", Btn::Ghost)
+                        .on_hover_text("进入多选模式：勾选多个文件 / 文件夹后批量下载、删除或移动")
+                        .clicked()
+                    {
+                        multi_on = true;
+                    }
+                    ui.label(reg("单击文件夹进入 · 双击文件下载 · 行尾「更多」里可重命名 / 移动 / 分享 / 删除", 11.5, pal.muted));
                 } else {
-                    format!("下载所选（{} 个文件）", sel_files.len())
-                };
-                if button(ui, &pal, &dl_lbl, if sel_files.is_empty() { Btn::Soft } else { Btn::Primary }).clicked() && !sel_files.is_empty() {
-                    dl = sel_files.clone();
-                }
-                let del_lbl = if sel_all.is_empty() {
-                    "删除所选".to_string()
-                } else {
-                    format!("删除所选（{}）", sel_all.len())
-                };
-                if button(ui, &pal, &del_lbl, Btn::Ghost).clicked() && !sel_all.is_empty() {
-                    del_single = None;
-                    self.drive_confirm_del = sel_all.clone();
+                    if button(ui, &pal, "✓ 多选", Btn::Soft)
+                        .on_hover_text("退出多选模式（Esc）")
+                        .clicked()
+                    {
+                        multi_off = true;
+                    }
+                    let all_lbl = if all_selected { "取消全选".to_string() } else { format!("全选（{}）", d.files.len()) };
+                    if button(ui, &pal, &all_lbl, Btn::Ghost).on_hover_text("全选 / 取消全选（Ctrl+A）").clicked() {
+                        toggle_all = true;
+                    }
+                    let dl_lbl = if sel_all.is_empty() {
+                        "下载所选".to_string()
+                    } else if sel_dirs_n > 0 {
+                        format!("下载所选（{} 个文件 + {} 个文件夹）", sel_all.len() - sel_dirs_n, sel_dirs_n)
+                    } else {
+                        format!("下载所选（{} 个文件）", sel_all.len())
+                    };
+                    if button(ui, &pal, &dl_lbl, if sel_all.is_empty() { Btn::Soft } else { Btn::Primary })
+                        .on_hover_text("已选中的文件夹会连同子目录一起下载，保留目录结构")
+                        .clicked()
+                        && !sel_all.is_empty()
+                    {
+                        dl = sel_all.clone();
+                    }
+                    let del_lbl = if sel_all.is_empty() {
+                        "删除所选".to_string()
+                    } else {
+                        format!("删除所选（{}）", sel_all.len())
+                    };
+                    if button(ui, &pal, &del_lbl, if sel_all.is_empty() { Btn::Ghost } else { Btn::Danger }).clicked() && !sel_all.is_empty() {
+                        del_single = None;
+                        self.drive_confirm_del = sel_all.clone();
+                    }
+                    if button(ui, &pal, "移动到…", Btn::Ghost).clicked() && !sel_all.is_empty() {
+                        move_selected = true;
+                    }
+                    if !sel_all.is_empty() {
+                        pill(ui, &format!("已选 {} 项", sel_all.len()), pal.accent_bg, pal.accent);
+                    }
                 }
                 if self.drive_busy {
                     pill(ui, "处理中…", pal.accent_bg, pal.accent);
                 }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if button(ui, &pal, sort_lbl, Btn::Ghost).on_hover_text(sort_tip).clicked() {
+                        sort_cycle = true;
+                    }
+                });
             });
             if !d.error.is_empty() {
                 egui::Frame::new()
@@ -7325,7 +7869,14 @@ impl App {
                     .inner_margin(Margin::same(8))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.add(egui::Label::new(reg(d.error.clone(), 11.5, pal.danger)).wrap());
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Label::new(reg(d.error.clone(), 11.5, pal.danger)).wrap());
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if button(ui, &pal, "重试", Btn::Soft).clicked() {
+                                    refresh = true;
+                                }
+                            });
+                        });
                     });
             }
         });
@@ -7351,75 +7902,281 @@ impl App {
                         sa = sa.vertical_scroll_offset(self.demo_scroll);
                     }
                     sa.show(ui, |ui| {
-                        if d.files.is_empty() {
-                            ui.label(reg(
-                                if self.drive_busy { "正在读取目录…" } else { "这个目录是空的" },
-                                12.5,
-                                pal.muted,
-                            ));
+                        // 文件夹始终在前；同类按当前排序方式（名称 A→Z / Z→A，大小大到小 / 小到大）
+                        let mut files = d.files.clone();
+                        match self.drive_sort {
+                            1 => files.sort_by(|a, b| {
+                                b.is_dir.cmp(&a.is_dir).then_with(|| b.name.to_lowercase().cmp(&a.name.to_lowercase()))
+                            }),
+                            2 => files.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| b.size.cmp(&a.size))),
+                            3 => files.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.size.cmp(&b.size))),
+                            _ => files.sort_by(|a, b| {
+                                b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                            }),
                         }
-                        for f in &d.files {
+                        if files.is_empty() {
+                            ui.add_space(28.0);
+                            ui.vertical_centered(|ui| {
+                                if self.drive_busy {
+                                    ui.label(bold("正在读取目录…", 14.0, pal.text2));
+                                } else if !d.error.is_empty() {
+                                    ui.label(bold("目录读取失败", 14.0, pal.text2));
+                                    ui.add_space(4.0);
+                                    ui.label(reg("可点上方「重试」，或检查账号登录态后重新进入", 11.5, pal.muted));
+                                } else {
+                                    ui.label(bold("这个目录是空的", 14.0, pal.text2));
+                                    ui.add_space(4.0);
+                                    ui.label(reg("点上方「新建文件夹」开始整理，或按 Esc 返回上一级 / 账号列表", 11.5, pal.muted));
+                                }
+                            });
+                        }
+                        for f in &files {
                             let editing_id = self.drive_edit.as_ref().map(|x| x.0.clone());
                             if editing_id.as_deref() == Some(f.id.as_str()) {
-                                ui.horizontal(|ui| {
+                                let row_rect = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 32.0));
+                                ui.allocate_rect(row_rect, Sense::hover());
+                                ui.scope_builder(
+                                    egui::UiBuilder::new()
+                                        .max_rect(row_rect.shrink2(Vec2::new(8.0, 0.0)))
+                                        .layout(Layout::left_to_right(Align::Center)),
+                                    |ui| {
+                                        if f.is_dir {
+                                            pill(ui, "文件夹", pal.panel_hover, pal.muted);
+                                        }
+                                        let mut txt = self.drive_edit.as_ref().map(|x| x.1.clone()).unwrap_or_default();
+                                        let resp = ui.add(egui::TextEdit::singleline(&mut txt).desired_width(300.0));
+                                        if resp.changed() {
+                                            if let Some(x) = &mut self.drive_edit {
+                                                x.1 = txt;
+                                            }
+                                        }
+                                        if button(ui, &pal, "保存", Btn::Primary).clicked() {
+                                            rename_ok = true;
+                                        }
+                                        if button(ui, &pal, "取消", Btn::Ghost).clicked() {
+                                            rename_cancel = true;
+                                        }
+                                    },
+                                );
+                                continue;
+                            }
+                            let is_sel = d.selected.contains(&f.id);
+                            let row_h = 34.0f32;
+                            let row_rect = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), row_h));
+                            // 悬停 / 选中底色先画（位于文字与按钮下层）
+                            if ui.rect_contains_pointer(row_rect) || (multi && is_sel) {
+                                let bg = if multi && is_sel { pal.accent_bg } else { pal.panel_hover };
+                                ui.painter().rect_filled(row_rect, CornerRadius::same(6), bg);
+                            }
+                            // 整行交互先注册：名称 / 更多菜单等子控件后注册在其上层，仍优先拿到点击
+                            let row_resp = ui
+                                .interact(row_rect, ui.id().with(("drive_row", f.id.as_str())), Sense::click())
+                                .on_hover_cursor(if multi || f.is_dir {
+                                    egui::CursorIcon::PointingHand
+                                } else {
+                                    egui::CursorIcon::Default
+                                });
+                            ui.advance_cursor_after_rect(row_rect);
+                            ui.scope_builder(
+                                egui::UiBuilder::new()
+                                    .max_rect(row_rect.shrink2(Vec2::new(8.0, 0.0)))
+                                    .layout(Layout::left_to_right(Align::Center)),
+                                |ui| {
+                                    // 默认非多选模式不显示复选框；进入「多选」后才出现
+                                    if multi {
+                                        let mut checked = is_sel;
+                                        if ui.checkbox(&mut checked, "").changed() {
+                                            sel_change = Some((f.id.clone(), checked));
+                                        }
+                                    }
+                                    let name_resp = ui.add(
+                                        egui::Label::new(reg(shorten(&f.name, if f.is_dir { 44 } else { 52 }), 12.5, pal.text))
+                                            .sense(Sense::click())
+                                            .truncate(),
+                                    );
+                                    if name_resp.hovered() && (multi || f.is_dir) {
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
                                     if f.is_dir {
                                         pill(ui, "文件夹", pal.panel_hover, pal.muted);
                                     }
-                                    let mut txt = self.drive_edit.as_ref().map(|x| x.1.clone()).unwrap_or_default();
-                                    let resp = ui.add(egui::TextEdit::singleline(&mut txt).desired_width(300.0));
-                                    if resp.changed() {
-                                        if let Some(x) = &mut self.drive_edit {
-                                            x.1 = txt;
-                                        }
-                                    }
-                                    if button(ui, &pal, "保存", Btn::Primary).clicked() {
-                                        rename_ok = true;
-                                    }
-                                    if button(ui, &pal, "取消", Btn::Ghost).clicked() {
-                                        rename_cancel = true;
-                                    }
-                                });
-                                ui.separator();
-                                continue;
-                            }
-                            let mut checked = d.selected.contains(&f.id);
-                            ui.horizontal(|ui| {
-                                if ui.checkbox(&mut checked, "").changed() {
-                                    sel_change = Some((f.id.clone(), checked));
-                                }
-                                if f.is_dir {
-                                    let r = ui.add(egui::Label::new(reg(shorten(&f.name, 38), 12.5, pal.text)).sense(egui::Sense::click()));
-                                    if r.clicked() {
-                                        enter = Some((f.id.clone(), f.name.clone()));
-                                    }
-                                    pill(ui, "文件夹", pal.panel_hover, pal.muted);
-                                } else {
-                                    ui.add(egui::Label::new(reg(shorten(&f.name, 42), 12.5, pal.text)).truncate());
-                                }
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if button_w(ui, &pal, "删除", Btn::Ghost, 56.0).clicked() {
-                                        del_single = Some(f.clone());
-                                    }
-                                    if button_w(ui, &pal, "重命名", Btn::Ghost, 72.0).clicked() {
-                                        start_rename = Some(f.clone());
-                                    }
-                                    if f.is_dir {
-                                        if button_w(ui, &pal, "进入", Btn::Soft, 64.0).clicked() {
+                                    if name_resp.clicked() {
+                                        if multi {
+                                            sel_change = Some((f.id.clone(), !is_sel));
+                                        } else if f.is_dir {
                                             enter = Some((f.id.clone(), f.name.clone()));
                                         }
-                                    } else {
-                                        if button_w(ui, &pal, "下载", Btn::Soft, 64.0).clicked() {
-                                            dl = vec![f.clone()];
-                                        }
-                                        ui.label(reg(yunx::human_size(f.size), 11.5, pal.muted));
                                     }
-                                });
+                                    if name_resp.double_clicked() && !multi && !f.is_dir {
+                                        dl = vec![f.clone()];
+                                    }
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        // 删除 / 重命名 / 移动 / 分享 等单项操作统一收进行尾「更多」菜单；下载单独放在行上
+                                        ui.menu_button(RichText::new("更多").size(11.5).color(pal.text2), |ui| {
+                                            ui.set_min_width(150.0);
+                                            if f.is_dir {
+                                                if ui.button("进入").clicked() {
+                                                    enter = Some((f.id.clone(), f.name.clone()));
+                                                    ui.close_menu();
+                                                }
+                                            }
+                                            if ui.button("重命名").clicked() {
+                                                start_rename = Some(f.clone());
+                                                ui.close_menu();
+                                            }
+                                            if ui.button("移动到…").clicked() {
+                                                move_single = Some(f.clone());
+                                                ui.close_menu();
+                                            }
+                                            if ui.button("分享").clicked() {
+                                                share_entry = Some(f.clone());
+                                                ui.close_menu();
+                                            }
+                                            if ui.button("复制名称").clicked() {
+                                                copied = Some(f.name.clone());
+                                                ui.ctx().copy_text(f.name.clone());
+                                                ui.close_menu();
+                                            }
+                                            if ui.button("多选").clicked() {
+                                                multi_on = true;
+                                                sel_change = Some((f.id.clone(), true));
+                                                ui.close_menu();
+                                            }
+                                            ui.separator();
+                                            if ui.button(RichText::new("删除").color(pal.danger)).clicked() {
+                                                del_single = Some(f.clone());
+                                                ui.close_menu();
+                                            }
+                                        });
+                                        if f.is_dir {
+                                            if button_w(ui, &pal, "下载", Btn::Soft, 56.0)
+                                                .on_hover_text("下载整个文件夹（含所有子目录，保留目录结构）")
+                                                .clicked()
+                                            {
+                                                dl = vec![f.clone()];
+                                            }
+                                        } else {
+                                            if button_w(ui, &pal, "下载", Btn::Soft, 56.0).clicked() {
+                                                dl = vec![f.clone()];
+                                            }
+                                            ui.label(reg(yunx::human_size(f.size), 11.5, pal.muted));
+                                        }
+                                    });
+                                },
+                            );
+                            // 非多选：单击文件夹进入、双击文件直接下载；多选：单击整行勾选 / 取消
+                            if row_resp.clicked() {
+                                if multi {
+                                    sel_change = Some((f.id.clone(), !is_sel));
+                                } else if f.is_dir {
+                                    enter = Some((f.id.clone(), f.name.clone()));
+                                }
+                            }
+                            if row_resp.double_clicked() && !multi && !f.is_dir {
+                                dl = vec![f.clone()];
+                            }
+                            // 右键菜单与行尾「更多」保持一致（下载单独放在行上）
+                            row_resp.context_menu(|ui| {
+                                ui.set_min_width(150.0);
+                                if f.is_dir {
+                                    if ui.button("进入").clicked() {
+                                        enter = Some((f.id.clone(), f.name.clone()));
+                                        ui.close_menu();
+                                    }
+                                }
+                                if ui.button("重命名").clicked() {
+                                    start_rename = Some(f.clone());
+                                    ui.close_menu();
+                                }
+                                if ui.button("移动到…").clicked() {
+                                    move_single = Some(f.clone());
+                                    ui.close_menu();
+                                }
+                                if ui.button("分享").clicked() {
+                                    share_entry = Some(f.clone());
+                                    ui.close_menu();
+                                }
+                                if ui.button("复制名称").clicked() {
+                                    copied = Some(f.name.clone());
+                                    ui.ctx().copy_text(f.name.clone());
+                                    ui.close_menu();
+                                }
+                                if ui.button("多选").clicked() {
+                                    multi_on = true;
+                                    sel_change = Some((f.id.clone(), true));
+                                    ui.close_menu();
+                                }
+                                ui.separator();
+                                if ui.button(RichText::new("删除").color(pal.danger)).clicked() {
+                                    del_single = Some(f.clone());
+                                    ui.close_menu();
+                                }
                             });
-                            ui.separator();
                         }
                     });
                 });
         });
+        // 键盘快捷键：Esc / Backspace 返回上一级（根目录下 Esc 返回账号列表），F5 刷新，Ctrl+A 全选，Delete 删除所选
+        if !ctx.wants_keyboard_input() && self.drive_edit.is_none() && !self.drive_creating {
+            let (esc, backspace, f5, del, sel_all_k) = ctx.input(|i| {
+                (
+                    i.key_pressed(egui::Key::Escape),
+                    i.key_pressed(egui::Key::Backspace),
+                    i.key_pressed(egui::Key::F5),
+                    i.key_pressed(egui::Key::Delete),
+                    i.modifiers.command && i.key_pressed(egui::Key::A),
+                )
+            });
+            let is_multi = self.drive_multi;
+            if f5 {
+                refresh = true;
+            }
+            if sel_all_k && is_multi {
+                toggle_all = true;
+            }
+            if del && is_multi && self.drive_confirm_del.is_empty() {
+                let sel: Vec<drive::Entry> = d.files.iter().filter(|f| d.selected.contains(&f.id)).cloned().collect();
+                if !sel.is_empty() {
+                    self.drive_confirm_del = sel;
+                }
+            }
+            if esc && is_multi {
+                // 多选模式下 Esc 先退出多选，不返回上级
+                multi_off = true;
+            } else if esc || backspace {
+                if !d.trail.is_empty() {
+                    goto = Some(d.trail[..d.trail.len() - 1].to_vec());
+                    self.drive_confirm_del.clear();
+                } else if esc {
+                    back_accounts = true;
+                }
+            }
+        }
+        if sort_cycle {
+            self.drive_sort = (self.drive_sort + 1) % 4;
+        }
+        if let Some(n) = copied {
+            self.toast(format!("已复制文件名：{}", shorten(&n, 30)), ToastKind::Ok);
+        }
+        if multi_on {
+            self.drive_multi = true;
+        }
+        if multi_off {
+            self.drive_multi = false;
+            if let YunxUi::Drive(cur) = &mut self.yunx_state {
+                cur.selected.clear();
+            }
+        }
+        if let Some(e) = move_single {
+            self.drive_move_open(ctx, vec![e]);
+        }
+        if move_selected {
+            let sel: Vec<drive::Entry> = d.files.iter().filter(|f| d.selected.contains(&f.id)).cloned().collect();
+            self.drive_move_open(ctx, sel);
+        }
+        if let Some(e) = share_entry {
+            self.yunx_drive_share(ctx, e);
+        }
         if let Some((id, name)) = enter {
             let mut trail = d.trail.clone();
             trail.push((id, name));
@@ -7482,11 +8239,7 @@ impl App {
             self.yunx_drive_download(ctx, dl);
         }
         if back_accounts {
-            self.yunx_state = YunxUi::Idle;
-            self.drive_busy = false;
-            self.drive_edit = None;
-            self.drive_confirm_del.clear();
-            self.drive_creating = false;
+            self.yunx_leave_drive();
         }
     }
 
@@ -7552,7 +8305,8 @@ impl App {
                 let primary = accounts.first().cloned();
                 let info = primary.as_ref().and_then(|a| self.pan_infos.get(&a.id).cloned());
                 let invalid = info.as_ref().and_then(|i| i.valid) == Some(false);
-                egui::Frame::new()
+                let mut card_hover = false;
+                let card_frame = egui::Frame::new()
                     .fill(pal.panel)
                     .stroke(Stroke::new(
                         if editing || web_active { 1.5 } else { 1.0 },
@@ -7569,6 +8323,9 @@ impl App {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
+                            // 左侧（图标 + 文字列）单独成组：已登录且支持网盘的卡片整块可点，直接进入网盘
+                            let left = ui
+                                .horizontal(|ui| {
                             let (c0, c1) = if logged { (pal.accent, pal.accent_text) } else { pal.chip[2] };
                             cat_chip(ui, &cat_char(p.label), c0, c1, 34.0);
                             // 右侧按钮组会占用固定宽度（外加与左侧文字列的 1 个间隔）：先预留出来，
@@ -7588,6 +8345,7 @@ impl App {
                             let text_w = (ui.available_width() - reserve - gap * n_btn as f32).max(140.0);
                             ui.vertical(|ui| {
                                 ui.set_max_width(text_w);
+                                ui.set_min_width(text_w);
                                 ui.spacing_mut().item_spacing.y = 3.0;
                                 ui.horizontal(|ui| {
                                     ui.label(bold(p.label, 14.0, pal.text));
@@ -7685,6 +8443,19 @@ impl App {
                                     }
                                 }
                             });
+                                })
+                                .response;
+                            // 已登录且支持网盘时，左侧卡片区域整块可点：单击直接进入网盘
+                            if logged && can_drive && !web_active && !editing {
+                                let lr = left
+                                    .interact(Sense::click())
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text("点击卡片直接进入网盘");
+                                card_hover = lr.hovered();
+                                if lr.clicked() {
+                                    drive_open = Some(p.key.to_string());
+                                }
+                            }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if web_active {
                                     if button_w(ui, pal, "取消登录", Btn::Ghost, 84.0).clicked() {
@@ -7773,6 +8544,14 @@ impl App {
                             });
                         }
                     });
+                if card_hover {
+                    ui.painter().rect_stroke(
+                        card_frame.response.rect,
+                        CornerRadius::same(8),
+                        Stroke::new(1.5, pal.accent),
+                        egui::StrokeKind::Inside,
+                    );
+                }
             ui.add_space(6.0);
             }
 
@@ -10019,6 +10798,7 @@ impl eframe::App for App {
                                 self.komi_feed = KomiFeed::Done(Ok(repos));
                                 self.komi_page = 1;
                                 self.komi_has_more = more;
+                                self.komi_auto_more_y = None;
                             }
                             Err(e) => {
                                 self.komi_feed = KomiFeed::Done(Err(e));
@@ -10035,15 +10815,26 @@ impl eframe::App for App {
                             Ok((repos, more)) => {
                                 self.komi_page = page;
                                 self.komi_has_more = more;
+                                let mut grew = false;
                                 if let KomiFeed::Done(Ok(list)) = &mut self.komi_feed {
+                                    let before = list.len();
                                     for r in repos {
                                         if !list.iter().any(|x| x.full_name.eq_ignore_ascii_case(&r.full_name)) {
                                             list.push(r);
                                         }
                                     }
+                                    grew = list.len() > before;
+                                }
+                                // 有新条目追加：允许继续触底自动加载（若追加后仍贴近底部会接着拉下一页）；
+                                // 一整页全被去重（没有增长）则保持锁定，等用户滚动后再试，避免空转连发请求
+                                if grew {
+                                    self.komi_auto_more_y = None;
                                 }
                             }
-                            Err(e) => self.toast(format!("加载更多失败：{}", e), ToastKind::Err),
+                            Err(e) => {
+                                // 失败保持锁定：同一滚动位置不反复自动重试，用户继续滚动或点「加载更多」才再请求
+                                self.toast(format!("加载更多失败：{}", e), ToastKind::Err)
+                            }
                         }
                     }
                 }
@@ -10397,20 +11188,61 @@ impl eframe::App for App {
                         }
                     }
                 }
-                DriveMsg::Dl { items } => {
+                DriveMsg::Dl { items, open_dir } => {
+                    let is_batch = open_dir.is_some();
+                    let total = items.len();
+                    let mut ok_n = 0usize;
+                    let mut fail_n = 0usize;
+                    let mut first_err: Option<String> = None;
                     for (name, r) in items {
                         match r {
                             Ok(spec) => {
-                                self.yunx_submit_spec(&name, &spec);
-                                self.toast(format!("已获取直链，开始下载 {}", name), ToastKind::Ok);
+                                if is_batch {
+                                    self.yunx_submit_spec_quiet(&name, &spec);
+                                } else {
+                                    self.yunx_submit_spec(&name, &spec);
+                                    self.toast(format!("已获取直链，开始下载 {}", name), ToastKind::Ok);
+                                }
+                                ok_n += 1;
                             }
                             Err(e) => {
-                                match &mut self.yunx_state {
-                                    YunxUi::Share(s) => s.error = e.clone(),
-                                    YunxUi::Drive(d) => d.error = e.clone(),
-                                    _ => {}
+                                fail_n += 1;
+                                if first_err.is_none() {
+                                    first_err = Some(e.clone());
                                 }
-                                self.toast(e, ToastKind::Err);
+                                if !is_batch {
+                                    match &mut self.yunx_state {
+                                        YunxUi::Share(s) => s.error = e.clone(),
+                                        YunxUi::Drive(d) => d.error = e.clone(),
+                                        _ => {}
+                                    }
+                                    self.toast(e, ToastKind::Err);
+                                }
+                            }
+                        }
+                    }
+                    if is_batch {
+                        if let Some(err) = first_err {
+                            let msg = if fail_n > 1 {
+                                format!("{}（另有 {} 项获取失败）", err, fail_n - 1)
+                            } else {
+                                err
+                            };
+                            if let YunxUi::Drive(d) = &mut self.yunx_state {
+                                d.error = msg.clone();
+                            }
+                            self.toast(msg, ToastKind::Err);
+                        }
+                        if let Some(dir) = &open_dir {
+                            if ok_n > 0 {
+                                let _ = std::fs::create_dir_all(dir);
+                                let _ = open::that(dir);
+                                self.toast(
+                                    format!("文件夹已加入下载：{} 个文件，保存到 {}", ok_n, dir.display()),
+                                    ToastKind::Ok,
+                                );
+                            } else if total == 0 && fail_n == 0 {
+                                self.toast("文件夹是空的，没有可下载的文件", ToastKind::Info);
                             }
                         }
                     }
@@ -10429,6 +11261,56 @@ impl eframe::App for App {
                     }
                     Err(e) => self.toast(e, ToastKind::Err),
                 },
+                DriveMsg::MoveListed { .. } | DriveMsg::ShareDone { .. } => {}
+            }
+        }
+        // 移动弹窗 / 分享弹窗的独立通道消息
+        let mut aux_msgs: Vec<DriveMsg> = Vec::new();
+        if let Some(rx) = &self.drive_aux_rx {
+            loop {
+                match rx.try_recv() {
+                    Ok(m) => aux_msgs.push(m),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        self.drive_aux_rx = None;
+                        break;
+                    }
+                }
+            }
+        }
+        for m in aux_msgs {
+            match m {
+                DriveMsg::MoveListed { gen, res } => {
+                    if gen == self.drive_move_gen {
+                        self.drive_move_busy = false;
+                        match res {
+                            Ok(files) => {
+                                self.drive_move_dirs = files.into_iter().filter(|f| f.is_dir).collect();
+                                self.drive_move_err.clear();
+                            }
+                            Err(e) => self.drive_move_err = e,
+                        }
+                    }
+                }
+                DriveMsg::ShareDone { res, .. } => {
+                    self.drive_share_busy = false;
+                    match res {
+                        Ok(o) => {
+                            self.drive_share_url = o.url;
+                            self.drive_share_pwd = o.pwd;
+                            self.drive_share_period = o.period_days;
+                            self.drive_share_err.clear();
+                            self.toast("分享链接已生成", ToastKind::Ok);
+                        }
+                        Err(e) => {
+                            if self.drive_share_open {
+                                self.drive_share_err = e.clone();
+                            }
+                            self.toast(e, ToastKind::Err);
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         // 4) 任务完成 / 暂停事件 → toast
@@ -10489,6 +11371,9 @@ impl eframe::App for App {
         }
         close_confirm(self, ctx);
         self.toasts_ui(ctx);
+        let pal_now = self.pal.clone();
+        self.drive_share_modal(ctx, &pal_now);
+        self.drive_move_modal(ctx, &pal_now);
 
         let busy = self.scanning
             || self.jobs.running_count() > 0

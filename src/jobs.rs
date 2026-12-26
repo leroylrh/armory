@@ -72,6 +72,8 @@ pub enum Payload {
         auto_mirror: bool,
         /// 网盘直链所需请求头（Cookie / Referer / User-Agent）
         headers: Vec<(String, String)>,
+        /// 下载完成后是否自动打开保存目录（文件夹批量下载时由界面统一打开一次，避免弹出一堆窗口）
+        auto_open: bool,
         opts: DownloadOpts,
     },
     /// 视频平台 HLS（m3u8）分片合并下载，保存为 .ts
@@ -594,8 +596,8 @@ impl Jobs {
             Some(Payload::UrlDownload { url, name, threads, mirrors, auto_mirror, download_only, opts }) => {
                 run_url_download(job, &url, &name, threads, &mirrors, auto_mirror, download_only, &opts)
             }
-            Some(Payload::YunxDownload { name, url, threads, mirrors, auto_mirror, headers, opts }) => {
-                run_yunx_download(job, &name, &url, threads, &mirrors, auto_mirror, &headers, &opts)
+            Some(Payload::YunxDownload { name, url, threads, mirrors, auto_mirror, headers, auto_open, opts }) => {
+                run_yunx_download(job, &name, &url, threads, &mirrors, auto_mirror, &headers, auto_open, &opts)
             }
             Some(Payload::HlsDownload { name, url, headers, opts }) => {
                 run_hls_download(job, &name, &url, &headers, &opts)
@@ -922,6 +924,7 @@ fn run_yunx_download(
     mirrors: &[String],
     auto_mirror: bool,
     headers: &[(String, String)],
+    auto_open: bool,
     opts: &DownloadOpts,
 ) -> Result<String, String> {
     let agent = download::new_agent();
@@ -947,6 +950,10 @@ fn run_yunx_download(
     };
     let dir = crate::yunx::yunx_dir();
     let dest = dir.join(&fname);
+    // 文件夹下载时 name 是带子目录的相对路径（如「资料/第1章/a.pdf」），先把父目录建好
+    if let Some(par) = dest.parent() {
+        let _ = std::fs::create_dir_all(par);
+    }
     job.set_out_path(&dest);
     job.log(format!(
         "保存到: {} · {} 线程 · 失败重试 {} 次{}",
@@ -976,7 +983,15 @@ fn run_yunx_download(
         el,
         fmt_speed(size as f64 / el)
     ));
-    let _ = open::that(&dir);
+    if auto_open {
+        // 平铺文件打开 YunX 目录；带子目录的打开所在文件夹
+        let open_what = dest
+            .parent()
+            .filter(|par| *par != dir.as_path())
+            .map(|par| par.to_path_buf())
+            .unwrap_or_else(|| dir.clone());
+        let _ = open::that(&open_what);
+    }
     Ok(format!("下载完成: {}（{}）", fname, dest.display()))
 }
 
