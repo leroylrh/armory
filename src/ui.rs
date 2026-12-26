@@ -32,7 +32,7 @@ const PLAT_ICON_WINDOWS: &[u8] = include_bytes!("../assets/plat_windows.rgba");
 const PLAT_ICON_MACOS: &[u8] = include_bytes!("../assets/plat_macos.rgba");
 const PLAT_ICON_LINUX: &[u8] = include_bytes!("../assets/plat_linux.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.21.21";
+pub const VERSION: &str = "1.21.23";
 /// 自动检测更新的间隔（秒）：启动约 2 秒后首次检查，之后每 6 小时
 const AUTO_UPDATE_CHECK_SECS: u64 = 6 * 3600;
 
@@ -11208,7 +11208,11 @@ impl eframe::App for App {
                             Err(e) => {
                                 fail_n += 1;
                                 if first_err.is_none() {
-                                    first_err = Some(e.clone());
+                                    first_err = Some(if is_batch && !name.is_empty() {
+                                        format!("{}：{}", name, e)
+                                    } else {
+                                        e.clone()
+                                    });
                                 }
                                 if !is_batch {
                                     match &mut self.yunx_state {
@@ -11236,7 +11240,6 @@ impl eframe::App for App {
                         if let Some(dir) = &open_dir {
                             if ok_n > 0 {
                                 let _ = std::fs::create_dir_all(dir);
-                                let _ = open::that(dir);
                                 self.toast(
                                     format!("文件夹已加入下载：{} 个文件，保存到 {}", ok_n, dir.display()),
                                     ToastKind::Ok,

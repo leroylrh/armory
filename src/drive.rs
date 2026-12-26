@@ -8,6 +8,8 @@ use serde_json::{json, Value};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const UA_WIN: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+/// 夸克网盘 PC 客户端 UA：下载直链接口对「客户端」身份给直链更宽松，网页 UA 更容易触发大小限制（23018）
+const UA_QK_CLIENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.12-a038f7b798 Safari/537.36 Channel/pckk_other_ch";
 const UA_115: &str = "Mozilla/5.0 115Browser/36.0.1";
 const UA_BAIDU_APP: &str = "netdisk;12.24.6;piano;android-android;16;JSbridge4.4.0;jointBridge;1.1.0";
 
@@ -335,6 +337,42 @@ fn http_raw(
     }
 }
 
+/// 与 http_raw 相同，但 HTTP 4xx/5xx 也返回状态码与响应体（网盘接口常在 400 里带 JSON 业务码）
+fn http_raw_any(
+    agent: &ureq::Agent,
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: Option<&str>,
+) -> Result<(u16, String), String> {
+    let mut req = match method {
+        "POST" => agent.post(url),
+        "PATCH" => agent.patch(url),
+        _ => agent.get(url),
+    };
+    for (k, v) in headers {
+        if !k.is_empty() && !v.is_empty() {
+            req = req.set(k, v);
+        }
+    }
+    let resp = match body {
+        Some(b) => req.send_string(b),
+        None => req.call(),
+    };
+    match resp {
+        Ok(r) => {
+            let status = r.status();
+            let txt = r.into_string().unwrap_or_default();
+            Ok((status, txt))
+        }
+        Err(ureq::Error::Status(code, r)) => {
+            let txt = r.into_string().unwrap_or_default();
+            Ok((code, txt))
+        }
+        Err(e) => Err(format!("网络错误：{}", e)),
+    }
+}
+
 fn http_json(
     agent: &ureq::Agent,
     method: &str,
@@ -467,16 +505,42 @@ fn qk_list(agent: &ureq::Agent, p: Platform, dir: &str) -> Result<Vec<Entry>, St
     Ok(out)
 }
 
-fn qk_dl(agent: &ureq::Agent, p: Platform, fid: &str) -> Result<DlSpec, String> {
+/// 请求夸克/UC 下载直链接口：即使 HTTP 400 也解析其中的 JSON 业务码
+/// 返回 (直链, 业务码, 错误信息)
+fn qk_dl_request(
+    agent: &ureq::Agent,
+    p: Platform,
+    url: &str,
+    body: &str,
+    ua: &str,
+    ck: &str,
+) -> Result<(Option<String>, Option<i64>, String), String> {
     let q = qk(p);
-    let path = if q.uc {
-        "/file/download?entry=ft&fr=pc&pr=UCBrowser".to_string()
-    } else {
-        "/file/download?pr=ucpro&fr=pc&sys=win32&ve=3.23.2".to_string()
+    let mut h = vec![
+        hdr("Accept", "application/json, text/plain, */*"),
+        hdr("Referer", &format!("{}/", q.origin)),
+        hdr("Origin", q.origin),
+        hdr("User-Agent", ua),
+        hdr("Content-Type", "application/json;charset=UTF-8"),
+    ];
+    if !ck.is_empty() {
+        h.push(hdr("Cookie", ck));
+    }
+    let (status, txt) = http_raw_any(agent, "POST", url, &h, Some(body))?;
+    let v: Value = match serde_json::from_str(&txt) {
+        Ok(v) => v,
+        Err(_) => {
+            return Err(format!(
+                "{}下载接口返回异常（HTTP {}）：{}",
+                p.label(),
+                status,
+                txt.chars().take(120).collect::<String>()
+            ))
+        }
     };
-    let v = qk_req(agent, p, "POST", &path, Some(json!({"fids": [fid]})))?;
-    if !qk_ok(&v) {
-        return Err(format!("{}未返回下载直链：{}", p.label(), qk_msg(&v)));
+    let code = v.get("code").and_then(|x| x.as_i64());
+    if status >= 400 || !qk_ok(&v) {
+        return Ok((None, code, qk_msg(&v)));
     }
     let arr = v.get("data").and_then(|x| x.as_array()).cloned().unwrap_or_default();
     let url = arr
@@ -485,10 +549,58 @@ fn qk_dl(agent: &ureq::Agent, p: Platform, fid: &str) -> Result<DlSpec, String> 
         .unwrap_or("")
         .to_string();
     if url.is_empty() {
-        return Err(format!("{}未返回下载直链", p.label()));
+        return Ok((None, code, "未返回下载直链".to_string()));
     }
+    Ok((Some(url), None, String::new()))
+}
+
+fn qk_dl_err(p: Platform, code: Option<i64>, msg: &str) -> String {
+    if code == Some(23018) {
+        return format!(
+            "{}限制：该文件超过当前账号的直链下载大小上限（错误码 23018），请用{}官方客户端 / 网页下载此文件，或开通 SVIP 后重试",
+            p.label(),
+            p.label()
+        );
+    }
+    format!("{}未返回下载直链：{}", p.label(), msg)
+}
+
+fn qk_dl(agent: &ureq::Agent, p: Platform, fid: &str) -> Result<DlSpec, String> {
+    let q = qk(p);
     let ck = cookie_of(p);
-    let mut h = vec![hdr("Referer", &format!("{}/", q.origin)), hdr("User-Agent", q.ua)];
+    let body = json!({"fids": [fid]}).to_string();
+    let client_ua = if q.uc { q.ua } else { UA_QK_CLIENT };
+    let primary = if q.uc {
+        format!("{}/file/download?entry=ft&fr=pc&pr=UCBrowser", q.api)
+    } else {
+        format!("{}/file/download?pr=ucpro&fr=pc&sys=win32&ve=3.23.2", q.api)
+    };
+    let mut dl_ua = client_ua;
+    let (mut found, mut code, mut msg) = qk_dl_request(agent, p, &primary, &body, client_ua, &ck)?;
+    // 触发 23018（大文件直链限制）时，换网页端域名 + 网页 UA 再试一次
+    if found.is_none() && code == Some(23018) {
+        let alt = if q.uc {
+            format!("{}/file/download?entry=ft&fr=pc&pr=UCBrowser", q.api)
+        } else {
+            "https://drive.quark.cn/1/clouddrive/file/download?pr=ucpro&fr=pc&uc_param_str=".to_string()
+        };
+        if let Ok((u2, c2, m2)) = qk_dl_request(agent, p, &alt, &body, q.ua, &ck) {
+            if u2.is_some() {
+                found = u2;
+                code = None;
+                msg.clear();
+                dl_ua = q.ua;
+            } else if c2.is_some() {
+                code = c2;
+                msg = m2;
+            }
+        }
+    }
+    let url = match found {
+        Some(u) => u,
+        None => return Err(qk_dl_err(p, code, &msg)),
+    };
+    let mut h = vec![hdr("Referer", &format!("{}/", q.origin)), hdr("User-Agent", dl_ua)];
     if !ck.is_empty() {
         h.push(hdr("Cookie", &ck));
     }
@@ -746,26 +858,21 @@ fn qk_share_dl(agent: &ureq::Agent, ctx: &ShareCtx, e: &Entry) -> Result<DlSpec,
     let body = json!({
         "fids": [e.id], "fids_token": [e.token], "pwd_id": ctx.pwd_id, "stoken": ctx.stoken,
         "speedup_session": "", "token": ""
-    });
-    let v = qk_req(agent, p, "POST", &path, Some(body))?;
-    if !qk_ok(&v) {
-        return Err(format!("{}未返回下载直链：{}", p.label(), qk_msg(&v)));
-    }
-    let arr = v.get("data").and_then(|x| x.as_array()).cloned().unwrap_or_default();
-    let url = arr
-        .iter()
-        .find_map(|it| it.get("download_url").and_then(|x| x.as_str()).filter(|s| !s.is_empty()))
-        .unwrap_or("")
-        .to_string();
-    if url.is_empty() {
-        return Err(format!("{}未返回下载直链", p.label()));
-    }
+    })
+    .to_string();
+    let client_ua = if q.uc { q.ua } else { UA_QK_CLIENT };
+    let url_full = format!("{}{}", q.api, path);
+    let (found, code, msg) = qk_dl_request(agent, p, &url_full, &body, client_ua, &ck)?;
+    let url = match found {
+        Some(u) => u,
+        None => return Err(qk_dl_err(p, code, &msg)),
+    };
     Ok(DlSpec {
         url,
         headers: vec![
             hdr("Cookie", &ck),
             hdr("Referer", &format!("{}/", q.origin)),
-            hdr("User-Agent", q.ua),
+            hdr("User-Agent", client_ua),
         ],
     })
 }

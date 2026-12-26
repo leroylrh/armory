@@ -829,8 +829,7 @@ fn run_gh_download(
             Err(e) => Err(format!("下载完成，但启动安装失败: {}", e)),
         }
     } else {
-        let _ = open::that(&dir);
-        Ok(format!("下载完成并已打开所在文件夹: {}", dest.display()))
+        Ok(format!("下载完成: {}（{}）", asset.name, dest.display()))
     }
 }
 
@@ -899,7 +898,6 @@ fn run_url_download(
     job.log(format!("下载完成: {} · 用时 {:.1}s · 平均 {}", fmt_bytes(size), el, fmt_speed(size as f64 / el)));
     if download_only {
         job.log("仅下载模式：已保存文件，不自动运行安装程序");
-        let _ = open::that(&dir);
         return Ok(format!("下载完成: {}（{}）", fname, dest.display()));
     }
     let lower = fname.to_lowercase();
@@ -910,8 +908,7 @@ fn run_url_download(
             Err(e) => Err(format!("下载完成，但启动安装失败: {}", e)),
         }
     } else {
-        let _ = open::that(&dir);
-        Ok(format!("下载完成并已打开所在文件夹: {}", dest.display()))
+        Ok(format!("下载完成: {}（{}）", fname, dest.display()))
     }
 }
 
@@ -924,7 +921,7 @@ fn run_yunx_download(
     mirrors: &[String],
     auto_mirror: bool,
     headers: &[(String, String)],
-    auto_open: bool,
+    _auto_open: bool,
     opts: &DownloadOpts,
 ) -> Result<String, String> {
     let agent = download::new_agent();
@@ -983,15 +980,6 @@ fn run_yunx_download(
         el,
         fmt_speed(size as f64 / el)
     ));
-    if auto_open {
-        // 平铺文件打开 YunX 目录；带子目录的打开所在文件夹
-        let open_what = dest
-            .parent()
-            .filter(|par| *par != dir.as_path())
-            .map(|par| par.to_path_buf())
-            .unwrap_or_else(|| dir.clone());
-        let _ = open::that(&open_what);
-    }
     Ok(format!("下载完成: {}（{}）", fname, dest.display()))
 }
 
@@ -1022,6 +1010,5 @@ fn run_hls_download(
         el,
         fmt_speed(size as f64 / el)
     ));
-    let _ = open::that(&dir);
     Ok(format!("下载完成: {}（{}）", fname, dest.display()))
 }
