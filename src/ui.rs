@@ -32,7 +32,7 @@ const PLAT_ICON_WINDOWS: &[u8] = include_bytes!("../assets/plat_windows.rgba");
 const PLAT_ICON_MACOS: &[u8] = include_bytes!("../assets/plat_macos.rgba");
 const PLAT_ICON_LINUX: &[u8] = include_bytes!("../assets/plat_linux.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.21.8";
+pub const VERSION: &str = "1.21.9";
 /// 自动检测更新的间隔（秒）：启动约 2 秒后首次检查，之后每 6 小时
 const AUTO_UPDATE_CHECK_SECS: u64 = 6 * 3600;
 
@@ -4873,38 +4873,25 @@ impl App {
                                     }
                                 };
                                 if show_bar {
-                                    // 第二行：进度条 + 右侧大小 / 速度 / 剩余时间
-                                    ui.add_space(3.0);
-                                    let avail = ui.available_width();
-                                    let detail_w = if bar_detail.is_empty() {
-                                        0.0
+                                    // 进度条单独占一整行（撑满宽度），进度文字显示在进度条下方
+                                    ui.add_space(4.0);
+                                    let bar_w = ui.available_width();
+                                    if bar_anim {
+                                        job_progress_bar(ui, &pal, 0.0, bar_w, bar_col, Some(anim));
                                     } else {
-                                        ui.fonts(|f| {
-                                            f.layout_no_wrap(
-                                                bar_detail.clone(),
-                                                FontId::proportional(10.5),
-                                                pal.text2,
-                                            )
-                                            .size()
-                                            .x
-                                        })
-                                    };
-                                    let bar_w = if bar_detail.is_empty() {
-                                        avail
+                                        job_progress_bar(ui, &pal, bar_frac, bar_w, bar_col, None);
+                                    }
+                                    ui.add_space(4.0);
+                                    if bar_detail.is_empty() {
+                                        ui.allocate_space(Vec2::new(ui.available_width(), 16.0));
                                     } else {
-                                        (avail - detail_w - 8.0).max(60.0)
-                                    };
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 8.0;
-                                        if bar_anim {
-                                            job_progress_bar(ui, &pal, 0.0, bar_w, bar_col, Some(anim));
-                                        } else {
-                                            job_progress_bar(ui, &pal, bar_frac, bar_w, bar_col, None);
+                                        let r = ui.add(
+                                            egui::Label::new(reg(bar_detail.clone(), 10.5, pal.text2)).truncate(),
+                                        );
+                                        if st == JobStatus::Failed && !summ.is_empty() {
+                                            r.on_hover_text(summ.clone());
                                         }
-                                        if !bar_detail.is_empty() {
-                                            ui.add(egui::Label::new(reg(bar_detail.clone(), 10.5, pal.text2)).truncate());
-                                        }
-                                    });
+                                    }
                                 } else {
                                     // 第二行：结果 / 错误 / 并发信息；无信息时也占一行，保证卡片始终三行
                                     ui.add_space(4.0);
