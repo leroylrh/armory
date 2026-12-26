@@ -11,6 +11,7 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 type HWND = isize;
 type HMENU = isize;
@@ -18,6 +19,7 @@ type HICON = isize;
 
 const WM_NULL: u32 = 0x0000;
 const WM_DESTROY: u32 = 0x0002;
+const WM_PAINT: u32 = 0x000F;
 const WM_SYSCOMMAND: u32 = 0x0112;
 const WM_ERASEBKGND: u32 = 0x0014;
 const WM_SHOWWINDOW: u32 = 0x0018;
@@ -102,6 +104,39 @@ pub fn startup_tick() -> bool {
 // 子类化期间不需要跨线程访问的临时状态
 thread_local! {
     static MENU_OWNER: RefCell<Option<HWND>> = const { RefCell::new(None) };
+}
+
+/// 重绘最小间隔 ≈ 60fps。
+/// 设置弹窗里鼠标在控件间滑动时，每个 WM_MOUSEMOVE 都会让 egui-winit 请求重绘 →
+/// winit 的 RedrawWindow(RDW_INTERNALPAINT) → WM_PAINT → 同步跑完 update + 绘制 + SwapBuffers。
+/// 窗口化 GL 在 DWM 合成下 vsync 不生效，实测帧率能到 110~200 帧/秒（超过 143Hz 屏幕刷新率），
+/// 帧提交过密时偶发某一帧客户区整块呈成深灰（录屏实测 46 秒 19 次 RGB(9,9,9) 单帧花屏，浅色主题最显眼）。
+/// 这里把绘制帧限速到 ≤ 60fps。
+const PAINT_MIN_INTERVAL: Duration = Duration::from_micros(16_667);
+
+/// 上一次放行 WM_PAINT（开始画一帧）的时刻，只在窗口线程访问
+thread_local! {
+    static LAST_PAINT_AT: RefCell<Option<Instant>> = const { RefCell::new(None) };
+}
+
+/// WM_PAINT 节流：离上一帧不足 PAINT_MIN_INTERVAL 时，先在消息处理里补睡到点再继续往下画。
+/// 效果等同 vsync 在 SwapBuffers 里阻塞：期间消息排队不丢，积压的 WM_MOUSEMOVE 由系统合并，
+/// 下一帧直接取最新指针位置。
+/// 注意不能把多余的 WM_PAINT 直接吞掉（ValidateRect/DefWindowProc 后返回 0）：
+/// eframe 发 request_redraw() 前已把事件循环设成 ControlFlow::Poll，吞掉 WM_PAINT 后它等不到
+/// 「这一帧画完了」的回执，消息循环会空转把单核吃满（实测扫 9 秒吃掉 9 秒 CPU 且帧率没降）。
+fn throttle_paint() {
+    LAST_PAINT_AT.with(|t| {
+        let mut last = t.borrow_mut();
+        if let Some(prev) = *last {
+            let due = prev + PAINT_MIN_INTERVAL;
+            let now = Instant::now();
+            if due > now {
+                std::thread::sleep(due - now);
+            }
+        }
+        *last = Some(Instant::now());
+    });
 }
 
 #[repr(C)]
@@ -382,6 +417,10 @@ fn show_tray_menu(hwnd: HWND) {
 }
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> isize {
+    // 重绘节流：鼠标滑动触发的高频 WM_PAINT 限速到 ≤ 60fps（见 throttle_paint 注释）
+    if msg == WM_PAINT {
+        throttle_paint();
+    }
     // 背景擦除：直接返回 1（声称已擦除但不画任何东西）。
     // 不要在这里用 GDI 填底色——窗口客户区由 OpenGL 交换链绘制，每次重绘前用 GDI 填一遍纯色
     // 会在相邻两帧 GL 画面之间闪出一帧底色（快速移动鼠标触发高频重绘时最明显，表现为界面闪烁）。

@@ -32,7 +32,7 @@ const PLAT_ICON_WINDOWS: &[u8] = include_bytes!("../assets/plat_windows.rgba");
 const PLAT_ICON_MACOS: &[u8] = include_bytes!("../assets/plat_macos.rgba");
 const PLAT_ICON_LINUX: &[u8] = include_bytes!("../assets/plat_linux.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.21.23";
+pub const VERSION: &str = "1.21.24";
 /// 自动检测更新的间隔（秒）：启动约 2 秒后首次检查，之后每 6 小时
 const AUTO_UPDATE_CHECK_SECS: u64 = 6 * 3600;
 
@@ -10575,6 +10575,13 @@ fn hide_to_tray(ctx: &egui::Context) {
 }
 
 impl eframe::App for App {
+    /// 清屏色用不透明的主题背景色（浅色 #F7F7F5 / 深色 #0E0E0D），不用 eframe 默认的半透明深灰
+    /// rgba(12,12,12,180)：窗口化 GL 偶发某一帧只呈上了清屏内容（鼠标高频滑动的设置界面出现过，
+    /// 记录为单帧整块 RGB(9,9,9) 花屏）；换成主题底色后这种帧与正常背景同色，浅色主题下不再是黑块。
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        visuals.panel_fill.to_normalized_gamma_f32()
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // 调试截图：延迟后请求一帧截图，收到后保存 PNG 并退出（用于在锁屏/远程会话下做界面回归截图）
         if let Some(path) = self.shot_path.clone() {
