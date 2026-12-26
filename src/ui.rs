@@ -32,7 +32,7 @@ const PLAT_ICON_WINDOWS: &[u8] = include_bytes!("../assets/plat_windows.rgba");
 const PLAT_ICON_MACOS: &[u8] = include_bytes!("../assets/plat_macos.rgba");
 const PLAT_ICON_LINUX: &[u8] = include_bytes!("../assets/plat_linux.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.21.26";
+pub const VERSION: &str = "1.21.27";
 /// 自动检测更新的间隔（秒）：启动约 2 秒后首次检查，之后每 6 小时
 const AUTO_UPDATE_CHECK_SECS: u64 = 6 * 3600;
 
@@ -341,11 +341,14 @@ pub struct App {
     jobs_open: bool,
     /// 任务日志里点「删除」且任务带下载文件时，等待确认的弹窗对象
     jobs_del_confirm: Option<Arc<Job>>,
+    /// 点「卸载」后等待确认的条目：确认后按设置交给系统或任务卸载
+    uninstall_confirm: Option<Entry>,
 
     toasts: Vec<Toast>,
     /// 「全部暂停」已经用汇总提示覆盖的任务 id：这些任务随后触发的 Paused 事件不再逐条弹提示
     quiet_pause_ids: HashSet<u64>,
-    /// winget 卸载任务 id → (软件名, 备选卸载命令)：winget 卸载失败时自动改用注册表/安装目录里的卸载程序
+    /// 任务卸载（task_uninstall 开启时）winget 卸载任务 id → (软件名, 备选卸载命令)：
+    /// winget 卸载失败时自动改用注册表 / 安装目录里的卸载程序
     uninstall_fallback: std::collections::HashMap<u64, (String, Option<String>)>,
 
     add_open: bool,
@@ -730,7 +733,7 @@ fn winget_args(kind: &str, id: &str, force: bool) -> Vec<String> {
     a
 }
 
-/// winget 卸载参数：不再带 --accept-package-agreements（卸载不接受该开关）
+/// 任务卸载用 winget 卸载参数：不再带 --accept-package-agreements（卸载不接受该开关）
 fn winget_uninstall_args(id: &str) -> Vec<String> {
     vec![
         "uninstall".into(),
@@ -930,6 +933,7 @@ impl App {
             jobs,
             jobs_open: false,
             jobs_del_confirm: None,
+            uninstall_confirm: None,
             toasts: Vec::new(),
             quiet_pause_ids: HashSet::new(),
             uninstall_fallback: std::collections::HashMap::new(),
@@ -1870,25 +1874,38 @@ impl App {
         self.submit_winget_job(title, args);
     }
 
-    /// 卸载：优先 winget（带自动备选，失败后改用注册表 UninstallString / 安装目录里的卸载程序）；
-    /// 没有 winget id 时直接走备选卸载命令
+    /// 卸载：
+/// - 默认（`task_uninstall = false`）交给 Windows 系统：用 ShellExecuteEx 调起注册表 UninstallString
+///   （或安装目录里的卸载程序），找不到系统卸载入口时打开 Windows「安装的应用」页面；
+/// - 设置里开启「任务卸载」后，才由本应用任务队列执行：优先 winget（失败自动改用备选卸载命令），
+///   没有 winget id 时直接走注册表 / 安装目录里的卸载命令。
     fn start_uninstall(&mut self, e: &Entry) {
         let name = e.name.clone();
-        let fallback = self.uninstall_cmd_of(e);
-        if !e.winget.is_empty() {
-            let jid = self.submit_winget_job(format!("卸载 {}", name), winget_uninstall_args(&e.winget));
-            self.uninstall_fallback.insert(jid, (name, fallback));
-        } else if let Some(cmd) = fallback {
-            self.submit_uninstall_fallback(&name, &cmd, false);
-        } else {
-            self.toast(
-                format!("{} 没有可用的卸载方式（winget 未跟踪，安装目录里也没找到卸载程序）", name),
-                ToastKind::Warn,
-            );
+        if self.settings.task_uninstall {
+            let fallback = self.uninstall_cmd_of(e);
+            if !e.winget.is_empty() {
+                let jid = self.submit_winget_job(format!("卸载 {}", name), winget_uninstall_args(&e.winget));
+                self.uninstall_fallback.insert(jid, (name, fallback));
+            } else if let Some(cmd) = fallback {
+                self.submit_uninstall_fallback(&name, &cmd, false);
+            } else {
+                self.toast(
+                    format!("{} 没有可用的卸载方式（winget 未跟踪，安装目录里也没找到卸载程序）", name),
+                    ToastKind::Warn,
+                );
+            }
+            return;
+        }
+        if let Some(cmd) = self.uninstall_cmd_of(e) {
+            if let Err(err) = crate::util::hand_to_system_uninstall(&cmd, Some(self.rescan_flag.clone())) {
+                self.toast(format!("无法调起系统卸载：{}", err), ToastKind::Err);
+            }
+        } else if !crate::util::open_system_apps_page() {
+            self.toast(format!("无法打开系统卸载界面（{}）", name), ToastKind::Err);
         }
     }
 
-    /// 用注册表 UninstallString / 安装目录里的卸载程序执行卸载。
+    /// 任务卸载：用注册表 UninstallString / 安装目录里的卸载程序执行卸载。
     /// 用 `start "" /wait <命令>` 包一层：路径带空格/引号/参数都能被 cmd 正确解析，并等卸载程序真正结束再收尾触发重扫
     fn submit_uninstall_fallback(&mut self, name: &str, cmd: &str, after_winget_fail: bool) {
         let line = format!("start \"\" /wait {}", cmd);
@@ -4058,25 +4075,27 @@ impl App {
                 7,
                 Some("移除本地修改，恢复内置条目的默认设置".into()),
             ));
-        } else if e.custom && snap.installed {
-            // 已安装条目不再提供「删除」（删清单并不会卸载软件）：改为打开安装目录 + 卸载，
-            // 卸载完成后重新扫描找不到该软件，自动发现的条目会随之移除
+        } else if e.custom && !snap.installed {
+            acts.push(("删除".into(), Btn::Danger, 7, None));
+        }
+        // 所有已安装条目（内置 / 自定义 / 自动发现）都提供打开安装目录与卸载；
+        // 未安装的自定义条目只提供「删除」（仅删清单，不涉及卸载）
+        if snap.installed {
             if self.install_dir_of(e).is_some() {
                 acts.push(("打开目录".into(), Btn::Ghost, 10, Some("在资源管理器中打开安装目录".into())));
             }
-            if !e.winget.is_empty() || self.uninstall_cmd_of(e).is_some() {
-                let tip = if e.winget.is_empty() {
-                    format!(
-                        "运行备选卸载命令：{}",
-                        self.uninstall_cmd_of(e).unwrap_or_default()
-                    )
+            let tip = if self.settings.task_uninstall {
+                if let Some(cmd) = self.uninstall_cmd_of(e) {
+                    format!("任务卸载：winget / 备选卸载命令 {}", cmd)
                 } else {
-                    format!("winget uninstall {}（失败时自动改用注册表/安装目录里的卸载程序）", e.winget)
-                };
-                acts.push(("卸载".into(), Btn::Soft, 11, Some(tip)));
-            }
-        } else if e.custom {
-            acts.push(("删除".into(), Btn::Danger, 7, None));
+                    format!("任务卸载：winget uninstall {}", e.winget)
+                }
+            } else if let Some(cmd) = self.uninstall_cmd_of(e) {
+                format!("交给 Windows 系统卸载：{}", cmd)
+            } else {
+                "打开 Windows「安装的应用」由系统卸载".to_string()
+            };
+            acts.push(("卸载".into(), Btn::Soft, 11, Some(tip)));
         }
         acts
     }
@@ -4086,7 +4105,7 @@ impl App {
         self.scan.as_ref().and_then(|s| s.install_dirs.get(&e.id).cloned())
     }
 
-    /// 备选卸载命令（注册表 UninstallString / 安装目录里的卸载程序；没有则为 None）
+    /// 系统卸载命令（注册表 UninstallString / 安装目录里的卸载程序；没有则为 None）
     fn uninstall_cmd_of(&self, e: &Entry) -> Option<String> {
         self.scan.as_ref().and_then(|s| s.uninstall_cmds.get(&e.id).cloned())
     }
@@ -4330,7 +4349,7 @@ impl App {
                         None => self.toast("找不到该软件的安装目录", ToastKind::Warn),
                     },
                     Some(11) => {
-                        self.start_uninstall(e);
+                        self.uninstall_confirm = Some(e.clone());
                     }
                     Some(7) => {
                         if is_override {
@@ -5754,6 +5773,70 @@ impl App {
         }
     }
 
+    /// 卸载确认弹窗：确认后才真正执行卸载（所有已安装条目的「卸载」按钮都先走这里）
+    fn uninstall_confirm_modal(&mut self, ctx: &egui::Context) {
+        let Some(e) = self.uninstall_confirm.clone() else {
+            return;
+        };
+        let pal = self.pal.clone();
+        let mut action = 0u8; // 1 = 确认卸载，2 = 取消
+        egui::Modal::new(egui::Id::new("uninstall_confirm")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.label(bold("确认卸载", 16.0, pal.text));
+            ui.add_space(6.0);
+            ui.label(reg(format!("确定要从本机卸载「{}」吗？", e.name), 12.5, pal.text2));
+            ui.add_space(4.0);
+            let how = if self.settings.task_uninstall {
+                if !e.winget.is_empty() {
+                    format!(
+                        "任务卸载已开启：将用 winget uninstall {} 执行；失败时自动改用注册表或安装目录里的卸载程序。",
+                        e.winget
+                    )
+                } else if let Some(cmd) = self.uninstall_cmd_of(&e) {
+                    format!("任务卸载已开启：将运行卸载命令 {}", cmd)
+                } else {
+                    "任务卸载已开启，但没有可用的卸载方式。".to_string()
+                }
+            } else if let Some(cmd) = self.uninstall_cmd_of(&e) {
+                format!("将交给 Windows 系统卸载：{}", cmd)
+            } else {
+                "未找到该软件的系统卸载入口，将打开 Windows「安装的应用 / 应用和功能」页面，由你在系统界面中卸载。".to_string()
+            };
+            ui.label(reg(how, 11.5, pal.muted));
+            let note = if self.settings.task_uninstall {
+                "卸载任务会出现在任务日志中，完成后自动重新扫描。"
+            } else {
+                "卸载由系统卸载向导完成（可能需要管理员授权），本应用不会在后台执行卸载；系统卸载程序退出后会自动重新扫描。"
+            };
+            ui.label(reg(note, 11.5, pal.muted));
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if button_w(ui, &pal, "确认卸载", Btn::Danger, 104.0).clicked() {
+                    action = 1;
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if button_w(ui, &pal, "取消", Btn::Ghost, 76.0).clicked() {
+                        action = 2;
+                    }
+                });
+            });
+        });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            action = 2;
+        }
+        match action {
+            1 => {
+                self.uninstall_confirm = None;
+                self.start_uninstall(&e);
+            }
+            2 => {
+                self.uninstall_confirm = None;
+            }
+            _ => {}
+        }
+    }
+
     // ------------------------------------------------------------------ 新增 / 编辑条目
     fn open_add(&mut self) {
         let keep = if self.categories.iter().any(|c| c.id == self.add.category) {
@@ -6901,6 +6984,16 @@ impl App {
                 "自动新增本机额外条目",
                 "将 winget list 未收录的软件加入「自动发现」",
                 |ui| toggle_switch(ui, pal, &mut self.settings.auto_discover),
+            ) {
+                self.settings.dirty = true;
+            }
+            ui.separator();
+            if setting_row(
+                ui,
+                pal,
+                "任务卸载",
+                "关闭（默认）：卸载交给 Windows 系统卸载程序 / 系统「安装的应用」页面处理；开启：由本应用任务队列执行 winget 卸载（失败时自动改用注册表或安装目录里的卸载程序）",
+                |ui| toggle_switch(ui, pal, &mut self.settings.task_uninstall),
             ) {
                 self.settings.dirty = true;
             }
@@ -11657,7 +11750,7 @@ impl eframe::App for App {
                 }
                 crate::jobs::JobOutcome::Failed => {
                     self.komi_pending.retain(|(jid, _)| *jid != id);
-                    // winget 卸载失败：自动改用备选卸载（注册表 UninstallString / 安装目录里的卸载程序）
+                    // 任务卸载：winget 卸载失败时自动改用备选卸载（注册表 UninstallString / 安装目录里的卸载程序）
                     let mut fell_back = false;
                     if let Some((name, fallback)) = self.uninstall_fallback.remove(&id) {
                         if let Some(cmd) = fallback {
@@ -11682,6 +11775,7 @@ impl eframe::App for App {
         self.topbar(ctx);
         self.jobs_panel(ctx);
         self.job_delete_modal(ctx);
+        self.uninstall_confirm_modal(ctx);
         if self.video_login_open {
             self.video_cookie_modal(ctx);
         }

@@ -19,7 +19,7 @@ pub struct RegApp {
     pub icon: String,
     /// 卸载项 InstallLocation，用于在安装目录里找主程序 exe
     pub install_location: String,
-    /// 卸载项 UninstallString / QuietUninstallString：winget 卸载不可用或失败时的备选卸载命令
+    /// 卸载项 UninstallString / QuietUninstallString：交给 Windows 系统卸载时使用的命令
     pub uninstall_string: String,
     pub quiet_uninstall_string: String,
 }
@@ -76,7 +76,7 @@ pub struct ScanData {
     pub icons: HashMap<String, crate::appicon::IconSrc>,
     /// 条目 id → 安装目录（「打开安装目录」用：条目路径 / 注册表 InstallLocation / DisplayIcon 所在目录 / PATH 主程序目录）
     pub install_dirs: HashMap<String, String>,
-    /// 条目 id → 备选卸载命令（winget 卸载失败或不可用时：注册表 UninstallString / 安装目录里的卸载程序）
+    /// 条目 id → 系统卸载命令（注册表 UninstallString / 安装目录里的卸载程序）
     pub uninstall_cmds: HashMap<String, String>,
     pub env: Vec<EnvStatus>,
     pub at: String,
@@ -1529,12 +1529,13 @@ fn resolve_install_dir(
     None
 }
 
-/// 注册表卸载项 → 备选卸载命令（QuietUninstallString 优先；MSI 的 /I 改为 /X 直接进卸载）
+/// 注册表卸载项 → 卸载命令（交给 Windows 系统执行：优先交互式 UninstallString，让系统弹出卸载向导；
+/// 没有时才用 QuietUninstallString。MSI 的 /I 改为 /X 直接进系统卸载）
 fn reg_uninstall_cmd(a: &RegApp, env: &BTreeMap<String, String>) -> Option<String> {
-    let raw = if !a.quiet_uninstall_string.trim().is_empty() {
-        a.quiet_uninstall_string.as_str()
-    } else {
+    let raw = if !a.uninstall_string.trim().is_empty() {
         a.uninstall_string.as_str()
+    } else {
+        a.quiet_uninstall_string.as_str()
     };
     let s = expand_vars(raw.trim(), env);
     if s.is_empty() {
@@ -1587,7 +1588,7 @@ fn uninstaller_in_dir(dir: &str) -> Option<String> {
     best.map(|(_, exe)| format!("\"{}\"", exe))
 }
 
-/// 解析备选卸载命令：注册表 UninstallString → 安装目录里的卸载程序
+/// 解析系统卸载命令：注册表 UninstallString → 安装目录里的卸载程序
 fn resolve_uninstall_cmd(
     e: &Entry,
     snap: &Snap,

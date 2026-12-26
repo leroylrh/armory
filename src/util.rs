@@ -262,6 +262,132 @@ pub fn open_url(url: &str) -> bool {
     open::that(url).is_ok()
 }
 
+/// 把卸载命令拆成「可执行文件」与「参数」两部分：
+/// - `"C:\Program Files\App\unins000.exe" /S` → (`C:\Program Files\App\unins000.exe`, `/S`)
+/// - `MsiExec.exe /I{GUID}` / `C:\Windows\System32\msiexec.exe /I{GUID}` → 直接按空格分隔
+fn split_uninstall_cmd(cmd: &str) -> (String, String) {
+    let t = cmd.trim();
+    if let Some(rest) = t.strip_prefix('"') {
+        if let Some(i) = rest.find('"') {
+            return (rest[..i].to_string(), rest[i + 1..].trim().to_string());
+        }
+    }
+    for key in [" /", " -", "\t/", "\t-"] {
+        if let Some(i) = t.find(key) {
+            let (a, b) = t.split_at(i);
+            let a = a.trim();
+            // 路径带空格但没加引号时，`Path::exists()` 能验证前半段确实是完整路径
+            if std::path::Path::new(a).exists() || !a.contains(' ') {
+                return (a.to_string(), b.trim().to_string());
+            }
+        }
+    }
+    if std::path::Path::new(t).exists() {
+        return (t.to_string(), String::new());
+    }
+    let low = t.to_ascii_lowercase();
+    if let Some(i) = low.find(".exe") {
+        let cut = i + 4;
+        if t[cut..].chars().next().map_or(false, |c| c.is_whitespace()) {
+            return (t[..cut].to_string(), t[cut..].trim().to_string());
+        }
+    }
+    (t.to_string(), String::new())
+}
+
+/// 把卸载交给 Windows 系统：用 ShellExecuteExW（runas）调起注册表 UninstallString / 安装目录里的卸载程序，
+/// 由系统外壳负责 UAC 提权与卸载向导；本应用不经过 winget / cmd 任务队列执行卸载。
+/// 卸载程序退出后（若提供了 rescan 标志）置位触发重新扫描，让已卸载的条目自动消失。
+#[cfg(windows)]
+pub fn hand_to_system_uninstall(
+    cmd: &str,
+    rescan: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+) -> Result<(), String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    fn wide(s: &str) -> Vec<u16> {
+        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    }
+    #[repr(C)]
+    struct ShellExecuteInfoW {
+        cb_size: u32,
+        f_mask: u32,
+        hwnd: *mut core::ffi::c_void,
+        lp_verb: *const u16,
+        lp_file: *const u16,
+        lp_parameters: *const u16,
+        lp_directory: *const u16,
+        n_show: i32,
+        h_inst_app: isize,
+        lp_id_list: *mut core::ffi::c_void,
+        lp_class: *const u16,
+        hkey_class: isize,
+        dw_hot_key: u32,
+        h_icon_or_monitor: isize,
+        h_process: isize,
+    }
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteExW(info: *mut ShellExecuteInfoW) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn WaitForSingleObject(h: isize, ms: u32) -> u32;
+        fn CloseHandle(h: isize) -> i32;
+    }
+    let (file, params) = split_uninstall_cmd(cmd);
+    if file.is_empty() {
+        return Err("卸载命令为空".into());
+    }
+    let verb = wide("runas");
+    let file_w = wide(&file);
+    let params_w = wide(&params);
+    let mut info = ShellExecuteInfoW {
+        cb_size: std::mem::size_of::<ShellExecuteInfoW>() as u32,
+        f_mask: 0x0000_0040, // SEE_MASK_NOCLOSEPROCESS：拿到卸载进程句柄用于退出后重扫
+        hwnd: std::ptr::null_mut(),
+        lp_verb: verb.as_ptr(),
+        lp_file: file_w.as_ptr(),
+        lp_parameters: if params.is_empty() { std::ptr::null() } else { params_w.as_ptr() },
+        lp_directory: std::ptr::null(),
+        n_show: 1, // SW_SHOWNORMAL
+        h_inst_app: 0,
+        lp_id_list: std::ptr::null_mut(),
+        lp_class: std::ptr::null(),
+        hkey_class: 0,
+        dw_hot_key: 0,
+        h_icon_or_monitor: 0,
+        h_process: 0,
+    };
+    let ok = unsafe { ShellExecuteExW(&mut info) };
+    if ok == 0 {
+        return Err(format!("无法调起系统卸载程序（{}）", std::io::Error::last_os_error()));
+    }
+    let h = info.h_process;
+    if h != 0 {
+        if let Some(flag) = rescan {
+            std::thread::spawn(move || {
+                unsafe {
+                    WaitForSingleObject(h, 0xFFFF_FFFF);
+                    CloseHandle(h);
+                }
+                flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            });
+        } else {
+            unsafe {
+                CloseHandle(h);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 没有可用的系统卸载入口时：打开 Windows 的「安装的应用 / 应用和功能」页面，由用户在系统里卸载
+#[cfg(windows)]
+pub fn open_system_apps_page() -> bool {
+    open_url("ms-settings:appsfeatures") || open_url("appwiz.cpl")
+}
+
 /// 打开下载目录（不存在时先创建）：任务日志的「打开下载目录」按钮用
 pub fn open_download_dir() -> Result<PathBuf, String> {
     let dir = download_root();

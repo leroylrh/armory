@@ -180,6 +180,10 @@ pub struct Settings {
     /// 启动 / 窗口不在前台时检测剪贴板里的网盘与 GitHub 链接
     #[serde(default = "d_true")]
     pub clipboard_detect: bool,
+    /// 任务卸载：开启后由本应用用任务队列（winget / 备选卸载命令）执行卸载；
+    /// 默认关闭，关闭时交给 Windows 系统卸载程序处理
+    #[serde(default)]
+    pub task_uninstall: bool,
     #[serde(skip)]
     pub dirty: bool,
 }
@@ -204,6 +208,7 @@ impl Default for Settings {
             speed_limit_mbps: 0,
             keep_awake: false,
             clipboard_detect: true,
+            task_uninstall: false,
             dirty: false,
         }
     }
