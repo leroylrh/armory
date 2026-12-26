@@ -94,16 +94,17 @@ def asset_files(ver):
 
 
 def notes_from_readme(ver):
-    """从 README.md 里提取该版本的「## v<ver> ...」小节作为更新说明（比 git 一行日志更详细）。"""
+    """从 README.md 里提取该版本的「### v<ver> ...」小节（按中位版本分组）作为更新说明。"""
     try:
         with io.open(os.path.join(ROOT, "README.md"), encoding="utf-8") as f:
             lines = f.read().splitlines()
     except Exception:
         return ""
     out, inside = [], False
-    pat = re.compile(r"^##\s+v" + re.escape(ver) + r"\b")
+    pat = re.compile(r"^#{2,3}\s+v" + re.escape(ver) + r"(?![0-9A-Za-z._\-])")
+    head = re.compile(r"^#{1,3}\s+")
     for ln in lines:
-        if ln.startswith("## "):
+        if head.match(ln):
             if inside:
                 break
             if pat.match(ln):
@@ -148,10 +149,10 @@ def notes_range_from_readme(start_ver, end_ver):
         return ""
     sections, cur, buf = [], None, []
     for ln in lines:
-        if ln.startswith("## "):
+        if re.match(r"^#{2,3}\s+", ln):
             if cur is not None:
                 sections.append((cur, "\n".join(buf).strip()))
-            m = re.match(r"^##\s+v([0-9][0-9A-Za-z._\-]*)", ln)
+            m = re.match(r"^#{2,3}\s+v([0-9][0-9A-Za-z._\-]*)", ln)
             cur, buf = (m.group(1) if m else None), []
         elif cur is not None:
             buf.append(ln)

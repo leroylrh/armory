@@ -11,7 +11,7 @@
        未提交改动则提前拒绝，避免同一版本号发布出不一致的产物）
     4. git push origin <分支> 与标签
     5. 调用 tools\publish_release.py 创建/更新 Gitee Release 并上传 MSI + Setup
-       （README.md 的「## v<版本>」小节会作为更新说明；不发布便携版）
+       （README.md「更新记录」里对应中位版本分组下的「### v<版本>」小节会作为更新说明；不发布便携版）
 
   令牌来源优先级：
     -Token 参数 → 环境变量 GITEE_TOKEN → 应用「设置 → 项目仓库与更新」里保存的 Gitee 令牌

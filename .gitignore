@@ -1,8 +1,10 @@
 # Rust build output
 /target/
 
-# Archived older installers (keep only the current release in dist/)
-/dist/历史版本/
+# 安装包产物不进仓库：发布包只上传 Gitee Releases，本地 dist 仅留当前与各中位版本最后一个补丁版本
+/dist/
+# 调试录屏不进仓库（宣传视频保留在 promo-video/）
+/shots/
 *.wixpdb
 *.pdb
 

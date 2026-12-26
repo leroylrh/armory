@@ -19,6 +19,9 @@ pub struct RegApp {
     pub icon: String,
     /// 卸载项 InstallLocation，用于在安装目录里找主程序 exe
     pub install_location: String,
+    /// 卸载项 UninstallString / QuietUninstallString：winget 卸载不可用或失败时的备选卸载命令
+    pub uninstall_string: String,
+    pub quiet_uninstall_string: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -71,6 +74,10 @@ pub struct ScanData {
     pub snaps: HashMap<String, Snap>,
     /// 条目 id → 应用图标来源（注册表 DisplayIcon / 开始菜单快捷方式 / 条目路径 / PATH 里的 exe）
     pub icons: HashMap<String, crate::appicon::IconSrc>,
+    /// 条目 id → 安装目录（「打开安装目录」用：条目路径 / 注册表 InstallLocation / DisplayIcon 所在目录 / PATH 主程序目录）
+    pub install_dirs: HashMap<String, String>,
+    /// 条目 id → 备选卸载命令（winget 卸载失败或不可用时：注册表 UninstallString / 安装目录里的卸载程序）
+    pub uninstall_cmds: HashMap<String, String>,
     pub env: Vec<EnvStatus>,
     pub at: String,
     pub winget_ok: bool,
@@ -448,6 +455,8 @@ pub fn registry_apps() -> Vec<RegApp> {
             let publisher: String = sub.get_value("Publisher").unwrap_or_default();
             let display_icon: String = sub.get_value("DisplayIcon").unwrap_or_default();
             let install_location: String = sub.get_value("InstallLocation").unwrap_or_default();
+            let uninstall_string: String = sub.get_value("UninstallString").unwrap_or_default();
+            let quiet_uninstall_string: String = sub.get_value("QuietUninstallString").unwrap_or_default();
             let key = name.trim().to_lowercase();
             map.entry(key)
                 .and_modify(|e| {
@@ -460,6 +469,12 @@ pub fn registry_apps() -> Vec<RegApp> {
                     if e.install_location.is_empty() && !install_location.trim().is_empty() {
                         e.install_location = install_location.trim().to_string();
                     }
+                    if e.uninstall_string.is_empty() && !uninstall_string.trim().is_empty() {
+                        e.uninstall_string = uninstall_string.trim().to_string();
+                    }
+                    if e.quiet_uninstall_string.is_empty() && !quiet_uninstall_string.trim().is_empty() {
+                        e.quiet_uninstall_string = quiet_uninstall_string.trim().to_string();
+                    }
                 })
                 .or_insert(RegApp {
                     name: name.trim().to_string(),
@@ -467,6 +482,8 @@ pub fn registry_apps() -> Vec<RegApp> {
                     publisher,
                     icon: display_icon.trim().to_string(),
                     install_location: install_location.trim().to_string(),
+                    uninstall_string: uninstall_string.trim().to_string(),
+                    quiet_uninstall_string: quiet_uninstall_string.trim().to_string(),
                 });
         }
     }
@@ -617,10 +634,21 @@ pub fn scan_all(entries: &[Entry], env_items: &[EnvItem]) -> ScanData {
     let shortcuts = crate::appicon::scan_shortcuts();
     let msix_pkgs = msix_packages();
     let mut icons: HashMap<String, IconSrc> = HashMap::new();
+    let mut install_dirs: HashMap<String, String> = HashMap::new();
     for e in entries {
         let Some(snap) = snaps.get(&e.id) else { continue };
         if let Some(src) = resolve_icon(e, snap, &rows, &reg, &msix_pkgs, &env, &path_dirs, &shortcuts) {
             icons.insert(e.id.clone(), src);
+        }
+        if let Some(dir) = resolve_install_dir(e, snap, &rows, &reg, &env, &path_dirs) {
+            install_dirs.insert(e.id.clone(), dir);
+        }
+    }
+    let mut uninstall_cmds: HashMap<String, String> = HashMap::new();
+    for e in entries {
+        let Some(snap) = snaps.get(&e.id) else { continue };
+        if let Some(cmd) = resolve_uninstall_cmd(e, snap, &rows, &reg, &env, install_dirs.get(&e.id)) {
+            uninstall_cmds.insert(e.id.clone(), cmd);
         }
     }
 
@@ -676,6 +704,8 @@ pub fn scan_all(entries: &[Entry], env_items: &[EnvItem]) -> ScanData {
         reg_count: reg.len(),
         snaps,
         icons,
+        install_dirs,
+        uninstall_cmds,
         env: env_status,
         at: now_hm(),
         winget_ok,
@@ -1402,6 +1432,211 @@ pub fn icon_from_entry_paths(e: &Entry, env: &BTreeMap<String, String>) -> Optio
         } else if path.is_dir() {
             if let Some(src) = pick_exe_in_dir(&ex, &icon_hints(e, "")) {
                 return Some(src);
+            }
+        }
+    }
+    None
+}
+
+/// 解析已安装软件所在目录（「打开安装目录」用）：
+/// 条目自带路径 → 注册表卸载项 InstallLocation / DisplayIcon 所在目录 → PATH 目录里的主程序所在目录
+fn resolve_install_dir(
+    e: &Entry,
+    snap: &Snap,
+    rows: &[WingetRow],
+    reg: &[RegApp],
+    env: &BTreeMap<String, String>,
+    path_dirs: &[String],
+) -> Option<String> {
+    fn dir_of_file(path: &Path) -> Option<String> {
+        let p = path.parent()?;
+        if p.as_os_str().is_empty() || !p.is_dir() {
+            return None;
+        }
+        Some(p.to_string_lossy().to_string())
+    }
+    // 1) 条目自带路径
+    for p in &e.path {
+        let ex = expand_vars(p.trim().trim_matches('"'), env);
+        let path = Path::new(&ex);
+        if path.is_dir() {
+            return Some(ex);
+        }
+        if path.is_file() {
+            if let Some(d) = dir_of_file(path) {
+                return Some(d);
+            }
+        }
+    }
+    if !snap.installed {
+        return None;
+    }
+    let row = if e.winget.is_empty() {
+        None
+    } else {
+        rows.iter()
+            .find(|r| r.id.eq_ignore_ascii_case(&e.winget))
+            .or_else(|| rows.iter().find(|r| winget_family_eq(&e.winget, &r.id)))
+    };
+    let alt_name = row.map(|r| r.name.as_str()).unwrap_or("");
+    let hints = icon_hints(e, alt_name);
+    // 2) 注册表卸载项：先按 match_re，再按宽松名称 / winget 显示名匹配
+    let mut reg_hits: Vec<&RegApp> = Vec::new();
+    if !e.match_re.is_empty() {
+        if let Ok(re) = regex::RegexBuilder::new(&e.match_re).case_insensitive(true).build() {
+            reg_hits.extend(reg.iter().filter(|a| re.is_match(&a.name)));
+        }
+    }
+    for a in reg {
+        if name_matches(e, &a.name, &norm_txt(&a.name)) || reg_name_matches_alt(&a.name, alt_name) {
+            if !reg_hits.iter().any(|x| std::ptr::eq(*x, a)) {
+                reg_hits.push(a);
+            }
+        }
+    }
+    for a in &reg_hits {
+        if !a.install_location.is_empty() {
+            let dir = expand_vars(a.install_location.trim().trim_matches('"'), env);
+            if Path::new(&dir).is_dir() {
+                return Some(dir);
+            }
+        }
+        if let Some(src) = crate::appicon::parse_display_icon(&a.icon, env) {
+            if !looks_like_helper_path(&src.path) {
+                if let Some(d) = dir_of_file(Path::new(&src.path)) {
+                    return Some(d);
+                }
+            }
+        }
+    }
+    // 3) 安装目录里按提示词挑出的主程序
+    for a in &reg_hits {
+        if !a.install_location.is_empty() {
+            let dir = expand_vars(a.install_location.trim().trim_matches('"'), env);
+            if let Some(src) = pick_exe_in_dir(&dir, &hints) {
+                if let Some(d) = dir_of_file(Path::new(&src.path)) {
+                    return Some(d);
+                }
+            }
+        }
+    }
+    // 4) PATH 目录里的主程序（绿色版 / 命令行工具）
+    if let Some(src) = icon_from_path_dirs(e, path_dirs) {
+        if let Some(d) = dir_of_file(Path::new(&src.path)) {
+            return Some(d);
+        }
+    }
+    None
+}
+
+/// 注册表卸载项 → 备选卸载命令（QuietUninstallString 优先；MSI 的 /I 改为 /X 直接进卸载）
+fn reg_uninstall_cmd(a: &RegApp, env: &BTreeMap<String, String>) -> Option<String> {
+    let raw = if !a.quiet_uninstall_string.trim().is_empty() {
+        a.quiet_uninstall_string.as_str()
+    } else {
+        a.uninstall_string.as_str()
+    };
+    let s = expand_vars(raw.trim(), env);
+    if s.is_empty() {
+        return None;
+    }
+    let low = s.to_ascii_lowercase();
+    if low.starts_with("msiexec") || low.contains("\\msiexec.exe") {
+        if let Some(pos) = low.find(" /i{") {
+            return Some(format!("{} /X{}", &s[..pos], &s[pos + 3..]));
+        }
+    }
+    Some(s)
+}
+
+/// 在安装目录里找卸载程序（Inno 的 unins000.exe / NSIS 的 uninstall.exe / uninst.exe 等）
+fn uninstaller_in_dir(dir: &str) -> Option<String> {
+    let p = Path::new(dir.trim().trim_matches('"'));
+    if !p.is_dir() {
+        return None;
+    }
+    let mut best: Option<(i32, String)> = None;
+    for ent in std::fs::read_dir(p).ok()?.flatten() {
+        let path = ent.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
+        let low = name.to_ascii_lowercase();
+        if !low.ends_with(".exe") {
+            continue;
+        }
+        let stem = low.trim_end_matches(".exe");
+        let sc = if stem == "unins000" || stem == "uninstall" {
+            100
+        } else if stem == "uninst" || stem == "uninst64" {
+            90
+        } else if stem.starts_with("unins") {
+            80
+        } else if stem.starts_with("uninstall") {
+            75
+        } else if stem.contains("uninst") || name.contains("卸载") {
+            60
+        } else {
+            continue;
+        };
+        if best.as_ref().map_or(true, |(bs, _)| sc > *bs) {
+            best = Some((sc, path.to_string_lossy().to_string()));
+        }
+    }
+    best.map(|(_, exe)| format!("\"{}\"", exe))
+}
+
+/// 解析备选卸载命令：注册表 UninstallString → 安装目录里的卸载程序
+fn resolve_uninstall_cmd(
+    e: &Entry,
+    snap: &Snap,
+    rows: &[WingetRow],
+    reg: &[RegApp],
+    env: &BTreeMap<String, String>,
+    install_dir: Option<&String>,
+) -> Option<String> {
+    if !snap.installed {
+        return None;
+    }
+    let row = if e.winget.is_empty() {
+        None
+    } else {
+        rows.iter()
+            .find(|r| r.id.eq_ignore_ascii_case(&e.winget))
+            .or_else(|| rows.iter().find(|r| winget_family_eq(&e.winget, &r.id)))
+    };
+    let alt_name = row.map(|r| r.name.as_str()).unwrap_or("");
+    let mut reg_hits: Vec<&RegApp> = Vec::new();
+    if !e.match_re.is_empty() {
+        if let Ok(re) = regex::RegexBuilder::new(&e.match_re).case_insensitive(true).build() {
+            reg_hits.extend(reg.iter().filter(|a| re.is_match(&a.name)));
+        }
+    }
+    for a in reg {
+        if name_matches(e, &a.name, &norm_txt(&a.name)) || reg_name_matches_alt(&a.name, alt_name) {
+            if !reg_hits.iter().any(|x| std::ptr::eq(*x, a)) {
+                reg_hits.push(a);
+            }
+        }
+    }
+    // 1) 注册表卸载命令
+    for a in &reg_hits {
+        if let Some(cmd) = reg_uninstall_cmd(a, env) {
+            return Some(cmd);
+        }
+    }
+    // 2) 安装目录里的卸载程序
+    if let Some(dir) = install_dir {
+        if let Some(cmd) = uninstaller_in_dir(dir) {
+            return Some(cmd);
+        }
+    }
+    for a in &reg_hits {
+        if !a.install_location.is_empty() {
+            let dir = expand_vars(a.install_location.trim().trim_matches('"'), env);
+            if let Some(cmd) = uninstaller_in_dir(&dir) {
+                return Some(cmd);
             }
         }
     }

@@ -32,7 +32,7 @@ const PLAT_ICON_WINDOWS: &[u8] = include_bytes!("../assets/plat_windows.rgba");
 const PLAT_ICON_MACOS: &[u8] = include_bytes!("../assets/plat_macos.rgba");
 const PLAT_ICON_LINUX: &[u8] = include_bytes!("../assets/plat_linux.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.21.25";
+pub const VERSION: &str = "1.21.26";
 /// 自动检测更新的间隔（秒）：启动约 2 秒后首次检查，之后每 6 小时
 const AUTO_UPDATE_CHECK_SECS: u64 = 6 * 3600;
 
@@ -345,6 +345,8 @@ pub struct App {
     toasts: Vec<Toast>,
     /// 「全部暂停」已经用汇总提示覆盖的任务 id：这些任务随后触发的 Paused 事件不再逐条弹提示
     quiet_pause_ids: HashSet<u64>,
+    /// winget 卸载任务 id → (软件名, 备选卸载命令)：winget 卸载失败时自动改用注册表/安装目录里的卸载程序
+    uninstall_fallback: std::collections::HashMap<u64, (String, Option<String>)>,
 
     add_open: bool,
     add: AddForm,
@@ -590,7 +592,7 @@ fn button(ui: &mut Ui, pal: &Palette, label: &str, kind: Btn) -> egui::Response 
         Btn::Soft => (pal.panel_hover, pal.border, pal.text),
         Btn::Ghost => (Color32::TRANSPARENT, pal.border, pal.text2),
         Btn::Warn => (pal.warn_bg, Color32::TRANSPARENT, pal.warn),
-        Btn::Danger => (pal.danger_bg, Color32::TRANSPARENT, pal.danger),
+        Btn::Danger => (pal.panel_hover, pal.border_strong, pal.text),
     };
     let b = egui::Button::new(reg(label, 12.5, fg))
         .fill(fill)
@@ -726,6 +728,18 @@ fn winget_args(kind: &str, id: &str, force: bool) -> Vec<String> {
         a.insert(2, "--force".into());
     }
     a
+}
+
+/// winget 卸载参数：不再带 --accept-package-agreements（卸载不接受该开关）
+fn winget_uninstall_args(id: &str) -> Vec<String> {
+    vec![
+        "uninstall".into(),
+        "--id".into(),
+        id.to_string(),
+        "-e".into(),
+        "--accept-source-agreements".into(),
+        "--disable-interactivity".into(),
+    ]
 }
 
 fn load_fonts(ctx: &egui::Context) {
@@ -918,6 +932,7 @@ impl App {
             jobs_del_confirm: None,
             toasts: Vec::new(),
             quiet_pause_ids: HashSet::new(),
+            uninstall_fallback: std::collections::HashMap::new(),
             add_open: false,
             add: AddForm::default(),
             edit_id: None,
@@ -1685,6 +1700,27 @@ impl App {
         self.categories = cats;
     }
 
+    /// 自动发现的条目只代表「扫描时本机装着它」：卸载后扫描不到就自动移除，不再残留成「未安装」卡片
+    fn prune_uninstalled_auto(&mut self) {
+        let Some(scan) = self.scan.as_ref() else { return };
+        if !scan.winget_ok {
+            return;
+        }
+        let stale: Vec<String> = self
+            .custom
+            .entries
+            .iter()
+            .filter(|e| e.auto && !scan.snaps.get(&e.id).map(|s| s.installed).unwrap_or(false))
+            .map(|e| e.id.clone())
+            .collect();
+        if stale.is_empty() {
+            return;
+        }
+        self.custom.entries.retain(|e| !stale.contains(&e.id));
+        self.save_custom();
+        self.rebuild_entries();
+    }
+
     /// 重新扫描完成后：把本机 winget list 里未收录的软件自动加入清单（分类「自动发现」），写回 custom.json。
     /// 被用户删除过的条目记在 custom.ignored 里，不会再加回。
     fn absorb_discovered(&mut self) {
@@ -1822,8 +1858,47 @@ impl App {
         e.snap.clone()
     }
 
+    fn submit_winget_job(&mut self, title: String, args: Vec<String>) -> u64 {
+        let job = self
+            .jobs
+            .submit(title, format!("winget {}", args.join(" ")), Payload::Winget { args }, None);
+        self.jobs_open = true;
+        job.id
+    }
+
     fn submit_winget(&mut self, title: String, args: Vec<String>) {
-        self.jobs.submit(title, format!("winget {}", args.join(" ")), Payload::Winget { args }, None);
+        self.submit_winget_job(title, args);
+    }
+
+    /// 卸载：优先 winget（带自动备选，失败后改用注册表 UninstallString / 安装目录里的卸载程序）；
+    /// 没有 winget id 时直接走备选卸载命令
+    fn start_uninstall(&mut self, e: &Entry) {
+        let name = e.name.clone();
+        let fallback = self.uninstall_cmd_of(e);
+        if !e.winget.is_empty() {
+            let jid = self.submit_winget_job(format!("卸载 {}", name), winget_uninstall_args(&e.winget));
+            self.uninstall_fallback.insert(jid, (name, fallback));
+        } else if let Some(cmd) = fallback {
+            self.submit_uninstall_fallback(&name, &cmd, false);
+        } else {
+            self.toast(
+                format!("{} 没有可用的卸载方式（winget 未跟踪，安装目录里也没找到卸载程序）", name),
+                ToastKind::Warn,
+            );
+        }
+    }
+
+    /// 用注册表 UninstallString / 安装目录里的卸载程序执行卸载。
+    /// 用 `start "" /wait <命令>` 包一层：路径带空格/引号/参数都能被 cmd 正确解析，并等卸载程序真正结束再收尾触发重扫
+    fn submit_uninstall_fallback(&mut self, name: &str, cmd: &str, after_winget_fail: bool) {
+        let line = format!("start \"\" /wait {}", cmd);
+        let sub = if after_winget_fail {
+            format!("winget 卸载失败 · 改用备选卸载：{}", cmd)
+        } else {
+            format!("备选卸载：{}", cmd)
+        };
+        self.jobs
+            .submit(format!("卸载 {}", name), sub, Payload::Cmd { line }, None);
         self.jobs_open = true;
     }
 
@@ -3983,10 +4058,37 @@ impl App {
                 7,
                 Some("移除本地修改，恢复内置条目的默认设置".into()),
             ));
+        } else if e.custom && snap.installed {
+            // 已安装条目不再提供「删除」（删清单并不会卸载软件）：改为打开安装目录 + 卸载，
+            // 卸载完成后重新扫描找不到该软件，自动发现的条目会随之移除
+            if self.install_dir_of(e).is_some() {
+                acts.push(("打开目录".into(), Btn::Ghost, 10, Some("在资源管理器中打开安装目录".into())));
+            }
+            if !e.winget.is_empty() || self.uninstall_cmd_of(e).is_some() {
+                let tip = if e.winget.is_empty() {
+                    format!(
+                        "运行备选卸载命令：{}",
+                        self.uninstall_cmd_of(e).unwrap_or_default()
+                    )
+                } else {
+                    format!("winget uninstall {}（失败时自动改用注册表/安装目录里的卸载程序）", e.winget)
+                };
+                acts.push(("卸载".into(), Btn::Soft, 11, Some(tip)));
+            }
         } else if e.custom {
             acts.push(("删除".into(), Btn::Danger, 7, None));
         }
         acts
+    }
+
+    /// 已安装条目解析出的安装目录（重新扫描时算好；没有则为 None）
+    fn install_dir_of(&self, e: &Entry) -> Option<String> {
+        self.scan.as_ref().and_then(|s| s.install_dirs.get(&e.id).cloned())
+    }
+
+    /// 备选卸载命令（注册表 UninstallString / 安装目录里的卸载程序；没有则为 None）
+    fn uninstall_cmd_of(&self, e: &Entry) -> Option<String> {
+        self.scan.as_ref().and_then(|s| s.uninstall_cmds.get(&e.id).cloned())
     }
 
     fn card(&mut self, ui: &mut Ui, pal: &Palette, e: &Entry) {
@@ -4217,6 +4319,18 @@ impl App {
                     }
                     Some(9) => {
                         self.open_edit(e);
+                    }
+                    Some(10) => match self.install_dir_of(e) {
+                        Some(dir) if std::path::Path::new(&dir).is_dir() => {
+                            if !util::reveal_in_explorer(std::path::Path::new(&dir)) {
+                                self.toast(format!("无法打开安装目录：{}", dir), ToastKind::Err);
+                            }
+                        }
+                        Some(dir) => self.toast(format!("安装目录已不存在：{}", dir), ToastKind::Warn),
+                        None => self.toast("找不到该软件的安装目录", ToastKind::Warn),
+                    },
+                    Some(11) => {
+                        self.start_uninstall(e);
                     }
                     Some(7) => {
                         if is_override {
@@ -9894,7 +10008,7 @@ fn btn_palette(pal: &Palette, kind: Btn) -> (Color32, Color32, Color32) {
         Btn::Soft => (pal.panel_hover, pal.border, pal.text),
         Btn::Ghost => (Color32::TRANSPARENT, pal.border, pal.text2),
         Btn::Warn => (pal.warn_bg, Color32::TRANSPARENT, pal.warn),
-        Btn::Danger => (pal.danger_bg, Color32::TRANSPARENT, pal.danger),
+        Btn::Danger => (pal.panel_hover, pal.border_strong, pal.text),
     }
 }
 
@@ -10875,6 +10989,7 @@ impl eframe::App for App {
         while let Ok(data) = self.scan_rx.try_recv() {
             self.scan = Some(data);
             self.scanning = false;
+            self.prune_uninstalled_auto();
             self.absorb_discovered();
         }
         if self.rescan_flag.swap(false, Ordering::Relaxed) {
@@ -11524,6 +11639,7 @@ impl eframe::App for App {
             let Some(title) = title else { continue };
             match evt.outcome {
                 crate::jobs::JobOutcome::Done => {
+                    self.uninstall_fallback.remove(&id);
                     self.toast(format!("完成：{}", title), ToastKind::Ok);
                     if let Some(pos) = self.komi_pending.iter().position(|(jid, _)| *jid == id) {
                         let (_, item) = self.komi_pending.remove(pos);
@@ -11541,7 +11657,19 @@ impl eframe::App for App {
                 }
                 crate::jobs::JobOutcome::Failed => {
                     self.komi_pending.retain(|(jid, _)| *jid != id);
-                    self.toast(format!("未成功：{}（详见任务日志）", title), ToastKind::Err);
+                    // winget 卸载失败：自动改用备选卸载（注册表 UninstallString / 安装目录里的卸载程序）
+                    let mut fell_back = false;
+                    if let Some((name, fallback)) = self.uninstall_fallback.remove(&id) {
+                        if let Some(cmd) = fallback {
+                            self.submit_uninstall_fallback(&name, &cmd, true);
+                            fell_back = true;
+                        }
+                    }
+                    if fell_back {
+                        self.toast(format!("winget 卸载 {} 失败，已改用备选卸载程序", title), ToastKind::Warn);
+                    } else {
+                        self.toast(format!("未成功：{}（详见任务日志）", title), ToastKind::Err);
+                    }
                 }
             }
         }

@@ -3332,7 +3332,7 @@ dependencies = [
 
 [[package]]
 name = "software-hub"
-version = "1.21.25"
+version = "1.21.26"
 dependencies = [
  "eframe",
  "image",

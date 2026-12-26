@@ -63,7 +63,8 @@ pub fn light() -> Palette {
         warn: c(0x92400E),
         warn_bg: c(0xFEF3DC),
         danger: c(0xB42318),
-        danger_bg: c(0xFDECEB),
+        // 不使用粉色背景：统一中性灰底 + 语义色文字（与黑白灰系统一致）
+        danger_bg: c(0xF2F2EF),
         shadow: Color32::TRANSPARENT,
         input_bg: c(0xFAFAF8),
         chip: [(chip_bg, chip_fg); 8],
@@ -95,7 +96,8 @@ pub fn dark() -> Palette {
         warn: c(0xFBBF24),
         warn_bg: c(0x3A2A0D),
         danger: c(0xF87171),
-        danger_bg: c(0x3B1D1B),
+        // 不使用暗红/粉色背景：统一中性灰底 + 语义色文字
+        danger_bg: c(0x262624),
         shadow: Color32::TRANSPARENT,
         input_bg: c(0x111110),
         chip: [(chip_bg, chip_fg); 8],
