@@ -501,3 +501,8 @@ src/util.rs      时间/字节格式化、路径归一化等小工具
 
 - **README 取消 520px 内层滚动高度限制**：不再嵌套滚动框，内容完整展开，由仓库详情页外层滚动区统一滚动，长 README 也能一路顺畅阅读
 - 验证截图：`shots/v1220-komi-readme.png`
+
+## v1.21.11 README 高度与最新 Release 保持一致
+
+- **README 正文高度改为与「最新 Release」正文一致**：固定最大高度 360px 内滚动（同为 `ScrollArea::vertical().max_height(360.0)`），长 README 在该区域内滚动查看
+- 验证截图：`shots/v1221-komi-readme-height.png`
