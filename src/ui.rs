@@ -33,7 +33,7 @@ const PLAT_ICON_WINDOWS: &[u8] = include_bytes!("../assets/plat_windows.rgba");
 const PLAT_ICON_MACOS: &[u8] = include_bytes!("../assets/plat_macos.rgba");
 const PLAT_ICON_LINUX: &[u8] = include_bytes!("../assets/plat_linux.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.22.0";
+pub const VERSION: &str = "1.22.1";
 /// 自动检测更新的间隔（秒）：启动约 2 秒后首次检查，之后每 6 小时
 const AUTO_UPDATE_CHECK_SECS: u64 = 6 * 3600;
 /// 自动同步间隔（秒）：启动约 5 秒后首次同步，之后每 10 分钟检查一次远端变更
@@ -368,6 +368,13 @@ pub struct App {
     scan_tx: Sender<ScanData>,
     scan_rx: Receiver<ScanData>,
     rescan_flag: Arc<AtomicBool>,
+    /// 自动发现条目的链接补全：后台查询结果回传（键 → 链接信息）
+    link_tx: Sender<(String, state::LinkInfo)>,
+    link_rx: Receiver<(String, state::LinkInfo)>,
+    /// 已查询过的链接结果缓存（appdata/link_cache.json）
+    link_cache: std::collections::HashMap<String, state::LinkInfo>,
+    /// 正在后台查询的键
+    link_pending: HashSet<String>,
 
     jobs: Arc<Jobs>,
     jobs_open: bool,
@@ -985,6 +992,12 @@ impl App {
         let rescan_flag = Arc::new(AtomicBool::new(false));
         let jobs = Jobs::new(settings.concurrency, rescan_flag.clone());
         let (scan_tx, scan_rx) = channel();
+        let (link_tx, link_rx) = channel();
+        let link_cache: std::collections::HashMap<String, state::LinkInfo> =
+            std::fs::read_to_string(dir.join("link_cache.json"))
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
         let (komi_res_tx, komi_res_rx) = channel();
         let (komi_icon_tx, komi_icon_rx) = channel();
         // 本机软件卡片图标提取：单后台线程串行处理（COM 初始化一次），提取完成即刻重绘界面
@@ -1043,6 +1056,10 @@ impl App {
             scan_tx,
             scan_rx,
             rescan_flag,
+            link_tx,
+            link_rx,
+            link_cache,
+            link_pending: HashSet::new(),
             jobs,
             jobs_open: false,
             jobs_del_confirm: None,
@@ -1204,6 +1221,7 @@ impl App {
             ui_ctx: cc.egui_ctx.clone(),
         };
         app.rebuild_entries();
+        app.prune_shadowed_auto();
         app.sync_last_text = sync::last_summary(&sync::SyncConfig::from_settings(&app.settings)).unwrap_or_default();
         // 剪贴板提示浮窗需要 egui 上下文：点击浮窗「打开」后唤醒界面线程
         crate::clipboard::popup_init(cc.egui_ctx.clone());
@@ -1852,6 +1870,32 @@ impl App {
         self.rebuild_entries();
     }
 
+    /// 内置清单扩充后：旧版扫描入库的「自动发现」条目若已被内置条目认领（同 winget ID 或内置条目
+    /// 已能按名称 / 匹配规则认领该应用），移除自动条目，避免同一软件同时出现内置卡与自动发现卡。
+    /// 只清理用户没有改动过的自动条目（描述仍是默认前缀），同步带来的条目不动。
+    fn prune_shadowed_auto(&mut self) {
+        let base = &self.base.entries;
+        let before = self.custom.entries.len();
+        self.custom.entries.retain(|e| {
+            if !e.auto || e.synced || !e.desc.starts_with("重新扫描自动发现") {
+                return true;
+            }
+            let w = e.winget.trim();
+            if !w.is_empty() {
+                // winget ID 相同或属于同一产品家族（如 Microsoft.DotNet.DesktopRuntime.8 ↔ .8.x64）
+                return !base.iter().any(|b| {
+                    !b.winget.is_empty()
+                        && (b.winget.trim().eq_ignore_ascii_case(w) || state::winget_family_match(b.winget.trim(), w))
+                });
+            }
+            !base.iter().any(|b| state::entry_claims_name(b, &e.name))
+        });
+        if self.custom.entries.len() != before {
+            self.save_custom();
+            self.rebuild_entries();
+        }
+    }
+
     /// 重新扫描完成后：把本机 winget list 与注册表卸载项里未收录的软件自动加入清单（分类「自动发现」），写回 custom.json。
     /// 被用户删除过的条目记在 custom.ignored 里，不会再加回。
     fn absorb_discovered(&mut self) {
@@ -1921,6 +1965,8 @@ impl App {
                     if r.version.is_empty() { "未知" } else { r.version.as_str() }
                 ),
                 match_re: regex::escape(&r.name),
+                download: r.url.clone(),
+                github: state::github_from_url(&r.url).unwrap_or_default(),
                 custom: true,
                 auto: true,
                 ..Default::default()
@@ -1938,12 +1984,135 @@ impl App {
             }
             added += 1;
         }
-        if added == 0 {
+        // 升级前已入库的自动发现条目也要补链接：注册表条目直接用卸载项登记的官网 URL
+        let mut linked = 0usize;
+        for r in &arp_extras {
+            if r.url.is_empty() {
+                continue;
+            }
+            let gh = state::github_from_url(&r.url).unwrap_or_default();
+            for e in self.custom.entries.iter_mut() {
+                if e.id == r.id && e.auto && e.download.is_empty() && e.github.is_empty() {
+                    e.download = r.url.clone();
+                    e.github = gh.clone();
+                    linked += 1;
+                }
+            }
+        }
+        if added == 0 && linked == 0 {
             return;
         }
         self.save_custom();
         self.rebuild_entries();
-        self.toast(format!("重新扫描：自动新增 {} 个本机条目（分类「自动发现」）", added), ToastKind::Ok);
+        if added > 0 {
+            self.toast(format!("重新扫描：自动新增 {} 个本机条目（分类「自动发现」）", added), ToastKind::Ok);
+        }
+    }
+
+    /// 自动发现条目的链接缓存键：winget 条目按 winget ID，注册表条目按名称
+    fn link_cache_key(e: &Entry) -> String {
+        let w = e.winget.trim().to_lowercase();
+        if !w.is_empty() {
+            return format!("winget:{}", w);
+        }
+        let n: String = e
+            .name
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .flat_map(|c| c.to_lowercase())
+            .collect();
+        format!("name:{}", n)
+    }
+
+    /// 把链接信息写到对应键的自动发现条目上（只在条目还没有任何链接时补，不覆盖用户填写的内容）
+    fn apply_link_to_entries(&mut self, key: &str, info: &state::LinkInfo) -> bool {
+        let mut changed = false;
+        for e in self.custom.entries.iter_mut() {
+            if !e.auto || !(e.download.is_empty() && e.github.is_empty()) {
+                continue;
+            }
+            if Self::link_cache_key(e) != key {
+                continue;
+            }
+            let mut hit = false;
+            if !info.homepage.is_empty() {
+                e.download = info.homepage.clone();
+                hit = true;
+            }
+            if !info.github.is_empty() {
+                e.github = info.github.clone();
+                hit = true;
+            }
+            changed |= hit;
+        }
+        changed
+    }
+
+    /// 把缓存里的链接信息写回自动发现条目
+    fn apply_cached_links(&mut self) -> bool {
+        let keys: Vec<String> = self.link_cache.keys().cloned().collect();
+        let mut changed = false;
+        for key in keys {
+            if let Some(info) = self.link_cache.get(&key).cloned() {
+                changed |= self.apply_link_to_entries(&key, &info);
+            }
+        }
+        if changed {
+            self.save_custom();
+            self.rebuild_entries();
+        }
+        changed
+    }
+
+    /// 为还没有主页 / GitHub 链接的自动发现条目补链接：
+    /// 命中缓存立即补上；未查询过的条目交给后台线程依次查 winget show 元数据与 GitHub 仓库。
+    fn start_link_enrich(&mut self) {
+        // 1) 已有缓存：直接写回条目
+        self.apply_cached_links();
+        // 2) 收集待查询条目（每个键只查一次）
+        let mut jobs: Vec<(String, String, String)> = Vec::new();
+        for e in &self.custom.entries {
+            if !e.auto || !(e.download.is_empty() && e.github.is_empty()) {
+                continue;
+            }
+            let key = Self::link_cache_key(e);
+            if self.link_cache.contains_key(&key) || self.link_pending.contains(&key) || jobs.iter().any(|j| j.0 == key) {
+                continue;
+            }
+            jobs.push((key, e.name.clone(), e.winget.trim().to_string()));
+        }
+        if jobs.is_empty() {
+            return;
+        }
+        for (key, _, _) in &jobs {
+            self.link_pending.insert(key.clone());
+        }
+        let tx = self.link_tx.clone();
+        let token = self.settings.github_token.trim().to_string();
+        std::thread::spawn(move || {
+            let agent = ureq::AgentBuilder::new()
+                .timeout_connect(std::time::Duration::from_secs(6))
+                .timeout_read(std::time::Duration::from_secs(10))
+                .timeout(std::time::Duration::from_secs(15))
+                .user_agent("Armory-LinkLookup/1.0")
+                .build();
+            for (key, name, winget) in jobs {
+                let meta = if winget.is_empty() {
+                    state::WingetMeta::default()
+                } else {
+                    state::winget_meta(&winget)
+                };
+                let info = state::infer_links(&agent, &name, &winget, &meta, &token);
+                let _ = tx.send((key, info));
+            }
+        });
+    }
+
+    fn save_link_cache(&self) {
+        let p = util::appdata_dir().join("link_cache.json");
+        if let Ok(s) = serde_json::to_string_pretty(&self.link_cache) {
+            let _ = std::fs::write(p, s);
+        }
     }
 
     fn save_custom(&self) {
@@ -4329,6 +4498,10 @@ impl App {
         if !e.download.is_empty() || !e.github.is_empty() {
             acts.push(("主页 ↗".into(), Btn::Ghost, 8, None));
         }
+        // 自动发现条目：主页和 GitHub 仓库分别给出按钮，两个链接都能直接点开
+        if e.auto && !e.download.is_empty() && !e.github.is_empty() {
+            acts.push(("GitHub ↗".into(), Btn::Ghost, 12, Some(e.github.clone())));
+        }
         if has_env {
             acts.push(("环境变量".into(), Btn::Ghost, 6, None));
         }
@@ -4603,6 +4776,11 @@ impl App {
                         if !e.download.is_empty() {
                             util::open_url(&e.download);
                         } else {
+                            util::open_url(&e.github);
+                        }
+                    }
+                    Some(12) => {
+                        if !e.github.is_empty() {
                             util::open_url(&e.github);
                         }
                     }
@@ -11770,7 +11948,31 @@ impl eframe::App for App {
             self.scan = Some(data);
             self.scanning = false;
             self.prune_uninstalled_auto();
+            self.prune_shadowed_auto();
             self.absorb_discovered();
+            self.start_link_enrich();
+        }
+        // 2.1) 自动发现条目的链接补全结果（后台 winget show / GitHub 查询）
+        let mut cache_dirty = false;
+        let mut link_applied = false;
+        while let Ok((key, info)) = self.link_rx.try_recv() {
+            self.link_pending.remove(&key);
+            // 只有查询完成（非限流 / 网络临时失败）的结果才写入缓存，临时失败下次扫描重试
+            if info.checked {
+                self.link_cache.insert(key.clone(), info.clone());
+                cache_dirty = true;
+            }
+            if self.apply_link_to_entries(&key, &info) {
+                link_applied = true;
+            }
+        }
+        if cache_dirty {
+            self.save_link_cache();
+        }
+        if link_applied {
+            self.save_custom();
+            self.rebuild_entries();
+            ctx.request_repaint();
         }
         if self.rescan_flag.swap(false, Ordering::Relaxed) {
             self.trigger_scan();

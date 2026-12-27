@@ -301,7 +301,7 @@ fn run_selftest(args: &[String]) {
         ));
     }
 
-    // 3.5) 自动发现：本机 winget list 里未被 128 条内置清单认领的条目
+    // 3.5) 自动发现：本机 winget list 里未被内置清单认领的条目
     let ignored = std::collections::HashSet::new();
     let extras = state::discover_extra(&cat.entries, &scan.rows, &ignored);
     log(format!("discover_extra: {} 条本机额外条目待自动加入（分类「自动发现」）", extras.len()));

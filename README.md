@@ -15,11 +15,11 @@
 
 | 模块 | 说明 |
 | --- | --- |
-| 清单与检测 | 内置 `assets/catalog.json`（128 条，来自本机扫描：winget list + 注册表卸载项 + PATH/目录），运行时重新检测：winget 列表 → 注册表 `match` 正则 → `path` 目录存在 / PATH 命中 |
-| 重新扫描 · 自动发现 | 每次重新扫描（启动时、点「重新扫描」、任务完成后）后，把 **未被 128 条内置清单认领** 的本机额外软件自动加入清单，分类「自动发现」，标记 `auto:true` 写回 `%APPDATA%\SoftwareHub\custom.json`。两个来源：① `winget list` 行（Id 形如 `Publisher.Package`，过滤 ARP 残渣/反斜杠脏名/更新补丁，本机首次实测 +28 条：Inno Setup、VC++ 各版本 Redistributable、UI.Xaml 运行时、Windows SDK…，其中部分还能直接「更新到 x.y.z」）；② 注册表卸载项（`registry_apps()` 里未被清单认领、winget list 也没有同名行的独立应用，如只写 HKCU 卸载项的 `Wireless-Device-Battery-Monitor-CN`：过滤更新补丁、`SystemComponent=1` 驱动/运行时子组件、名称含驱动/Driver 的条目、`Steam App <id>` 游戏项；生成的条目用 `match_re` 精确匹配 DisplayName 检测已安装，版本 / 图标 / 安装目录 / 卸载命令都走注册表字段，没有 winget Id）。已新增的不会重复；自动发现条目卸载后重新扫描不到会自动移除，不再残留成「未安装」卡片；删除的自动发现条目记入 `ignored`（winget 条目用 winget Id，注册表条目用条目 Id `auto-arp-*`）不再加回；设置页可关闭该功能 |
+| 清单与检测 | 内置 `assets/catalog.json`（**278 条**：语言运行时 / IDE / 版本控制 / 数据库 / 网络远程 / 办公通讯 / 浏览器 / AI / 效率工具 / 影音 / 系统运行库，新增 150 条主流软件，winget ID 均经 `winget show` 校验并带官网 / GitHub 链接），运行时重新检测：winget 列表 → 注册表 `match` 正则 → 注册表宽松匹配 → `path` 目录存在 / PATH 命中 |
+| 重新扫描 · 自动发现 | 每次重新扫描（启动时、点「重新扫描」、任务完成后）后，把 **未被内置清单认领** 的本机额外软件自动加入清单，分类「自动发现」，标记 `auto:true` 写回 `%APPDATA%\SoftwareHub\custom.json`。两个来源：① `winget list` 行（Id 形如 `Publisher.Package`，过滤 ARP 残渣/反斜杠脏名/更新补丁，如 Inno Setup、VC++ 各版本 Redistributable、UI.Xaml 运行时、Windows SDK…，其中部分还能直接「更新到 x.y.z」）；② 注册表卸载项（`registry_apps()` 里未被清单认领、winget list 也没有同名行的独立应用，过滤更新补丁、`SystemComponent=1` 驱动/运行时子组件、名称含驱动/Driver 的条目、`Steam App <id>` 游戏项；生成的条目用 `match_re` 精确匹配 DisplayName 检测已安装，版本 / 图标 / 安装目录 / 卸载命令都走注册表字段，没有 winget Id）。**自动发现条目自动补主页与 GitHub 链接**：注册表条目取卸载项的 `URLInfoAbout` / `HelpLink` / `URLUpdateInfo`；winget 条目由后台线程执行 `winget show` 读取主页 / 发布服务器 / 发行说明链接，GitHub 仓库从这些链接中提取，或在 GitHub 仓库搜索里保守匹配（仓库名与软件名归一化后一致且 star ≥ 1000），结果缓存到 `link_cache.json`，限流 / 网络临时失败下次扫描重试；两个链接都有时卡片上同时给出「主页 ↗」「GitHub ↗」按钮；已新增的不会重复；自动发现条目卸载后重新扫描不到会自动移除、被内置条目接管的旧自动发现条目会自动清理（不再与内置卡片重复）；删除的自动发现条目记入 `ignored`（winget 条目用 winget Id，注册表条目用条目 Id `auto-arp-*`）不再加回；设置页可关闭该功能 |
 | 分类与筛选 | 左侧：全部软件 / 可更新 / 已安装 / 待安装（可选）/ 环境配置 + 12 个分类；顶部实时搜索（名称、winget ID、描述） |
 | 一键操作 | 「一键更新 (N)」「一键安装缺失 (N)」按任务队列批量下发；单卡片支持 安装 / 更新 / 修复安装（`--force`）/ 官网 / GitHub / 加速下载 / 环境变量；已安装条目（内置 / 自定义 / 自动发现）提供 **打开目录**（在资源管理器中打开安装目录）与 **卸载**（确认后默认交给 Windows 系统卸载程序 / 系统「安装的应用」页面处理；设置里可开启「任务卸载」改为由任务队列执行 `winget uninstall`，失败自动改用注册表 `UninstallString` / 安装目录里的卸载程序），未安装的自定义条目才提供「删除」 |
-| GitHub 链接 + 加速 | 42 个条目附 GitHub 仓库链接（卡片上的 `GitHub` 按钮）；其中 14 个带 Release 资产正则，点「加速下载 / 多线程下载新版」→ 查最新 Release → 候选通道并发测速 → **多线程分块下载** → 自动启动安装器或打开下载目录 |
+| GitHub 链接 + 加速 | 109 个条目附 GitHub 仓库链接；其中 22 个带 Release 资产正则，点「加速下载 / 多线程下载新版」→ 查最新 Release → 候选通道并发测速 → **多线程分块下载** → 自动启动安装器或打开下载目录 |
 | 多线程下载器（参考 YunX） | `Range` 预探测大小 → 分块（块大小 = 总大小 / (线程数×8)，下限 256 KB，上限 64 块）→ 每块独立写入（`seek_write` 偏移写）→ 失败自动**换下一个镜像通道重试**（每块最多 4 次）→ 写入进度原子累加并支持**取消** → 服务器忽略 Range 时**回退整文件流式下载** → 完成校验大小；分片进度写入 `<文件>.shxmeta`，取消 / 失败后再次下载自动断点续传 |
 | 网站视频解析与下载（移植 YunX） | 在「YunX 下载 → 解析下载」粘贴 B 站 / 抖音 / 快手 / 微博 / AcFun / 小红书 / Pixiv 分享链接（支持整段分享文案与短链自动展开）→ 展示标题、作者、封面、视频/图集媒体列表 → 单项或「全部下载」；普通视频直链走 Range 分片断点续传，AcFun HLS 分片自动选最高码率合并保存为 `.ts`；剪贴板浮窗与解析页建议条同样识别视频链接；「视频账号」可配置 B 站 / 小红书 / Pixiv Cookie 以获取 1080P / 登录内容 |
 | GitHub 镜像加速（参考 YunX） | 预置镜像前缀：`gh-proxy.org`、`v4.gh-proxy.org`、`v6.gh-proxy.org`、`cdn.gh-proxy.org`、`axisnow.gh-proxy.org`、`ghproxy.net`、`gh-proxy.com`、`mirror.ghproxy.com`、`ghfast.top`；下载前并发探测（最多等 4.5 s，按速度排序），失败通道自动降级，直连兜底；设置页可增删镜像并「测速」查看每个镜像的延迟/速度 |
@@ -82,6 +82,7 @@ pwsh -File tools\release.ps1 -SkipPackage
 - 用户数据目录：`%APPDATA%\SoftwareHub\`
   - `settings.json`：主题、并发、下载线程、镜像开关与列表、自动发现开关（`auto_discover`）、Gitee / GitHub 令牌、下载目录（`download_dir`）、失败重试次数（`retry_count`）、限速（`speed_limit_mbps`）、阻止休眠（`keep_awake`）、剪贴板检测（`clipboard_detect`）、同步目标与加密密码（`sync_*`）
   - `custom.json`：自定义条目、自定义分类（含「自动发现」）、`ignored`（删除过的自动发现条目 winget id，重新扫描不再加回）
+  - `link_cache.json`：自动发现条目的链接查询缓存（winget ID → 主页 / GitHub 仓库，查询过的结果不再重复请求）
   - `sync_state.json`：数据同步状态（按同步目标隔离，记录每个条目上次同步的内容哈希与远端 ETag / 内容标记；参考 Joplin 的 `sync_items` + 每题一个条目文件的增量同步模型）
   - `sync_conflicts.json`：同步冲突归档（两边同时修改时保留远端为主，本机版本完整归档，最多 100 条）
 - 数据导出 / 导入与同步（设置 → 同步与备份）：范围包括本地发现的应用（自动发现条目 + 忽略名单）、Komi Store 收藏、YunX 收藏、云盘账号与视频账号（B 站 / 小红书 / Pixiv）Cookie。可导出为 `Armory-Sync-<时间戳>.json` 加密备份并合并导入；同步目标支持本地 / 同步盘文件夹与通用 WebDAV（Nextcloud / 坚果云 / ownCloud 等），每个条目一个文件（`items/<id-hash>.json`）、删除用墓碑传播、`.sync.lock` 互斥、启动后与每 10 分钟自动增量同步。**所有导出备份与远端条目均加密**（参考 Joplin 端到端加密：AES-256-GCM，PBKDF2-HMAC-SHA256 + 随机盐派生密钥，每条目随机 nonce + AAD 绑定文件名，目标 `info.json` 保存盐与密码校验密文）；加密密码保存在本机 `settings.json`，其它设备需填写同一密码，密码错误会明确报错且不会改动数据；目标中若已有旧版明文条目会拒绝混合同步。
@@ -144,6 +145,13 @@ src/util.rs      时间/字节格式化、路径归一化等小工具
 > 按中位版本（`x.Y.z` 的 `Y`）分组，组内新版本在前。
 
 ## v1.22.x
+
+### v1.22.1 内置主流软件清单扩充至 278 条、自动发现条目补全主页与 GitHub 链接
+
+- **内置清单新增 150 条主流软件**（128 → 278 条），覆盖语言运行时（Python 3.13 / 3.11、Temurin / Microsoft OpenJDK 17 / 21、.NET SDK 8 / 9、Bun、Deno、pnpm、Yarn、CMake、Ninja）、IDE（JetBrains 全家桶：IDEA Community、PyCharm、WebStorm、GoLand、CLion、Rider、DataGrip、Fleet；Sublime Text、Zed、Neovim、VS 2022 生成工具、VS Code Insiders）、版本控制（GitHub CLI、GitKraken、Sourcetree、Git LFS）、数据库（PostgreSQL 16 / 17、MongoDB Server / Compass、MySQL Workbench、pgAdmin、Redis Insight、Another Redis Desktop Manager、TablePlus、Podman Desktop）、网络远程（WireGuard、RustDesk、ToDesk、AnyDesk、TeamViewer、ZeroTier、FlClash、FileZilla、WinSCP、MobaXterm、Tabby、Nmap、Watt Toolkit、ngrok）、办公通讯（企业微信、飞书、QQ、腾讯会议、微信输入法、Obsidian、Notion、LibreOffice、印象笔记、有道云笔记、小狼毫、draw.io、XMind、Telegram、Discord、Zoom、Slack、Thunderbird、Bitwarden）、浏览器（Brave、Opera、Vivaldi、Arc、QQ 浏览器、360 安全 / 极速浏览器）、AI（Ollama、Claude、Cherry Studio、Chatbox、LM Studio、Jan、Windsurf、腾讯元宝、Kimi）、效率工具（Snipaste、ShareX、PixPin、Bandizip、NanaZip、qBittorrent、Free Download Manager、Motrix、IDM、迅雷、Flow Launcher、Listary、uTools、AutoHotkey、Sysinternals、CPU-Z、GPU-Z、HWiNFO、CrystalDiskInfo / Mark、Geek / Revo Uninstaller、TreeSize、Rufus、Ventoy、TranslucentTB、EarTrumpet、CopyQ、火绒、腾讯电脑管家）、影音（VLC、PotPlayer、OBS Studio、Audacity、Blender、DaVinci Resolve、GIMP、Krita、Inkscape、HandBrake、Shotcut、foobar2000、网易云音乐、QQ 音乐、Spotify、哔哩哔哩、抖音、Epic、WeGame、Battle.net、EA app、Ubisoft Connect、米哈游启动器、Godot）、系统运行库（.NET 桌面运行时 9 / 10、ASP.NET Core 运行时 8 / 9、WebView2 运行时）；所有 winget ID 均经 `winget show` 实测校验，并带官网与可用的 GitHub 仓库链接
+- **条目匹配更准确**：短中文名（2–3 字，如「微信」「抖音」）只认完全一致或后接版本号，不再把「微信输入法」「抖音安全组件」误认成已安装；同厂商系列共用关键字（`server` / `mongodb` / `postgresql` / `intellijidea` / `pycharm` / `thunder` / `connect` / `draw`）不再参与宽松匹配，避免社区版 / 专业版、Server / Compass 等互相误认
+- **自动发现条目自动补全主页与 GitHub 链接**：注册表条目取卸载项的 `URLInfoAbout` / `HelpLink` / `URLUpdateInfo`；winget 条目由后台线程执行 `winget show` 读取主页、发布服务器、发行说明链接（兼容中英文标签与全角冒号），GitHub 仓库从链接中提取或按名称在 GitHub 搜索里保守匹配（仓库名归一化一致且 star ≥ 1000）；查询结果缓存到 `link_cache.json`，限流 / 网络临时失败不写缓存、下次扫描重试
+- **清理重复卡片**：内置清单扩充后，旧版扫描入库、现已被内置条目认领（同 winget ID / 同产品家族 / 名称或规则匹配）的自动发现条目会在启动和重新扫描时自动移除，不再出现「内置卡 + 自动发现卡」两张
 
 ### v1.22.0 加密同步与备份、密码显示切换、WebDAV 兼容修复
 

@@ -26,6 +26,10 @@ pub struct RegApp {
     /// 卸载项 UninstallString / QuietUninstallString：交给 Windows 系统卸载时使用的命令
     pub uninstall_string: String,
     pub quiet_uninstall_string: String,
+    /// 卸载项里登记的链接：URLInfoAbout（官网）/ HelpLink（帮助）/ URLUpdateInfo（更新）
+    pub url_about: String,
+    pub help_link: String,
+    pub url_update: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -274,6 +278,8 @@ fn winget_tokens(winget: &str) -> Vec<String> {
         "golang", "rustlang", "community", "exe", "msi", "app", "apps", "desktop", "client", "main", "mainland",
         "universal", "stable", "free", "release", "latest", "x64", "x86", "arm64", "win", "windows", "win64", "cn",
         "preview", "insider", "beta", "suite", "gui", "store", "software", "technologies", "labs", "team", "inc",
+        // 同一厂商 / 同一系列多款产品共用的段：留在关键字里会让 A 产品把 B 产品也认成已安装
+        "server", "mongodb", "postgresql", "intellijidea", "pycharm", "thunder", "connect", "draw",
     ];
     winget
         .split('.')
@@ -346,7 +352,6 @@ fn name_matches(e: &Entry, cand_name: &str, cand_norm: &str) -> bool {
     }
     let ecore = core_name(&e.name);
     let ec_len = ecore.chars().count();
-    let ec_cjk = ecore.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
     if !ecore.is_empty() {
         if cand_norm == ecore {
             return true;
@@ -357,9 +362,11 @@ fn name_matches(e: &Entry, cand_name: &str, cand_norm: &str) -> bool {
                 return true;
             }
         }
-        if (ec_len >= 4 || (ec_cjk && ec_len >= 2)) && cand_norm.contains(&ecore) {
+        if ec_len >= 4 && cand_norm.contains(&ecore) {
             return true;
         }
+        // 短中文名（2~3 字，如「微信」「抖音」）：上面的前缀分支已覆盖「微信 3.9」这类带版本号的名字，
+        // 这里不再做包含匹配，避免把「微信输入法」「抖音安全组件」误认成该软件
     }
     for t in winget_tokens(&e.winget) {
         if cand_norm.contains(&t) {
@@ -416,6 +423,11 @@ fn winget_family_eq(a: &str, b: &str) -> bool {
     wa[..n] == wb[..n]
 }
 
+/// 对外暴露的 winget ID 家族判断（清理被内置条目接管的旧自动发现条目时用）
+pub fn winget_family_match(a: &str, b: &str) -> bool {
+    winget_family_eq(a, b)
+}
+
 // ----------------------------------------------------------------------------
 // 注册表已安装程序
 // ----------------------------------------------------------------------------
@@ -463,6 +475,9 @@ pub fn registry_apps() -> Vec<RegApp> {
             let install_location: String = sub.get_value("InstallLocation").unwrap_or_default();
             let uninstall_string: String = sub.get_value("UninstallString").unwrap_or_default();
             let quiet_uninstall_string: String = sub.get_value("QuietUninstallString").unwrap_or_default();
+            let url_about: String = sub.get_value("URLInfoAbout").unwrap_or_default();
+            let help_link: String = sub.get_value("HelpLink").unwrap_or_default();
+            let url_update: String = sub.get_value("URLUpdateInfo").unwrap_or_default();
             let key = name.trim().to_lowercase();
             map.entry(key)
                 .and_modify(|e| {
@@ -481,6 +496,15 @@ pub fn registry_apps() -> Vec<RegApp> {
                     if e.quiet_uninstall_string.is_empty() && !quiet_uninstall_string.trim().is_empty() {
                         e.quiet_uninstall_string = quiet_uninstall_string.trim().to_string();
                     }
+                    if e.url_about.is_empty() && !url_about.trim().is_empty() {
+                        e.url_about = url_about.trim().to_string();
+                    }
+                    if e.help_link.is_empty() && !help_link.trim().is_empty() {
+                        e.help_link = help_link.trim().to_string();
+                    }
+                    if e.url_update.is_empty() && !url_update.trim().is_empty() {
+                        e.url_update = url_update.trim().to_string();
+                    }
                 })
                 .or_insert(RegApp {
                     key: sub_name.clone(),
@@ -492,6 +516,9 @@ pub fn registry_apps() -> Vec<RegApp> {
                     install_location: install_location.trim().to_string(),
                     uninstall_string: uninstall_string.trim().to_string(),
                     quiet_uninstall_string: quiet_uninstall_string.trim().to_string(),
+                    url_about: url_about.trim().to_string(),
+                    help_link: help_link.trim().to_string(),
+                    url_update: url_update.trim().to_string(),
                 });
         }
     }
@@ -791,6 +818,8 @@ pub struct ArpExtra {
     pub id: String,
     pub name: String,
     pub version: String,
+    /// 卸载项登记的官网 / 帮助链接（有则作为自动发现条目的主页）
+    pub url: String,
 }
 
 /// 从注册表卸载项自动发现未被清单认领的软件（winget list 的 ARP 行带反斜杠且名字可含空格，解析不可靠，
@@ -860,10 +889,248 @@ pub fn discover_extra_arp(
             id,
             name: name.to_string(),
             version: a.version.trim().to_string(),
+            url: [&a.url_about, &a.help_link, &a.url_update]
+                .into_iter()
+                .map(|s| s.trim())
+                .find(|s| is_http_url(s))
+                .unwrap_or("")
+                .to_string(),
         });
     }
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     out
+}
+
+// ----------------------------------------------------------------------------
+// 自动发现条目的链接补全：注册表 URL / winget show 元数据 / GitHub 仓库推断
+// ----------------------------------------------------------------------------
+
+/// 自动发现条目的链接信息（缓存在 link_cache.json，键见 `link_cache_key`）
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct LinkInfo {
+    /// 主页 / 下载页
+    pub homepage: String,
+    /// GitHub 仓库地址（https://github.com/owner/repo）
+    pub github: String,
+    /// 已经查询过（即使没查到也不再重复查询）
+    pub checked: bool,
+}
+
+pub fn is_http_url(s: &str) -> bool {
+    let l = s.trim().to_lowercase();
+    l.starts_with("http://") || l.starts_with("https://")
+}
+
+/// 从链接里抽出 GitHub 仓库地址（仅接受 github.com/owner/repo 形态，过滤官网功能页）
+pub fn github_from_url(url: &str) -> Option<String> {
+    let u = url.trim();
+    if !is_http_url(u) {
+        return None;
+    }
+    let rest = u.split_once("://").map(|x| x.1).unwrap_or(u);
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let host = host.trim_start_matches("www.").to_lowercase();
+    if host != "github.com" {
+        return None;
+    }
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    let mut it = path.split('/').filter(|s| !s.is_empty());
+    let owner = it.next()?;
+    let repo = it.next()?.trim_end_matches(".git");
+    const RESERVED: &[&str] = &[
+        "features", "about", "pricing", "enterprise", "sponsors", "topics", "marketplace", "login", "join",
+        "settings", "orgs", "notifications", "explore", "search", "home", "site", "security", "customer-stories",
+        "readme", "apps", "collections", "events", "trending", "contact", "download", "releases", "issues", "pulls",
+    ];
+    let lo = owner.to_lowercase();
+    if RESERVED.contains(&lo.as_str()) || repo.is_empty() || repo.eq_ignore_ascii_case("releases") {
+        return None;
+    }
+    let ok = |s: &str| s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    if !ok(owner) || !ok(repo) {
+        return None;
+    }
+    Some(format!("https://github.com/{}/{}", owner, repo))
+}
+
+/// `winget show` 输出的链接字段（兼容中文 / 英文标签）
+#[derive(Clone, Debug, Default)]
+pub struct WingetMeta {
+    pub homepage: String,
+    pub publisher_url: String,
+    pub release_url: String,
+    pub installer_url: String,
+}
+
+pub fn parse_winget_show(text: &str) -> WingetMeta {
+    let mut m = WingetMeta::default();
+    for raw in text.lines() {
+        // winget 的多行条目（发行说明列表）带缩进，字段行不带缩进
+        if raw.starts_with(' ') || raw.starts_with('\t') {
+            continue;
+        }
+        let line = raw.trim();
+        let Some(pos) = line.find([':', '：']) else { continue };
+        // 中文冒号「：」占 3 个字节，值要从该字符之后切，不能直接 pos + 1
+        let sep_len = line[pos..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+        let label = line[..pos].trim().to_lowercase();
+        let val = line[pos + sep_len..].trim().trim_matches('"').to_string();
+        if !is_http_url(&val) {
+            continue;
+        }
+        if label == "主页" || label.starts_with("homepage") {
+            if m.homepage.is_empty() {
+                m.homepage = val;
+            }
+        } else if label == "发布服务器 url" || label.starts_with("publisher url") {
+            if m.publisher_url.is_empty() {
+                m.publisher_url = val;
+            }
+        } else if label == "发行说明 url" || label.starts_with("release notes url") {
+            if m.release_url.is_empty() {
+                m.release_url = val;
+            }
+        } else if label == "安装程序 url" || label.starts_with("installer url") {
+            if m.installer_url.is_empty() {
+                m.installer_url = val;
+            }
+        }
+    }
+    m
+}
+
+/// 运行 `winget show` 读取某个 winget ID 的元数据（失败返回空）
+pub fn winget_meta(id: &str) -> WingetMeta {
+    let args = ["show", "--id", id, "--exact", "--source", "winget", "--disable-interactivity"];
+    match run_capture("winget", &args) {
+        Some((code, out)) if code == 0 => parse_winget_show(&out),
+        _ => WingetMeta::default(),
+    }
+}
+
+/// 推断软件所属 GitHub 仓库：优先看主页 / 发行说明 / 发布者链接，其次按名称在 GitHub 搜索里保守匹配
+/// （仓库名与软件名归一化后完全一致且 star 数 >= 1000 才采纳，避免链到同名无关项目）
+pub fn infer_links(agent: &ureq::Agent, name: &str, winget: &str, meta: &WingetMeta, token: &str) -> LinkInfo {
+    let mut info = LinkInfo { checked: true, ..Default::default() };
+    let homepage = [&meta.homepage, &meta.publisher_url, &meta.installer_url]
+        .into_iter()
+        .map(|s| s.trim())
+        .find(|s| is_http_url(s))
+        .unwrap_or("");
+    if !homepage.is_empty() {
+        info.homepage = homepage.to_string();
+    }
+    info.github = [&meta.homepage, &meta.release_url, &meta.publisher_url, &meta.installer_url]
+        .into_iter()
+        .find_map(|u| github_from_url(u))
+        .unwrap_or_default();
+    // 主页本身就是 GitHub 仓库时，保留主页为仓库地址即可；其余情况尝试按名称搜索 GitHub
+    if info.github.is_empty() {
+        let query_name = if name.trim().is_empty() { winget_name(winget) } else { name.trim().to_string() };
+        match github_repo_by_name(agent, &query_name, token) {
+            Ok(Some(repo)) => {
+                info.github = repo;
+                if info.homepage.is_empty() {
+                    info.homepage = info.github.clone();
+                }
+            }
+            Ok(None) => {}
+            // 限流 / 网络失败：本次查到的链接先不动缓存，下次扫描再试
+            Err(()) => info.checked = false,
+        }
+    } else if info.homepage.is_empty() {
+        info.homepage = info.github.clone();
+    }
+    info
+}
+
+/// winget ID 的末段（`Publisher.AppName` → `AppName`），软件名为空时兜底
+fn winget_name(winget: &str) -> String {
+    winget.rsplit('.').next().unwrap_or(winget).to_string()
+}
+
+/// 归一化名称：只保留 ASCII 字母数字（小写）
+fn norm_repo_name(s: &str) -> String {
+    s.chars().filter(|c| c.is_ascii_alphanumeric()).flat_map(|c| c.to_lowercase()).collect()
+}
+
+/// GitHub 仓库搜索：保守匹配。
+/// - `Ok(Some(url))` 命中；`Ok(None)` 确定没有匹配；
+/// - `Err(())` 限流 / 网络等临时失败，调用方不要把它当成「查过了」缓存下来。
+pub fn github_repo_by_name(agent: &ureq::Agent, name: &str, token: &str) -> Result<Option<String>, ()> {
+    // 软件名去掉版本号等纯数字片段后与仓库名比对（如 "Foo App 2.1" → "fooapp"）
+    let mut target = String::new();
+    for t in name.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if t.is_empty() || t.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        target.push_str(&t.to_lowercase());
+    }
+    if target.chars().count() < 4 {
+        return Ok(None);
+    }
+    let q = format!("{} in:name", name.trim());
+    let url = format!(
+        "https://api.github.com/search/repositories?q={}&sort=stars&order=desc&per_page=10",
+        url_encode_query(&q)
+    );
+    let mut req = agent
+        .get(&url)
+        .set("Accept", "application/vnd.github+json")
+        .set("User-Agent", "Armory-LinkLookup/1.0");
+    if !token.trim().is_empty() {
+        req = req.set("Authorization", &format!("Bearer {}", token.trim()));
+    }
+    let resp = match req.call() {
+        Ok(r) => r,
+        Err(ureq::Error::Status(422, _)) => return Ok(None),
+        Err(_) => return Err(()),
+    };
+    let body = resp.into_string().map_err(|_| ())?;
+    let v: serde_json::Value = serde_json::from_str(&body).map_err(|_| ())?;
+    let items = v.get("items").and_then(|x| x.as_array()).ok_or(())?;
+    for it in items {
+        let full = it.get("full_name").and_then(|x| x.as_str()).unwrap_or("");
+        let stars = it.get("stargazers_count").and_then(|x| x.as_u64()).unwrap_or(0);
+        let repo = full.rsplit('/').next().unwrap_or("");
+        if stars >= 1000 && norm_repo_name(repo) == target {
+            return Ok(Some(format!("https://github.com/{}", full)));
+        }
+    }
+    Ok(None)
+}
+
+fn url_encode_query(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.as_bytes() {
+        match *b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(*b as char),
+            b' ' => out.push('+'),
+            other => out.push_str(&format!("%{:02X}", other)),
+        }
+    }
+    out
+}
+
+/// 条目是否已能认领某个显示名（名称核心 / 宽松名称匹配 / match_re 正则）：
+/// 用于内置清单扩充后，清理已被内置条目接管的旧「自动发现」条目，避免同一软件出现两张卡
+pub fn entry_claims_name(e: &Entry, name: &str) -> bool {
+    let nn = norm_txt(name);
+    if nn.is_empty() {
+        return false;
+    }
+    if name_matches(e, name, &nn) {
+        return true;
+    }
+    if !e.match_re.is_empty() {
+        if let Ok(re) = regex::RegexBuilder::new(&e.match_re).case_insensitive(true).build() {
+            if re.is_match(name) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// PATH 目录关键字检测：目录名（末段或父段）包含条目产品关键字，且版本数字满足
@@ -1835,4 +2102,73 @@ pub fn apply_env(items: &[EnvItem], only: Option<&HashSet<String>>) -> (usize, V
         }
     }
     (fixed, logs)
+}
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+
+    #[test]
+    fn github_from_url_handles_repo_subpaths() {
+        assert_eq!(
+            github_from_url("https://github.com/qishibo/AnotherRedisDesktopManager/releases/tag/v1.7.6"),
+            Some("https://github.com/qishibo/AnotherRedisDesktopManager".into())
+        );
+        assert_eq!(github_from_url("https://www.github.com/foo/bar.git"), Some("https://github.com/foo/bar".into()));
+        assert_eq!(github_from_url("https://github.com/features/copilot"), None);
+        assert_eq!(github_from_url("https://example.com/foo/bar"), None);
+        assert_eq!(github_from_url(""), None);
+    }
+
+    #[test]
+    fn parse_winget_show_reads_cn_and_en_labels() {
+        let cn = "已找到 7-Zip [7zip.7zip]\n版本: 26.06\n发布者: Igor Pavlov\n发布服务器 URL: https://7-zip.org/\n主页: https://7-zip.org/download.html\n发行说明:\n  - fixed: something\n发行说明 URL: https://github.com/ip7z/7zip/releases/tag/26.06\n";
+        let m = parse_winget_show(cn);
+        assert_eq!(m.homepage, "https://7-zip.org/download.html");
+        assert_eq!(m.publisher_url, "https://7-zip.org/");
+        assert_eq!(m.release_url, "https://github.com/ip7z/7zip/releases/tag/26.06");
+
+        let en = "Found Foo [Foo.Bar]\nPublisher Url: https://foo.example\nHomepage URL: https://foo.example/home\nRelease Notes Url: https://github.com/foo/bar/releases\n";
+        let m = parse_winget_show(en);
+        assert_eq!(m.homepage, "https://foo.example/home");
+        assert_eq!(m.publisher_url, "https://foo.example");
+        assert_eq!(github_from_url(&m.release_url).as_deref(), Some("https://github.com/foo/bar"));
+    }
+
+    #[test]
+    #[ignore = "需要本机 winget 与网络"]
+    fn live_winget_meta_reads_homepage() {
+        let m = winget_meta("7zip.7zip");
+        assert!(m.homepage.contains("7z") && m.homepage.starts_with("https://"), "homepage={}", m.homepage);
+        let info = infer_links(
+            &ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(10)).build(),
+            "7-Zip",
+            "7zip.7zip",
+            &m,
+            "",
+        );
+        assert!(info.homepage.contains("7z"), "homepage={}", info.homepage);
+        assert!(info.checked);
+        let ag = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(15)).build();
+        assert_eq!(
+            github_repo_by_name(&ag, "Ollama", "").map(|x| x.unwrap_or_default()).unwrap_or_default(),
+            "https://github.com/ollama/ollama"
+        );
+    }
+
+    #[test]
+    fn arp_extra_prefers_about_url() {
+        // 通过注册表字段的取值顺序验证：URLInfoAbout 优先于 HelpLink / URLUpdateInfo
+        let a = RegApp {
+            url_about: "https://about.example".into(),
+            help_link: "https://help.example".into(),
+            url_update: "https://update.example".into(),
+            ..Default::default()
+        };
+        let url = [&a.url_about, &a.help_link, &a.url_update]
+            .into_iter()
+            .map(|s| s.trim())
+            .find(|s| is_http_url(s))
+            .unwrap_or("");
+        assert_eq!(url, "https://about.example");
+    }
 }

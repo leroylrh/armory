@@ -2658,6 +2658,3006 @@
     "available": "",
     "via": "registry"
    }
+  },
+  {
+   "id": "py313",
+   "name": "Python 3.13",
+   "category": "runtime",
+   "desc": "Python 3.13 正式版，含 pip / venv",
+   "winget": "Python.Python.3.13",
+   "download": "https://www.python.org/downloads/windows/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/python/cpython",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "py311",
+   "name": "Python 3.11",
+   "category": "runtime",
+   "desc": "Python 3.11 稳定版，含 pip / venv",
+   "winget": "Python.Python.3.11",
+   "download": "https://www.python.org/downloads/windows/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/python/cpython",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "temurin17",
+   "name": "Eclipse Temurin JDK 17",
+   "category": "runtime",
+   "desc": "Adoptium 开源 OpenJDK 17（LTS）",
+   "winget": "EclipseAdoptium.Temurin.17.JDK",
+   "download": "https://adoptium.net/temurin/releases/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/adoptium/temurin-build",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "temurin21",
+   "name": "Eclipse Temurin JDK 21",
+   "category": "runtime",
+   "desc": "Adoptium 开源 OpenJDK 21（LTS）",
+   "winget": "EclipseAdoptium.Temurin.21.JDK",
+   "download": "https://adoptium.net/temurin/releases/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/adoptium/temurin-build",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "ms-openjdk17",
+   "name": "Microsoft OpenJDK 17",
+   "category": "runtime",
+   "desc": "微软构建的 OpenJDK 17（LTS）",
+   "winget": "Microsoft.OpenJDK.17",
+   "download": "https://www.microsoft.com/openjdk",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/microsoft/openjdk",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "ms-openjdk21",
+   "name": "Microsoft OpenJDK 21",
+   "category": "runtime",
+   "desc": "微软构建的 OpenJDK 21（LTS）",
+   "winget": "Microsoft.OpenJDK.21",
+   "download": "https://www.microsoft.com/openjdk",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/microsoft/openjdk",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "dotnet-sdk-8",
+   "name": ".NET SDK 8",
+   "category": "runtime",
+   "desc": ".NET 8 长期支持版 SDK",
+   "winget": "Microsoft.DotNet.SDK.8",
+   "download": "https://dotnet.microsoft.com/download/dotnet/8.0",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/dotnet/runtime",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "dotnet-sdk-9",
+   "name": ".NET SDK 9",
+   "category": "runtime",
+   "desc": ".NET 9 SDK",
+   "winget": "Microsoft.DotNet.SDK.9",
+   "download": "https://dotnet.microsoft.com/download/dotnet/9.0",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/dotnet/runtime",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "bun",
+   "name": "Bun",
+   "category": "runtime",
+   "desc": "一体化 JavaScript 运行时 / 包管理器",
+   "winget": "Oven-sh.Bun",
+   "download": "https://bun.sh/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/oven-sh/bun",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "deno",
+   "name": "Deno",
+   "category": "runtime",
+   "desc": "现代 TypeScript / JavaScript 运行时",
+   "winget": "DenoLand.Deno",
+   "download": "https://deno.com/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/denoland/deno",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "pnpm",
+   "name": "pnpm",
+   "category": "runtime",
+   "desc": "高性能 Node.js 包管理器",
+   "winget": "pnpm.pnpm",
+   "download": "https://pnpm.io/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/pnpm/pnpm",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "yarn",
+   "name": "Yarn",
+   "category": "runtime",
+   "desc": "JavaScript 包管理器（经典版）",
+   "winget": "Yarn.Yarn",
+   "download": "https://yarnpkg.com/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/yarnpkg/yarn",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "cmake",
+   "name": "CMake",
+   "category": "runtime",
+   "desc": "跨平台 C / C++ 构建配置工具",
+   "winget": "Kitware.CMake",
+   "download": "https://cmake.org/download/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/Kitware/CMake",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "ninja",
+   "name": "Ninja",
+   "category": "runtime",
+   "desc": "小巧高速的 C / C++ 构建执行器",
+   "winget": "Ninja-build.Ninja",
+   "download": "https://ninja-build.org/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/ninja-build/ninja",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "idea-community",
+   "name": "IntelliJ IDEA Community",
+   "category": "ide",
+   "desc": "免费开源的 Java / Kotlin IDE",
+   "winget": "JetBrains.IntelliJIDEA.Community",
+   "download": "https://www.jetbrains.com/idea/download/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/JetBrains/intellij-community",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "pycharm-community",
+   "name": "PyCharm Community",
+   "category": "ide",
+   "desc": "免费的 Python IDE",
+   "winget": "JetBrains.PyCharm.Community",
+   "download": "https://www.jetbrains.com/pycharm/download/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "pycharm-professional",
+   "name": "PyCharm Professional",
+   "category": "ide",
+   "desc": "PyCharm 专业版（Web / 数据 / 远程开发）",
+   "winget": "JetBrains.PyCharm.Professional",
+   "download": "https://www.jetbrains.com/pycharm/download/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "webstorm",
+   "name": "WebStorm",
+   "category": "ide",
+   "desc": "JetBrains 前端 / JS / TS IDE",
+   "winget": "JetBrains.WebStorm",
+   "download": "https://www.jetbrains.com/webstorm/download/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "goland",
+   "name": "GoLand",
+   "category": "ide",
+   "desc": "JetBrains Go 语言 IDE",
+   "winget": "JetBrains.GoLand",
+   "download": "https://www.jetbrains.com/go/download/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "clion",
+   "name": "CLion",
+   "category": "ide",
+   "desc": "JetBrains C / C++ IDE",
+   "winget": "JetBrains.CLion",
+   "download": "https://www.jetbrains.com/clion/download/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "rider",
+   "name": "Rider",
+   "category": "ide",
+   "desc": "JetBrains .NET / Unity IDE",
+   "winget": "JetBrains.Rider",
+   "download": "https://www.jetbrains.com/rider/download/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "datagrip",
+   "name": "DataGrip",
+   "category": "ide",
+   "desc": "JetBrains 多数据库 IDE",
+   "winget": "JetBrains.DataGrip",
+   "download": "https://www.jetbrains.com/datagrip/download/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "fleet",
+   "name": "Fleet",
+   "category": "ide",
+   "desc": "JetBrains 新一代轻量 IDE（公共预览）",
+   "winget": "JetBrains.FleetLauncher.Preview",
+   "download": "https://www.jetbrains.com/fleet/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "vscode-insiders",
+   "name": "VS Code Insiders",
+   "category": "ide",
+   "desc": "VS Code 每日构建预览版",
+   "winget": "Microsoft.VisualStudioCode.Insiders",
+   "download": "https://code.visualstudio.com/insiders/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/microsoft/vscode",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "vs2022-buildtools",
+   "name": "Visual Studio 2022 生成工具",
+   "category": "ide",
+   "desc": "VS 2022 编译工具链（MSVC / Windows SDK）",
+   "winget": "Microsoft.VisualStudio.2022.BuildTools",
+   "download": "https://visualstudio.microsoft.com/downloads/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "sublime-text4",
+   "name": "Sublime Text 4",
+   "category": "ide",
+   "desc": "轻量高速代码 / 文本编辑器",
+   "winget": "SublimeHQ.SublimeText.4",
+   "download": "https://www.sublimetext.com/download",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "zed",
+   "name": "Zed",
+   "category": "ide",
+   "desc": "高性能多人协作代码编辑器",
+   "winget": "ZedIndustries.Zed",
+   "download": "https://zed.dev/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/zed-industries/zed",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "neovim",
+   "name": "Neovim",
+   "category": "ide",
+   "desc": "终端派现代 Vim 编辑器",
+   "winget": "Neovim.Neovim",
+   "download": "https://neovim.io/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/neovim/neovim",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "gh-cli",
+   "name": "GitHub CLI (gh)",
+   "category": "vcs",
+   "desc": "终端里管理 Issue / PR / Release",
+   "winget": "GitHub.cli",
+   "download": "https://cli.github.com/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/cli/cli",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "gitkraken",
+   "name": "GitKraken",
+   "category": "vcs",
+   "desc": "图形化 Git 客户端",
+   "winget": "Axosoft.GitKraken",
+   "download": "https://www.gitkraken.com/git-client",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "sourcetree",
+   "name": "Sourcetree",
+   "category": "vcs",
+   "desc": "免费的图形化 Git 客户端",
+   "winget": "Atlassian.Sourcetree",
+   "download": "https://www.sourcetreeapp.com/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "git-lfs",
+   "name": "Git LFS",
+   "category": "vcs",
+   "desc": "Git 大文件存储扩展",
+   "winget": "GitHub.GitLFS",
+   "download": "https://git-lfs.com/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/git-lfs/git-lfs",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "postgresql17",
+   "name": "PostgreSQL 17",
+   "category": "db",
+   "desc": "开源关系型数据库服务",
+   "winget": "PostgreSQL.PostgreSQL.17",
+   "download": "https://www.postgresql.org/download/windows/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/postgres/postgres",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "postgresql16",
+   "name": "PostgreSQL 16",
+   "category": "db",
+   "desc": "PostgreSQL 16 长期支持版",
+   "winget": "PostgreSQL.PostgreSQL.16",
+   "download": "https://www.postgresql.org/download/windows/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/postgres/postgres",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "mongodb",
+   "name": "MongoDB Server",
+   "category": "db",
+   "desc": "文档型 NoSQL 数据库服务",
+   "winget": "MongoDB.Server",
+   "download": "https://www.mongodb.com/try/download/community",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/mongodb/mongo",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "mongodb-compass",
+   "name": "MongoDB Compass",
+   "category": "db",
+   "desc": "MongoDB 官方图形化管理工具",
+   "winget": "MongoDB.Compass.Community",
+   "download": "https://www.mongodb.com/products/compass",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "mysql-workbench",
+   "name": "MySQL Workbench",
+   "category": "db",
+   "desc": "MySQL 官方建模与查询工具",
+   "winget": "Oracle.MySQLWorkbench",
+   "download": "https://dev.mysql.com/downloads/workbench/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "pgadmin",
+   "name": "pgAdmin 4",
+   "category": "db",
+   "desc": "PostgreSQL 图形化管理工具",
+   "winget": "PostgreSQL.pgAdmin",
+   "download": "https://www.pgadmin.org/download/pgadmin-4-windows/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/pgadmin-org/pgadmin4",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "redis-insight",
+   "name": "Redis Insight",
+   "category": "db",
+   "desc": "Redis 官方可视化客户端",
+   "winget": "RedisInsight.RedisInsight",
+   "download": "https://redis.io/insight/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "another-redis",
+   "name": "Another Redis Desktop Manager",
+   "category": "db",
+   "desc": "开源 Redis 桌面管理工具",
+   "winget": "qishibo.AnotherRedisDesktopManager",
+   "download": "https://github.com/qishibo/AnotherRedisDesktopManager/releases",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/qishibo/AnotherRedisDesktopManager",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "tableplus",
+   "name": "TablePlus",
+   "category": "db",
+   "desc": "现代化多数据库客户端",
+   "winget": "TablePlus.TablePlus",
+   "download": "https://tableplus.com/windows",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "podman-desktop",
+   "name": "Podman Desktop",
+   "category": "db",
+   "desc": "容器与 Kubernetes 本地开发环境",
+   "winget": "RedHat.Podman-Desktop",
+   "download": "https://podman-desktop.io/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/containers/podman-desktop",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "wireguard",
+   "name": "WireGuard",
+   "category": "net",
+   "desc": "现代轻量 VPN 隧道",
+   "winget": "WireGuard.WireGuard",
+   "download": "https://www.wireguard.com/install/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "rustdesk",
+   "name": "RustDesk",
+   "category": "net",
+   "desc": "开源远程桌面（可自建中继）",
+   "winget": "",
+   "download": "https://rustdesk.com/download",
+   "match": "^RustDesk",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/rustdesk/rustdesk",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "todesk",
+   "name": "ToDesk",
+   "category": "net",
+   "desc": "国产远程控制软件",
+   "winget": "Youqu.ToDesk",
+   "download": "https://www.todesk.com/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "anydesk",
+   "name": "AnyDesk",
+   "category": "net",
+   "desc": "跨平台远程桌面",
+   "winget": "AnyDesk.AnyDesk",
+   "download": "https://anydesk.com/zhs/downloads/windows",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "teamviewer",
+   "name": "TeamViewer",
+   "category": "net",
+   "desc": "远程协助与远程办公",
+   "winget": "TeamViewer.TeamViewer",
+   "download": "https://www.teamviewer.cn/cn/download/windows/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "zerotier",
+   "name": "ZeroTier One",
+   "category": "net",
+   "desc": "虚拟局域网组网",
+   "winget": "ZeroTier.ZeroTierOne",
+   "download": "https://www.zerotier.com/download/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/zerotier/ZeroTierOne",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "flclash",
+   "name": "FlClash",
+   "category": "net",
+   "desc": "基于 Mihomo 的跨平台代理客户端",
+   "winget": "chen08209.FlClash",
+   "download": "https://github.com/concord-net/FlClash",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/concord-net/FlClash",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "filezilla",
+   "name": "FileZilla",
+   "category": "net",
+   "desc": "FTP / FTPS / SFTP 客户端",
+   "winget": "",
+   "download": "https://filezilla-project.org/download.php",
+   "match": "^FileZilla",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "winscp",
+   "name": "WinSCP",
+   "category": "net",
+   "desc": "Windows 下 SFTP / SCP 文件传输",
+   "winget": "WinSCP.WinSCP",
+   "download": "https://winscp.net/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "mobaxterm",
+   "name": "MobaXterm",
+   "category": "net",
+   "desc": "带内置 X 服务器的 SSH 终端",
+   "winget": "Mobatek.MobaXterm",
+   "download": "https://mobaxterm.mobatek.net/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "tabby",
+   "name": "Tabby",
+   "category": "net",
+   "desc": "现代终端 / SSH 客户端",
+   "winget": "Eugeny.Tabby",
+   "download": "https://tabby.sh/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/Eugeny/tabby",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "nmap",
+   "name": "Nmap",
+   "category": "net",
+   "desc": "网络探测与端口扫描工具",
+   "winget": "Insecure.Nmap",
+   "download": "https://nmap.org/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "watt-toolkit",
+   "name": "Watt Toolkit",
+   "category": "net",
+   "desc": "Steam 社区加速与游戏工具集",
+   "winget": "",
+   "download": "https://steampp.net/",
+   "match": "Watt Toolkit|Steam\\+\\+",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/BeyondDimension/SteamTools",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "ngrok",
+   "name": "ngrok",
+   "category": "net",
+   "desc": "内网穿透隧道客户端",
+   "winget": "Ngrok.Ngrok",
+   "download": "https://ngrok.com/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "wecom",
+   "name": "企业微信",
+   "category": "office",
+   "desc": "企业通讯与办公协作",
+   "winget": "Tencent.WeCom",
+   "download": "https://work.weixin.qq.com/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "feishu",
+   "name": "飞书",
+   "category": "office",
+   "desc": "字节跳动办公协作套件",
+   "winget": "ByteDance.Feishu",
+   "download": "https://www.feishu.cn/download",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "qq",
+   "name": "QQ",
+   "category": "office",
+   "desc": "腾讯 QQ 即时通讯",
+   "winget": "Tencent.QQ",
+   "download": "https://im.qq.com/pcqq",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "tencent-meeting",
+   "name": "腾讯会议",
+   "category": "office",
+   "desc": "在线视频会议",
+   "winget": "Tencent.TencentMeeting",
+   "download": "https://meeting.tencent.com/download/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "wechat-input",
+   "name": "微信输入法",
+   "category": "office",
+   "desc": "微信官方输入法",
+   "winget": "Tencent.WeType",
+   "download": "https://z.weixin.qq.com/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "obsidian",
+   "name": "Obsidian",
+   "category": "office",
+   "desc": "本地 Markdown 双向链接知识库",
+   "winget": "Obsidian.Obsidian",
+   "download": "https://obsidian.md/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "notion",
+   "name": "Notion",
+   "category": "office",
+   "desc": "笔记、知识库与项目管理",
+   "winget": "Notion.Notion",
+   "download": "https://www.notion.com/zh-cn/desktop",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "libreoffice",
+   "name": "LibreOffice",
+   "category": "office",
+   "desc": "开源办公套件（文档 / 表格 / 演示）",
+   "winget": "TheDocumentFoundation.LibreOffice",
+   "download": "https://zh-cn.libreoffice.org/download/libreoffice/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "evernote",
+   "name": "印象笔记",
+   "category": "office",
+   "desc": "跨平台笔记与网页剪藏",
+   "winget": "Evernote.Evernote",
+   "download": "https://evernote.com/download",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "youdao-note",
+   "name": "有道云笔记",
+   "category": "office",
+   "desc": "网易有道云笔记",
+   "winget": "NetEase.YoudaoNote",
+   "download": "https://note.youdao.com/note-download",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "rime",
+   "name": "小狼毫输入法",
+   "category": "office",
+   "desc": "Rime 开源输入法（Windows 版）",
+   "winget": "Rime.Weasel",
+   "download": "https://rime.im/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/rime/weasel",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "drawio",
+   "name": "draw.io",
+   "category": "office",
+   "desc": "免费流程图 / 架构图绘制",
+   "winget": "JGraph.Draw",
+   "download": "https://www.drawio.com/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/jgraph/drawio-desktop",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "xmind",
+   "name": "XMind",
+   "category": "office",
+   "desc": "思维导图与大纲工具",
+   "winget": "Xmind.Xmind",
+   "download": "https://xmind.cn/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "telegram",
+   "name": "Telegram",
+   "category": "office",
+   "desc": "Telegram 桌面客户端",
+   "winget": "Telegram.TelegramDesktop",
+   "download": "https://desktop.telegram.org/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/telegramdesktop/tdesktop",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "discord",
+   "name": "Discord",
+   "category": "office",
+   "desc": "Discord 语音与社区聊天",
+   "winget": "Discord.Discord",
+   "download": "https://discord.com/download",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "zoom",
+   "name": "Zoom",
+   "category": "office",
+   "desc": "Zoom 视频会议",
+   "winget": "Zoom.Zoom",
+   "download": "https://zoom.us/download",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "slack",
+   "name": "Slack",
+   "category": "office",
+   "desc": "Slack 团队协作沟通",
+   "winget": "SlackTechnologies.Slack",
+   "download": "https://slack.com/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "thunderbird",
+   "name": "Thunderbird",
+   "category": "office",
+   "desc": "Mozilla 开源邮件客户端",
+   "winget": "Mozilla.Thunderbird",
+   "download": "https://www.thunderbird.net/zh-CN/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "bitwarden",
+   "name": "Bitwarden",
+   "category": "office",
+   "desc": "开源密码管理器",
+   "winget": "Bitwarden.Bitwarden",
+   "download": "https://bitwarden.com/download/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/bitwarden/clients",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "brave",
+   "name": "Brave",
+   "category": "browser",
+   "desc": "内置广告拦截的 Chromium 浏览器",
+   "winget": "Brave.Brave",
+   "download": "https://brave.com/download/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/brave/brave-browser",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "opera",
+   "name": "Opera",
+   "category": "browser",
+   "desc": "Opera 浏览器",
+   "winget": "Opera.Opera",
+   "download": "https://www.opera.com/zh-cn/download",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "vivaldi",
+   "name": "Vivaldi",
+   "category": "browser",
+   "desc": "高可定制 Chromium 浏览器",
+   "winget": "Vivaldi.Vivaldi",
+   "download": "https://vivaldi.com/download/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "arc",
+   "name": "Arc",
+   "category": "browser",
+   "desc": "Arc 浏览器",
+   "winget": "TheBrowserCompany.Arc",
+   "download": "https://arc.net/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "qq-browser",
+   "name": "QQ 浏览器",
+   "category": "browser",
+   "desc": "腾讯 QQ 浏览器",
+   "winget": "Tencent.QQBrowser",
+   "download": "https://browser.qq.com/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "360-se",
+   "name": "360 安全浏览器",
+   "category": "browser",
+   "desc": "360 安全浏览器",
+   "winget": "360.360SE",
+   "download": "https://browser.360.cn/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "360-chrome",
+   "name": "360 极速浏览器",
+   "category": "browser",
+   "desc": "360 极速浏览器",
+   "winget": "360.360Chrome",
+   "download": "https://browser.360.cn/ee/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "ollama",
+   "name": "Ollama",
+   "category": "ai",
+   "desc": "本地大模型运行与管理",
+   "winget": "Ollama.Ollama",
+   "download": "https://ollama.com/download",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/ollama/ollama",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "claude",
+   "name": "Claude",
+   "category": "ai",
+   "desc": "Anthropic 官方桌面客户端",
+   "winget": "Anthropic.Claude",
+   "download": "https://claude.ai/download",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "cherry-studio",
+   "name": "Cherry Studio",
+   "category": "ai",
+   "desc": "多模型聚合 AI 桌面客户端",
+   "winget": "kangfenmao.CherryStudio",
+   "download": "https://cherry-ai.com/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/CherryHQ/cherry-studio",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "chatbox",
+   "name": "Chatbox",
+   "category": "ai",
+   "desc": "跨平台 AI 对话客户端",
+   "winget": "Bin-Huang.Chatbox",
+   "download": "https://chatboxai.app/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/Bin-Huang/chatbox",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "lm-studio",
+   "name": "LM Studio",
+   "category": "ai",
+   "desc": "本地大模型下载与对话客户端",
+   "winget": "ElementLabs.LMStudio",
+   "download": "https://lmstudio.ai/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "jan",
+   "name": "Jan",
+   "category": "ai",
+   "desc": "开源本地 AI 助手",
+   "winget": "Jan.Jan",
+   "download": "https://jan.ai/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/janhq/jan",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "windsurf",
+   "name": "Windsurf",
+   "category": "ai",
+   "desc": "AI 代码编辑器",
+   "winget": "",
+   "download": "https://windsurf.com/download",
+   "match": "^Windsurf",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "yuanbao",
+   "name": "腾讯元宝",
+   "category": "ai",
+   "desc": "腾讯 AI 助手桌面端",
+   "winget": "Tencent.Yuanbao",
+   "download": "https://yuanbao.tencent.com/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "kimi",
+   "name": "Kimi",
+   "category": "ai",
+   "desc": "月之暗面 Kimi 桌面端",
+   "winget": "MoonshotAI.Kimi",
+   "download": "https://www.kimi.com/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "snipaste",
+   "name": "Snipaste",
+   "category": "util",
+   "desc": "截图与贴图工具",
+   "winget": "liule.Snipaste",
+   "download": "https://www.snipaste.com/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "sharex",
+   "name": "ShareX",
+   "category": "util",
+   "desc": "开源截图 / 录屏 / 上传工具",
+   "winget": "ShareX.ShareX",
+   "download": "https://getsharex.com/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/ShareX/ShareX",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "pixpin",
+   "name": "PixPin",
+   "category": "util",
+   "desc": "截图 / 贴图 / OCR",
+   "winget": "PixPin.PixPin",
+   "download": "https://pixpin.cn/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "bandizip",
+   "name": "Bandizip",
+   "category": "util",
+   "desc": "轻量高速解压缩软件",
+   "winget": "Bandisoft.Bandizip",
+   "download": "https://cn.bandisoft.com/bandizip/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "nanazip",
+   "name": "NanaZip",
+   "category": "util",
+   "desc": "Windows 11 风格开源解压工具",
+   "winget": "M2Team.NanaZip",
+   "download": "https://github.com/M2Team/NanaZip",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/M2Team/NanaZip",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "qbittorrent",
+   "name": "qBittorrent",
+   "category": "util",
+   "desc": "开源无广告 BT 下载客户端",
+   "winget": "qBittorrent.qBittorrent",
+   "download": "https://www.qbittorrent.org/download",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/qbittorrent/qBittorrent",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "fdm",
+   "name": "Free Download Manager",
+   "category": "util",
+   "desc": "多线程下载管理器",
+   "winget": "SoftDeluxe.FreeDownloadManager",
+   "download": "https://www.freedownloadmanager.org/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "motrix",
+   "name": "Motrix",
+   "category": "util",
+   "desc": "全能多协议下载工具",
+   "winget": "agalwood.Motrix",
+   "download": "https://motrix.app/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/agalwood/Motrix",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "idm",
+   "name": "IDM",
+   "category": "util",
+   "desc": "Internet Download Manager 下载器",
+   "winget": "Tonec.InternetDownloadManager",
+   "download": "https://www.internetdownloadmanager.com/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "thunder",
+   "name": "迅雷",
+   "category": "util",
+   "desc": "迅雷下载客户端",
+   "winget": "Thunder.Thunder",
+   "download": "https://pc.xunlei.com/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "flow-launcher",
+   "name": "Flow Launcher",
+   "category": "util",
+   "desc": "键盘快速启动器",
+   "winget": "Flow-Launcher.Flow-Launcher",
+   "download": "https://www.flowlauncher.com/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/Flow-Launcher/Flow.Launcher",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "listary",
+   "name": "Listary",
+   "category": "util",
+   "desc": "文件快速搜索与启动",
+   "winget": "Bopsoft.Listary",
+   "download": "https://www.listary.net/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "utools",
+   "name": "uTools",
+   "category": "util",
+   "desc": "插件化效率启动器",
+   "winget": "Yuanli.uTools",
+   "download": "https://www.u-tools.cn/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "autohotkey",
+   "name": "AutoHotkey",
+   "category": "util",
+   "desc": "Windows 自动化脚本工具",
+   "winget": "AutoHotkey.AutoHotkey",
+   "download": "https://www.autohotkey.com/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/AutoHotkey/AutoHotkey",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "sysinternals",
+   "name": "Sysinternals Suite",
+   "category": "util",
+   "desc": "微软系统诊断工具集",
+   "winget": "Microsoft.Sysinternals.Suite",
+   "download": "https://learn.microsoft.com/sysinternals/downloads/sysinternals-suite",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "cpu-z",
+   "name": "CPU-Z",
+   "category": "util",
+   "desc": "CPU / 主板硬件检测",
+   "winget": "CPUID.CPU-Z",
+   "download": "https://www.cpuid.com/softwares/cpu-z.html",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "gpu-z",
+   "name": "GPU-Z",
+   "category": "util",
+   "desc": "显卡信息检测",
+   "winget": "TechPowerUp.GPU-Z",
+   "download": "https://www.techpowerup.com/gpuz/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "hwinfo",
+   "name": "HWiNFO",
+   "category": "util",
+   "desc": "全面硬件监控",
+   "winget": "REALiX.HWiNFO",
+   "download": "https://www.hwinfo.com/download/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "crystaldiskinfo",
+   "name": "CrystalDiskInfo",
+   "category": "util",
+   "desc": "硬盘健康监测",
+   "winget": "CrystalDewWorld.CrystalDiskInfo",
+   "download": "https://crystalmark.info/en/software/crystaldiskinfo/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/CrystalDewWorld/CrystalDiskInfo",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "crystaldiskmark",
+   "name": "CrystalDiskMark",
+   "category": "util",
+   "desc": "磁盘读写测速",
+   "winget": "CrystalDewWorld.CrystalDiskMark",
+   "download": "https://crystalmark.info/en/software/crystaldiskmark/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "geek-uninstaller",
+   "name": "Geek Uninstaller",
+   "category": "util",
+   "desc": "强力卸载与残留清理",
+   "winget": "GeekUninstaller.GeekUninstaller",
+   "download": "https://geekuninstaller.com/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "revo-uninstaller",
+   "name": "Revo Uninstaller",
+   "category": "util",
+   "desc": "卸载与残留清理工具",
+   "winget": "RevoUninstaller.RevoUninstaller",
+   "download": "https://www.revouninstaller.com/zh/products/revo-uninstaller-free/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "treesize",
+   "name": "TreeSize Free",
+   "category": "util",
+   "desc": "磁盘空间分析",
+   "winget": "JAMSoftware.TreeSize.Free",
+   "download": "https://www.jam-software.com/treesize_free",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "rufus",
+   "name": "Rufus",
+   "category": "util",
+   "desc": "Windows 启动盘制作工具",
+   "winget": "Rufus.Rufus",
+   "download": "https://rufus.ie/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/pbatard/rufus",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "ventoy",
+   "name": "Ventoy",
+   "category": "util",
+   "desc": "多系统启动 U 盘工具",
+   "winget": "Ventoy.Ventoy",
+   "download": "https://www.ventoy.net/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/ventoy/Ventoy",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "translucenttb",
+   "name": "TranslucentTB",
+   "category": "util",
+   "desc": "任务栏透明美化",
+   "winget": "CharlesMilette.TranslucentTB",
+   "download": "https://github.com/TranslucentTB/TranslucentTB",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/TranslucentTB/TranslucentTB",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "eartrumpet",
+   "name": "EarTrumpet",
+   "category": "util",
+   "desc": "分应用音量控制",
+   "winget": "File-New-Project.EarTrumpet",
+   "download": "https://eartrumpet.app/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/File-New-Project/EarTrumpet",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "copyq",
+   "name": "CopyQ",
+   "category": "util",
+   "desc": "高级剪贴板管理器",
+   "winget": "hluk.CopyQ",
+   "download": "https://github.com/hluk/CopyQ",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/hluk/CopyQ",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "huorong",
+   "name": "火绒安全软件",
+   "category": "util",
+   "desc": "国产轻量安全防护",
+   "winget": "",
+   "download": "https://www.huorong.cn/",
+   "match": "^火绒安全",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "tencent-pcmgr",
+   "name": "腾讯电脑管家",
+   "category": "util",
+   "desc": "腾讯电脑管家",
+   "winget": "",
+   "download": "https://guanjia.qq.com/",
+   "match": "腾讯电脑管家",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "vlc",
+   "name": "VLC media player",
+   "category": "media",
+   "desc": "全能开源音视频播放器",
+   "winget": "VideoLAN.VLC",
+   "download": "https://www.videolan.org/vlc/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/videolan/vlc",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "potplayer",
+   "name": "PotPlayer",
+   "category": "media",
+   "desc": "高质量本地音视频播放器",
+   "winget": "Daum.PotPlayer",
+   "download": "https://potplayer.tv/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "obs",
+   "name": "OBS Studio",
+   "category": "media",
+   "desc": "开源直播与录屏推流",
+   "winget": "OBSProject.OBSStudio",
+   "download": "https://obsproject.com/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/obsproject/obs-studio",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "audacity",
+   "name": "Audacity",
+   "category": "media",
+   "desc": "开源音频录制与编辑",
+   "winget": "Audacity.Audacity",
+   "download": "https://www.audacityteam.org/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/audacity/audacity",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "blender",
+   "name": "Blender",
+   "category": "media",
+   "desc": "开源 3D 建模 / 渲染 / 动画",
+   "winget": "BlenderFoundation.Blender",
+   "download": "https://www.blender.org/download/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "davinci-resolve",
+   "name": "DaVinci Resolve",
+   "category": "media",
+   "desc": "专业调色与视频剪辑",
+   "winget": "",
+   "download": "https://www.blackmagicdesign.com/products/davinciresolve",
+   "match": "^DaVinci Resolve",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "gimp",
+   "name": "GIMP",
+   "category": "media",
+   "desc": "开源图像编辑",
+   "winget": "GIMP.GIMP",
+   "download": "https://www.gimp.org/downloads/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "krita",
+   "name": "Krita",
+   "category": "media",
+   "desc": "数字绘画与插画",
+   "winget": "KDE.Krita",
+   "download": "https://krita.org/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/KDE/krita",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "inkscape",
+   "name": "Inkscape",
+   "category": "media",
+   "desc": "开源矢量绘图",
+   "winget": "Inkscape.Inkscape",
+   "download": "https://inkscape.org/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "handbrake",
+   "name": "HandBrake",
+   "category": "media",
+   "desc": "开源视频转码压缩",
+   "winget": "HandBrake.HandBrake",
+   "download": "https://handbrake.fr/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/HandBrake/HandBrake",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "shotcut",
+   "name": "Shotcut",
+   "category": "media",
+   "desc": "开源视频剪辑",
+   "winget": "Meltytech.Shotcut",
+   "download": "https://shotcut.org/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/mltframework/shotcut",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "foobar2000",
+   "name": "foobar2000",
+   "category": "media",
+   "desc": "高可定制音频播放器",
+   "winget": "PeterPawlowski.foobar2000",
+   "download": "https://www.foobar2000.org/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "netease-music",
+   "name": "网易云音乐",
+   "category": "media",
+   "desc": "网易云音乐桌面客户端",
+   "winget": "NetEase.CloudMusic",
+   "download": "https://music.163.com/#/download",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "qqmusic",
+   "name": "QQ 音乐",
+   "category": "media",
+   "desc": "腾讯 QQ 音乐",
+   "winget": "Tencent.QQMusic",
+   "download": "https://y.qq.com/download/download.html",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "spotify",
+   "name": "Spotify",
+   "category": "media",
+   "desc": "Spotify 音乐流媒体",
+   "winget": "Spotify.Spotify",
+   "download": "https://www.spotify.com/download/windows/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "bilibili",
+   "name": "哔哩哔哩",
+   "category": "media",
+   "desc": "B 站桌面客户端",
+   "winget": "Bilibili.Bilibili",
+   "download": "https://app.bilibili.com/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "douyin",
+   "name": "抖音",
+   "category": "media",
+   "desc": "抖音桌面客户端",
+   "winget": "ByteDance.Douyin",
+   "download": "https://www.douyin.com/downloadpage/pc",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "epic",
+   "name": "Epic Games Launcher",
+   "category": "media",
+   "desc": "Epic 游戏商店",
+   "winget": "EpicGames.EpicGamesLauncher",
+   "download": "https://store.epicgames.com/download",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "wegame",
+   "name": "WeGame",
+   "category": "media",
+   "desc": "腾讯游戏平台",
+   "winget": "",
+   "download": "https://www.wegame.com.cn/",
+   "match": "^WeGame$",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "battlenet",
+   "name": "Battle.net",
+   "category": "media",
+   "desc": "暴雪战网",
+   "winget": "Blizzard.BattleNet",
+   "download": "https://download.battle.net/zh-cn/desktop",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "ea-app",
+   "name": "EA app",
+   "category": "media",
+   "desc": "EA 游戏平台",
+   "winget": "ElectronicArts.EADesktop",
+   "download": "https://www.ea.com/ea-app",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "ubisoft",
+   "name": "Ubisoft Connect",
+   "category": "media",
+   "desc": "育碧游戏平台",
+   "winget": "Ubisoft.Connect",
+   "download": "https://ubisoftconnect.com/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "mihoyo",
+   "name": "米哈游启动器",
+   "category": "media",
+   "desc": "米哈游游戏启动器",
+   "winget": "",
+   "download": "https://www.mihoyo.com/",
+   "match": "米哈游启动器",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "godot",
+   "name": "Godot Engine",
+   "category": "media",
+   "desc": "开源 2D / 3D 游戏引擎",
+   "winget": "GodotEngine.GodotEngine",
+   "download": "https://godotengine.org/download/windows",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "https://github.com/godotengine/godot",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "dotnet-desktop9",
+   "name": ".NET 桌面运行时 9",
+   "category": "sys",
+   "desc": "运行 .NET 9 桌面程序的运行时",
+   "winget": "Microsoft.DotNet.DesktopRuntime.9",
+   "download": "https://dotnet.microsoft.com/download/dotnet/9.0",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "dotnet-desktop10",
+   "name": ".NET 桌面运行时 10",
+   "category": "sys",
+   "desc": "运行 .NET 10 桌面程序的运行时",
+   "winget": "Microsoft.DotNet.DesktopRuntime.10",
+   "download": "https://dotnet.microsoft.com/download/dotnet/10.0",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "aspnet-8",
+   "name": "ASP.NET Core 运行时 8",
+   "category": "sys",
+   "desc": "运行 ASP.NET Core 8 应用的运行时",
+   "winget": "Microsoft.DotNet.AspNetCore.8",
+   "download": "https://dotnet.microsoft.com/download/dotnet/8.0",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "aspnet-9",
+   "name": "ASP.NET Core 运行时 9",
+   "category": "sys",
+   "desc": "运行 ASP.NET Core 9 应用的运行时",
+   "winget": "Microsoft.DotNet.AspNetCore.9",
+   "download": "https://dotnet.microsoft.com/download/dotnet/9.0",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
+  },
+  {
+   "id": "webview2",
+   "name": "WebView2 运行时",
+   "category": "sys",
+   "desc": "大量桌面应用依赖的内嵌网页运行时",
+   "winget": "Microsoft.EdgeWebView2Runtime",
+   "download": "https://developer.microsoft.com/microsoft-edge/webview2/",
+   "match": "",
+   "path": [],
+   "optional": false,
+   "custom": false,
+   "github": "",
+   "gh_asset": "",
+   "snap": {
+    "installed": false,
+    "version": "",
+    "available": "",
+    "via": ""
+   }
   }
  ],
  "envItems": [
