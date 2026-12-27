@@ -12,20 +12,8 @@ armory-core = { path = "../core" }
 eframe = { version = "0.31", features = ["android-native-activity"] }
 winit = "0.30"
 
-[package.metadata.android]
-package = "com.luoronghui.armory"
-apk_name = "Armory-android"
-resources = "res"
-build_targets = ["aarch64-linux-android", "x86_64-linux-android"]
+[target.'cfg(target_os = "android")'.dependencies]
+# 读取系统分享 Intent（ACTION_SEND / ACTION_VIEW）
+jni = "0.21"
 
-[package.metadata.android.sdk]
-min_sdk_version = 26
-target_sdk_version = 33
-
-[package.metadata.android.application]
-label = "藏器"
-icon = "@mipmap/ic_launcher"
-theme = "@android:style/Theme.DeviceDefault.NoActionBar"
-
-[[package.metadata.android.uses_permission]]
-name = "android.permission.INTERNET"
+# Android 打包（清单、MainActivity.java、签名）由 build-apk.ps1 完成，不再使用 cargo-apk 的 Cargo metadata。

@@ -193,6 +193,7 @@ version = "1.22.1"
 dependencies = [
  "armory-core",
  "eframe",
+ "jni 0.21.1",
  "winit",
 ]
 

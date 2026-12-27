@@ -18,6 +18,9 @@ pub extern "C" fn android_main(app: AndroidApp) {
         armory_core::util::set_default_downloads_dir(dir.join("Download"));
     }
 
+    // 读取系统分享 / 打开链接带来的文本，界面创建后会取走并自动解析
+    crate::store_shared_text(crate::init_share(&app));
+
     let options = eframe::NativeOptions {
         android_app: Some(app),
         viewport: egui::ViewportBuilder::default()

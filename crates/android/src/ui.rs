@@ -28,8 +28,17 @@ const ACCENT: Color32 = Color32::from_rgb(0xD9, 0x77, 0x06);
 enum Stage {
     Idle,
     Video(video::VideoResult),
-    Netdisk(yunx::Parsed),
+    Netdisk(Netdisk),
     Error(String),
+}
+
+/// 网盘 / 直链解析区域状态
+struct Netdisk {
+    parsed: yunx::Parsed,
+    loading: bool,
+    files: Vec<yunx::PanFile>,
+    ctx: Option<yunx::QuarkCtx>,
+    note: String,
 }
 
 enum ParseOutcome {
@@ -39,7 +48,7 @@ enum ParseOutcome {
 
 enum TaskResult {
     Running,
-    Done,
+    Done { published: Result<String, String> },
     Failed(String),
 }
 
@@ -63,9 +72,15 @@ pub struct ArmoryApp {
     parsing: bool,
     parse_tx: Sender<Result<ParseOutcome, String>>,
     parse_rx: Receiver<Result<ParseOutcome, String>>,
+    netdisk_tx: Sender<Result<(yunx::QuarkCtx, Vec<yunx::PanFile>), String>>,
+    netdisk_rx: Receiver<Result<(yunx::QuarkCtx, Vec<yunx::PanFile>), String>>,
     stage: Stage,
     tasks: Vec<DownloadTask>,
     next_id: u64,
+    /// 由系统分享 Intent 带入的文本，首帧自动触发解析
+    pending_auto_parse: bool,
+    /// 上次轮询系统分享 Intent 的时间（应用驻留后台时再次分享）
+    last_share_poll: Option<std::time::Instant>,
 }
 
 impl ArmoryApp {
@@ -74,14 +89,21 @@ impl ArmoryApp {
         load_fonts(ctx);
         install_style(ctx);
         let (parse_tx, parse_rx) = channel();
+        let (netdisk_tx, netdisk_rx) = channel();
+        let initial = crate::take_shared_text();
+        let pending_auto_parse = initial.is_some();
         Self {
-            input: String::new(),
+            input: initial.unwrap_or_default(),
             parsing: false,
             parse_tx,
             parse_rx,
+            netdisk_tx,
+            netdisk_rx,
             stage: Stage::Idle,
             tasks: Vec::new(),
             next_id: 1,
+            pending_auto_parse,
+            last_share_poll: None,
         }
     }
 
@@ -118,35 +140,91 @@ impl ArmoryApp {
         });
     }
 
-    fn poll_parse(&mut self) {
+    fn poll_parse(&mut self, ctx: &egui::Context) {
         while let Ok(msg) = self.parse_rx.try_recv() {
             self.parsing = false;
             self.stage = match msg {
                 Ok(ParseOutcome::Video(r)) => Stage::Video(r),
-                Ok(ParseOutcome::Netdisk(p)) => Stage::Netdisk(p),
+                Ok(ParseOutcome::Netdisk(p)) => self.begin_netdisk(ctx, p),
                 Err(e) => Stage::Error(e),
             };
         }
+        while let Ok(msg) = self.netdisk_rx.try_recv() {
+            if let Stage::Netdisk(n) = &mut self.stage {
+                n.loading = false;
+                match msg {
+                    Ok((c, files)) => {
+                        n.ctx = Some(c);
+                        n.files = files;
+                    }
+                    Err(e) => n.note = e,
+                }
+            }
+        }
     }
 
-    fn start_video_download(&mut self, ctx: &egui::Context, media: video::VideoMedia, title: &str) {
-        let dir = util::download_root().join("Video");
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            self.stage = Stage::Error(format!("无法创建下载目录：{}", e));
-            return;
+    /// 网盘链接进入解析区：夸克公开分享直接拉文件列表；直链 / GitHub 给下载按钮；其余给出说明
+    fn begin_netdisk(&mut self, ctx: &egui::Context, p: yunx::Parsed) -> Stage {
+        match p.platform {
+            yunx::Platform::Quark if !p.pwd_id.is_empty() => {
+                let tx = self.netdisk_tx.clone();
+                let pwd_id = p.pwd_id.clone();
+                let passcode = p.passcode.clone();
+                ctx.request_repaint();
+                std::thread::spawn(move || {
+                    let agent = yunx::browser_agent();
+                    let res = yunx::quark_list(&agent, &pwd_id, &passcode);
+                    let _ = tx.send(res);
+                });
+                Stage::Netdisk(Netdisk {
+                    parsed: p,
+                    loading: true,
+                    files: Vec::new(),
+                    ctx: None,
+                    note: String::new(),
+                })
+            }
+            yunx::Platform::Quark => Stage::Netdisk(Netdisk {
+                parsed: p,
+                loading: false,
+                files: Vec::new(),
+                ctx: None,
+                note: "不是有效的夸克分享链接（缺少 /s/<id>）".into(),
+            }),
+            yunx::Platform::Direct | yunx::Platform::GitHub => Stage::Netdisk(Netdisk {
+                parsed: p,
+                loading: false,
+                files: Vec::new(),
+                ctx: None,
+                note: String::new(),
+            }),
+            _ => {
+                let note = format!(
+                    "{}：Android 端暂未支持解析该网盘（需要账号登录或单独接口），可在对应 App 内下载。",
+                    p.platform.label()
+                );
+                Stage::Netdisk(Netdisk {
+                    parsed: p,
+                    loading: false,
+                    files: Vec::new(),
+                    ctx: None,
+                    note,
+                })
+            }
         }
-        let dest = dir.join(safe_file_name(&media.file_name));
+    }
+
+    /// 统一的后台下载任务：持 WakeLock → 下载 → 发布到系统「下载」目录（成功后删除应用目录副本）→ 释放 WakeLock
+    fn spawn_download<F>(&mut self, ctx: &egui::Context, label: String, dest: PathBuf, run: F)
+    where
+        F: FnOnce(&Arc<download::DlProgress>, &Arc<AtomicBool>) -> Result<(), String> + Send + 'static,
+    {
         if self.tasks.iter().any(|t| t.dest == dest && t.is_running()) {
             return;
         }
         let prog = download::DlProgress::new();
         let cancel = Arc::new(AtomicBool::new(false));
         let result = Arc::new(Mutex::new(TaskResult::Running));
-        let label = if media.quality.is_empty() {
-            title.to_string()
-        } else {
-            format!("{} · {}", title, media.quality)
-        };
         let id = self.next_id;
         self.next_id += 1;
         self.tasks.push(DownloadTask {
@@ -159,30 +237,124 @@ impl ArmoryApp {
         });
         ctx.request_repaint();
         std::thread::spawn(move || {
+            crate::wakelock_acquire();
+            let res = run(&prog, &cancel);
+            let outcome = match res {
+                Ok(()) => {
+                    let name = dest
+                        .file_name()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "download.bin".into());
+                    let published = crate::publish_to_downloads(&dest, &name);
+                    if published.is_ok() {
+                        let _ = std::fs::remove_file(&dest);
+                        let _ = std::fs::remove_file(format!("{}.shxmeta", dest.display()));
+                    }
+                    TaskResult::Done { published }
+                }
+                Err(e) => TaskResult::Failed(e),
+            };
+            crate::wakelock_release();
+            *result.lock().unwrap() = outcome;
+        });
+    }
+
+    fn start_video_download(&mut self, ctx: &egui::Context, media: video::VideoMedia, title: &str) {
+        let dir = util::download_root().join("Video");
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            self.stage = Stage::Error(format!("无法创建下载目录：{}", e));
+            return;
+        }
+        let dest = dir.join(safe_file_name(&media.file_name));
+        let label = if media.quality.is_empty() {
+            title.to_string()
+        } else {
+            format!("{} · {}", title, media.quality)
+        };
+        let dest_t = dest.clone();
+        self.spawn_download(ctx, label, dest, move |prog, cancel| {
             let opts = model::DownloadOpts::default();
-            let res = if media.is_hls {
-                video::download_hls(&media.url, &media.headers, &dest, &prog, &cancel, &opts)
+            if media.is_hls {
+                video::download_hls(&media.url, &media.headers, &dest_t, prog, cancel, &opts)
             } else {
                 let agent = download::new_agent();
                 let cands = download::candidates_for(&media.url, &[]);
-                yunx::download_resume_opts(&agent, &cands, &dest, 4, &prog, &cancel, &media.headers, &opts)
-            };
-            let mut g = result.lock().unwrap();
-            *g = match res {
-                Ok(()) => TaskResult::Done,
-                Err(e) => TaskResult::Failed(e),
-            };
+                yunx::download_resume_opts(&agent, &cands, &dest_t, 4, prog, cancel, &media.headers, &opts)
+            }
+        });
+    }
+
+    /// 夸克分享文件：后台取直链后下载（匿名直链可能被限制，失败原因会显示在任务里）
+    fn start_cloud_download(&mut self, ctx: &egui::Context, qctx: yunx::QuarkCtx, file: yunx::PanFile) {
+        let dir = util::download_root().join("Cloud");
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            self.stage = Stage::Error(format!("无法创建下载目录：{}", e));
+            return;
+        }
+        let dest = dir.join(safe_file_name(&file.name));
+        let label = format!("{} · {}", file.name, util::fmt_bytes(file.size));
+        let dest_t = dest.clone();
+        self.spawn_download(ctx, label, dest, move |prog, cancel| {
+            let agent = yunx::browser_agent();
+            let url = yunx::quark_download_url(&agent, &qctx, &file)?;
+            let dl_agent = download::new_agent();
+            let cands = download::candidates_for(&url, &[]);
+            let opts = model::DownloadOpts::default();
+            yunx::download_resume_opts(&dl_agent, &cands, &dest_t, 4, prog, cancel, &[], &opts)
+        });
+    }
+
+    /// 直链 / GitHub 链接下载
+    fn start_direct_download(&mut self, ctx: &egui::Context, url: String) {
+        let dir = util::download_root().join("Other");
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            self.stage = Stage::Error(format!("无法创建下载目录：{}", e));
+            return;
+        }
+        let raw = url
+            .split(&['?', '#'][..])
+            .next()
+            .unwrap_or(&url)
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("download.bin");
+        let name = percent_decode(raw);
+        let dest = dir.join(safe_file_name(&name));
+        let label = name.clone();
+        let dest_t = dest.clone();
+        self.spawn_download(ctx, label, dest, move |prog, cancel| {
+            let agent = download::new_agent();
+            let cands = download::candidates_for(&url, &[]);
+            let opts = model::DownloadOpts::default();
+            yunx::download_resume_opts(&agent, &cands, &dest_t, 4, prog, cancel, &[], &opts)
         });
     }
 }
 
 impl eframe::App for ArmoryApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.poll_parse();
+        if self.pending_auto_parse {
+            self.pending_auto_parse = false;
+            self.start_parse(ctx);
+        }
+        // 应用驻留后台时再次从系统分享进来：每 500ms 轮询一次 Activity Intent
+        let now = std::time::Instant::now();
+        if self.last_share_poll.map_or(true, |t| now.duration_since(t) >= Duration::from_millis(500)) {
+            self.last_share_poll = Some(now);
+            if let Some(text) = crate::poll_shared_text() {
+                self.input = text;
+                self.stage = Stage::Idle;
+                self.start_parse(ctx);
+            }
+        }
+        self.poll_parse(ctx);
 
         let mut want_parse = false;
         let mut want_clear = false;
         let mut want_video: Option<video::VideoMedia> = None;
+        let mut want_cloud: Option<(yunx::QuarkCtx, yunx::PanFile)> = None;
+        let mut want_direct: Option<String> = None;
         let mut want_cancel: Option<u64> = None;
         let mut want_remove: Option<u64> = None;
 
@@ -270,7 +442,8 @@ impl eframe::App for ArmoryApp {
                                     ui.label(RichText::new(e.as_str()).size(13.0).color(MUTED));
                                 });
                             }
-                            Stage::Netdisk(p) => {
+                            Stage::Netdisk(n) => {
+                                let p = &n.parsed;
                                 card(ui, |ui| {
                                     ui.horizontal(|ui| {
                                         ui.label(RichText::new(p.platform.label()).size(15.0).strong().color(TEXT));
@@ -279,17 +452,90 @@ impl eframe::App for ArmoryApp {
                                         }
                                     });
                                     ui.add_space(2.0);
-                                    ui.add(
-                                        egui::Label::new(RichText::new(&p.url).size(12.0).color(MUTED)).wrap(),
-                                    );
-                                    ui.add_space(4.0);
-                                    let note = if p.platform.embedded() {
-                                        "该平台解析需要登录或接口支持，Android 端将在后续版本接入网盘模块。"
-                                    } else {
-                                        "网盘账号登录与文件列表将在后续版本接入（需系统 WebView 登录）。"
-                                    };
-                                    ui.label(RichText::new(note).size(12.0).color(MUTED));
+                                    ui.add(egui::Label::new(RichText::new(&p.url).size(12.0).color(MUTED)).wrap());
                                 });
+                                ui.add_space(8.0);
+                                if matches!(p.platform, yunx::Platform::Direct | yunx::Platform::GitHub) {
+                                    card(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.vertical(|ui| {
+                                                ui.label(RichText::new("直链文件").size(13.0).strong().color(TEXT));
+                                                ui.label(RichText::new("点击右侧按钮开始下载").size(11.0).color(MUTED));
+                                            });
+                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                let b = egui::Button::new(RichText::new("下载").color(Color32::WHITE).strong())
+                                                    .fill(ACCENT)
+                                                    .stroke(Stroke::NONE)
+                                                    .corner_radius(CornerRadius::same(10));
+                                                if ui.add(b).clicked() {
+                                                    want_direct = Some(p.url.clone());
+                                                }
+                                            });
+                                        });
+                                    });
+                                } else if n.loading {
+                                    ui.horizontal(|ui| {
+                                        ui.spinner();
+                                        ui.label(RichText::new("正在读取网盘文件列表…").size(13.0).color(MUTED));
+                                    });
+                                } else if !n.note.is_empty() && n.files.is_empty() {
+                                    card(ui, |ui| {
+                                        ui.add(egui::Label::new(RichText::new(&n.note).size(13.0).color(MUTED)).wrap());
+                                    });
+                                } else {
+                                    ui.label(RichText::new(format!("文件（{}）", n.files.len())).size(13.0).strong().color(MUTED));
+                                    ui.add_space(4.0);
+                                    for f in &n.files {
+                                        card(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.vertical(|ui| {
+                                                    ui.add(
+                                                        egui::Label::new(RichText::new(&f.name).size(13.0).strong().color(TEXT))
+                                                            .wrap(),
+                                                    );
+                                                    let meta = if f.is_dir {
+                                                        if f.size > 0 {
+                                                            format!("文件夹 · {}", util::fmt_bytes(f.size))
+                                                        } else {
+                                                            "文件夹".to_string()
+                                                        }
+                                                    } else {
+                                                        util::fmt_bytes(f.size)
+                                                    };
+                                                    ui.label(RichText::new(meta).size(11.0).color(MUTED));
+                                                });
+                                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                    if f.is_dir {
+                                                        ui.label(RichText::new("目录").size(12.0).color(MUTED));
+                                                    } else if let Some(qc) = &n.ctx {
+                                                        let dest_name = safe_file_name(&f.name);
+                                                        let running = tasks
+                                                            .iter()
+                                                            .any(|t| t.is_running() && t.dest.ends_with(&dest_name));
+                                                        if running {
+                                                            ui.label(RichText::new("下载中").size(12.0).color(MUTED));
+                                                        } else {
+                                                            let b = egui::Button::new(
+                                                                RichText::new("下载").color(Color32::WHITE).strong(),
+                                                            )
+                                                            .fill(ACCENT)
+                                                            .stroke(Stroke::NONE)
+                                                            .corner_radius(CornerRadius::same(10));
+                                                            if ui.add(b).clicked() {
+                                                                want_cloud = Some((qc.clone(), f.clone()));
+                                                            }
+                                                        }
+                                                    }
+                                                });
+                                            });
+                                        });
+                                        ui.add_space(6.0);
+                                    }
+                                    if !n.note.is_empty() {
+                                        ui.add_space(4.0);
+                                        ui.add(egui::Label::new(RichText::new(&n.note).size(12.0).color(MUTED)).wrap());
+                                    }
+                                }
                             }
                             Stage::Video(r) => {
                                 card(ui, |ui| {
@@ -420,18 +666,46 @@ impl eframe::App for ArmoryApp {
                                             ui.add_space(3.0);
                                             ui.label(RichText::new(line).size(11.0).color(MUTED));
                                         }
-                                        TaskResult::Done => {
-                                            let sz = std::fs::metadata(&t.dest).map(|m| m.len()).unwrap_or(0);
-                                            ui.label(
-                                                RichText::new(format!("已完成 · {}", util::fmt_bytes(sz)))
+                                        TaskResult::Done { published } => match published {
+                                            Ok(_) => {
+                                                let name = t
+                                                    .dest
+                                                    .file_name()
+                                                    .map(|s| s.to_string_lossy().to_string())
+                                                    .unwrap_or_default();
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(format!("已完成 · 已保存到 系统「下载」/Armory/{}", name))
+                                                            .size(12.0)
+                                                            .color(ACCENT),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                            }
+                                            Err(e) => {
+                                                let sz = std::fs::metadata(&t.dest).map(|m| m.len()).unwrap_or(0);
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "已完成 · {}（保留在应用目录）",
+                                                        util::fmt_bytes(sz)
+                                                    ))
                                                     .size(12.0)
                                                     .color(ACCENT),
-                                            );
-                                        }
+                                                );
+                                                ui.add_space(2.0);
+                                                ui.add(egui::Label::new(RichText::new(e.as_str()).size(11.0).color(MUTED)).wrap());
+                                            }
+                                        },
                                         TaskResult::Failed(e) => {
+                                            let shown: String = e.chars().take(180).collect();
+                                            let shown = if e.chars().count() > 180 {
+                                                format!("{}…", shown)
+                                            } else {
+                                                shown
+                                            };
                                             ui.add(
                                                 egui::Label::new(
-                                                    RichText::new(format!("失败：{}", e)).size(12.0).color(MUTED),
+                                                    RichText::new(format!("失败：{}", shown)).size(12.0).color(MUTED),
                                                 )
                                                 .wrap(),
                                             );
@@ -444,7 +718,10 @@ impl eframe::App for ArmoryApp {
 
                         ui.add_space(8.0);
                         ui.label(
-                            RichText::new(format!("下载保存到：\n{}", util::download_root().display()))
+                            RichText::new(format!(
+                                "下载完成后自动保存到 系统「下载」/Armory\n临时目录：{}",
+                                util::download_root().display()
+                            ))
                                 .size(11.0)
                                 .color(MUTED),
                         );
@@ -468,6 +745,12 @@ impl eframe::App for ArmoryApp {
             };
             self.start_video_download(ctx, m, &title);
         }
+        if let Some((qc, f)) = want_cloud {
+            self.start_cloud_download(ctx, qc, f);
+        }
+        if let Some(u) = want_direct {
+            self.start_direct_download(ctx, u);
+        }
         if let Some(id) = want_cancel {
             if let Some(t) = self.tasks.iter().find(|t| t.id == id) {
                 t.cancel.store(true, Ordering::Relaxed);
@@ -477,8 +760,10 @@ impl eframe::App for ArmoryApp {
             self.tasks.retain(|t| t.id != id);
         }
 
-        // 有任务在跑或正在解析时持续刷新
-        let busy = self.parsing || self.tasks.iter().any(|t| t.is_running());
+        // 有任务在跑、正在解析或正在拉网盘文件列表时持续刷新
+        let busy = self.parsing
+            || self.tasks.iter().any(|t| t.is_running())
+            || matches!(&self.stage, Stage::Netdisk(n) if n.loading);
         if busy {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
@@ -554,6 +839,33 @@ fn progress_bar(ui: &mut egui::Ui, frac: f32, width: f32) {
         let r = egui::Rect::from_min_size(rect.min, Vec2::new(w, rect.height()));
         painter.rect_filled(r, CornerRadius::same(3), ACCENT);
     }
+}
+
+/// URL 百分号解码（用于从直链提取文件名）
+fn percent_decode(s: &str) -> String {
+    fn hex(c: u8) -> Option<u8> {
+        match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            b'A'..=b'F' => Some(c - b'A' + 10),
+            _ => None,
+        }
+    }
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push(h * 16 + l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// 把媒体文件名清洗成安全的单级文件名（去掉路径分隔符等）
