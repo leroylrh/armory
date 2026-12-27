@@ -2,7 +2,6 @@ use crate::util::{fmt_bytes, fmt_speed};
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::windows::fs::FileExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -351,9 +350,22 @@ pub fn probe_size(agent: &ureq::Agent, url: &str, headers: &[(String, String)]) 
     }
 }
 
+/// 指定偏移写入（Windows: `seek_write`，Unix/Android: `write_at`）
+#[cfg(windows)]
+fn write_at_offset(file: &File, buf: &[u8], offset: u64) -> std::io::Result<usize> {
+    use std::os::windows::fs::FileExt;
+    file.seek_write(buf, offset)
+}
+
+#[cfg(unix)]
+fn write_at_offset(file: &File, buf: &[u8], offset: u64) -> std::io::Result<usize> {
+    use std::os::unix::fs::FileExt;
+    file.write_at(buf, offset)
+}
+
 pub fn write_all_at(file: &File, mut buf: &[u8], mut offset: u64) -> std::io::Result<()> {
     while !buf.is_empty() {
-        let n = file.seek_write(buf, offset)?;
+        let n = write_at_offset(file, buf, offset)?;
         if n == 0 {
             return Err(std::io::Error::new(std::io::ErrorKind::WriteZero, "seek_write 返回 0"));
         }

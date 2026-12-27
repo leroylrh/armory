@@ -2241,7 +2241,7 @@ pub fn export_to_folder(folder: &Path, password: &str) -> Result<ExportSummary, 
         format: BUNDLE_FORMAT.into(),
         version: BUNDLE_VERSION,
         exported_at: now,
-        app_version: crate::ui::VERSION.to_string(),
+        app_version: crate::VERSION.to_string(),
         items,
     };
     let plain = serde_json::to_vec_pretty(&bundle).map_err(|e| format!("生成导出文件失败：{}", e))?;

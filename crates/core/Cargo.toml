@@ -1,0 +1,19 @@
+[package]
+name = "armory-core"
+version.workspace = true
+edition.workspace = true
+description = "Armory shared core: link parsing, downloads, netdisk drives, sync and Komi Store (platform independent)"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+regex = "1"
+ureq = { version = "2.12", default-features = false, features = ["tls", "gzip"] }
+open = "5"
+# 同步 / 导出加密：AES-256-GCM + PBKDF2-HMAC-SHA256 + 系统随机数
+ring = "0.17"
+base64 = "0.22"
+
+[target.'cfg(windows)'.dependencies]
+# 桌面端 util 的文件夹选择框 / 提权卸载入口（Android 端不编译）
+windows = { version = "0.58", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

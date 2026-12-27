@@ -2,22 +2,18 @@
 
 mod appicon;
 mod clipboard;
-mod download;
 mod drive;
 mod jobs;
-mod komi;
-mod model;
 mod selfupdate;
 mod state;
-mod sync;
 mod theme;
 mod ui;
-mod util;
-mod video;
 mod weblogin;
-mod yunx;
 #[cfg(windows)]
 mod winmenu;
+
+// 共享核心：保持与原先 `crate::xxx` 路径兼容，桌面模块无需改动引用
+pub use armory_core::{download, komi, model, sync, util, video, yunx};
 
 use eframe::egui;
 use std::io::Write;
@@ -185,7 +181,7 @@ fn run_selftest(args: &[String]) {
 
     log(format!("selftest start {}", util::now_full()));
     // 1) catalog
-    let cat: model::Catalog = match serde_json::from_str(include_str!("../assets/catalog.json")) {
+    let cat: model::Catalog = match serde_json::from_str(include_str!("../../../assets/catalog.json")) {
         Ok(c) => c,
         Err(e) => {
             log(format!("catalog parse FAILED: {}", e));

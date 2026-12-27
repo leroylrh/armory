@@ -4,7 +4,28 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// 移动端（Android）启动时注入的应用私有数据目录；桌面端不设置，沿用 %APPDATA%\SoftwareHub
+static APPDATA_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
+/// 移动端（Android）注入的默认下载目录（应用专属外部目录，无需存储权限）；桌面端不设置
+static DEFAULT_DOWNLOADS_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
+
+/// 覆盖应用数据目录（Android：应用私有 files 目录；桌面端不调用）
+pub fn set_appdata_dir(dir: PathBuf) {
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = APPDATA_OVERRIDE.set(dir);
+}
+
+/// 覆盖默认下载目录（Android：应用专属外部目录；桌面端不调用）
+pub fn set_default_downloads_dir(dir: PathBuf) {
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = DEFAULT_DOWNLOADS_OVERRIDE.set(dir);
+}
+
 pub fn appdata_dir() -> PathBuf {
+    if let Some(d) = APPDATA_OVERRIDE.get() {
+        let _ = std::fs::create_dir_all(d);
+        return d.clone();
+    }
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
@@ -34,8 +55,12 @@ pub fn custom_download_root() -> Option<PathBuf> {
     download_root_slot().read().ok().and_then(|g| g.clone())
 }
 
-/// 默认下载目录：%USERPROFILE%\Downloads（不存在时退回用户目录）
+/// 默认下载目录：%USERPROFILE%\Downloads（不存在时退回用户目录）；Android 端为启动时注入的应用专属目录
 pub fn default_downloads_dir() -> PathBuf {
+    if let Some(d) = DEFAULT_DOWNLOADS_OVERRIDE.get() {
+        let _ = std::fs::create_dir_all(d);
+        return d.clone();
+    }
     let base = std::env::var_os("USERPROFILE")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
