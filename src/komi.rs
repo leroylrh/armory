@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 pub const API: &str = "https://api.github.com";
+/// 原版 Komi Store 后台搜索索引（带安装包仓库索引）：搜索页优先用它，失败时再回退 GitHub Search
+pub const BACKEND: &str = "https://api.github-store.org/v1";
 
 /// 翻译错误前缀：MyMemory 今日免费额度耗尽（HTTP 429 + quota 警告）
 pub const QUOTA_MARK: &str = "额度已用完：";
@@ -111,6 +113,17 @@ impl FeedPlatform {
         }
     }
 
+    /// 后台搜索接口的平台参数；「全部」不传
+    pub fn slug(self) -> Option<&'static str> {
+        match self {
+            FeedPlatform::All => None,
+            FeedPlatform::Android => Some("android"),
+            FeedPlatform::Windows => Some("windows"),
+            FeedPlatform::Macos => Some("macos"),
+            FeedPlatform::Linux => Some("linux"),
+        }
+    }
+
     /// assets/plat_<key>.rgba（32×32 白色蒙版）的内嵌图标键；「全部」不带图标
     pub fn icon_key(self) -> Option<&'static str> {
         match self {
@@ -190,6 +203,8 @@ impl FeedCategory {
 }
 
 /// 侧栏平台 + 分类 + 搜索框 → GitHub Search 查询串（与 Komi Store 发现流一致：平台、分类均为单选并可叠加搜索）
+/// 注意：搜索框带关键词时界面改走 `keyword_search_page`（原版后台索引 + GitHub 整词兜底），
+/// 不再用这里的 `topic:` / `stars:>N` 叠加——那会把同名 fork 众多的关键词筛到只剩个位数。
 pub fn feed_query(platform: FeedPlatform, category: FeedCategory, query: &str) -> String {
     let mut parts: Vec<String> = Vec::new();
     let text = query.trim();
@@ -843,6 +858,120 @@ pub fn search_page(agent: &ureq::Agent, q: &str, token: &str, sort: &str, page: 
     Ok((out, has_more))
 }
 
+/// 关键词搜索的 GitHub 兜底查询串（复刻原版 Komi Store 搜索页）：
+/// 整词加引号只在名称 / 简介里匹配，包含 fork、不设星标门槛，也不叠加平台 topic / 分类词
+/// （否则像 Wireless-Device-Battery-Monitor-CN 这类 fork 众多的仓库会被筛到只剩 1 个）。
+pub fn keyword_query(query: &str) -> String {
+    let clean = query.trim().replace('"', " ");
+    let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("\"{}\" in:name,description archived:false fork:true", clean)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BackendRepo {
+    #[serde(default)]
+    full_name: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    html_url: String,
+    #[serde(default)]
+    stargazers_count: u64,
+    #[serde(default)]
+    language: Option<String>,
+    #[serde(default)]
+    topics: Option<Vec<String>>,
+    #[serde(default)]
+    pushed_at: Option<String>,
+    #[serde(default)]
+    latest_release_date: Option<String>,
+}
+
+/// 原版 Komi Store 后台索引搜索一页：平台按「有无该平台安装包」过滤（不是 GitHub topic），
+/// 同名的 fork / 多语言版本都会列出来
+fn backend_search_page(
+    agent: &ureq::Agent,
+    query: &str,
+    platform: FeedPlatform,
+    token: &str,
+    page: usize,
+    per_page: usize,
+) -> Result<(Vec<Repo>, bool), String> {
+    let offset = (page.max(1) - 1) * per_page;
+    let mut url = format!(
+        "{}/search?q={}&limit={}&offset={}",
+        BACKEND,
+        urlenc(query.trim()),
+        per_page,
+        offset
+    );
+    if let Some(slug) = platform.slug() {
+        url.push_str(&format!("&platform={}", slug));
+    }
+    let mut req = agent.get(&url).set("Accept", "application/json");
+    let t = token.trim();
+    if !t.is_empty() {
+        req = req.set("X-GitHub-Token", t);
+    }
+    let v = call_json(req)?;
+    let total = v.get("totalHits").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+    let items = v.get("items").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+    let mut out = Vec::new();
+    for it in items {
+        let Ok(raw) = serde_json::from_value::<BackendRepo>(it) else {
+            continue;
+        };
+        if raw.full_name.trim().is_empty() {
+            continue;
+        }
+        let pushed = raw
+            .pushed_at
+            .filter(|s| !s.trim().is_empty())
+            .or(raw.latest_release_date)
+            .unwrap_or_default();
+        out.push(Repo {
+            full_name: raw.full_name,
+            name: raw.name,
+            description: raw.description.unwrap_or_default().replace('\n', " "),
+            html_url: raw.html_url,
+            stars: raw.stargazers_count,
+            language: raw.language.unwrap_or_default(),
+            topics: raw.topics.unwrap_or_default(),
+            pushed_at: pushed,
+        });
+    }
+    let has_more = !out.is_empty() && offset + out.len() < total;
+    Ok((out, has_more))
+}
+
+/// 关键词搜索一页（复刻原版 Komi Store 搜索页）：
+/// 先走原版后台索引搜索，接口不可用时回退 GitHub Search 的整词查询。
+pub fn keyword_search_page(
+    agent: &ureq::Agent,
+    query: &str,
+    platform: FeedPlatform,
+    token: &str,
+    page: usize,
+) -> Result<(Vec<Repo>, bool), String> {
+    let page = page.max(1);
+    match backend_search_page(agent, query, platform, token, page, 24) {
+        Ok((repos, more)) => {
+            if repos.is_empty() && !more && page == 1 {
+                Err("没有搜到仓库，换个关键词或切换平台试试".into())
+            } else {
+                Ok((repos, more))
+            }
+        }
+        Err(_) => {
+            let q = keyword_query(query);
+            search_page(agent, &q, token, "stars", page)
+        }
+    }
+}
+
 /// 搜索仓库：q 已包含筛选条件（stars / topic / archived:false 等）；API 限流时回退到内置推荐
 pub fn search(agent: &ureq::Agent, q: &str, token: &str, sort: &str) -> Result<Vec<Repo>, String> {
     search_page(agent, q, token, sort, 1).map(|x| x.0)
@@ -1200,5 +1329,39 @@ pub fn fmt_stars(n: u64) -> String {
         format!("{:.1}k", n as f64 / 1000.0)
     } else {
         n.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 关键词搜索的兜底查询串必须整词加引号、包含 fork、且不叠加星标 / topic 门槛
+    #[test]
+    fn keyword_query_quotes_phrase_and_keeps_forks() {
+        let q = keyword_query("  Wireless-Device-Battery-Monitor-CN ");
+        assert_eq!(
+            q,
+            "\"Wireless-Device-Battery-Monitor-CN\" in:name,description archived:false fork:true"
+        );
+        assert!(!q.contains("stars:"));
+        assert!(!q.contains("topic:"));
+    }
+
+    /// 实网回归：该关键词在 Windows 平台应像原版 Komi Store 一样返回一批仓库并支持翻页
+    #[test]
+    #[ignore = "需要联网访问 api.github-store.org / api.github.com"]
+    fn live_keyword_search_lists_many_forks() {
+        let ag = agent();
+        let (repos, more) = keyword_search_page(&ag, "Wireless-Device-Battery-Monitor-CN", FeedPlatform::Windows, "", 1)
+            .expect("关键词搜索应返回结果");
+        eprintln!("count={} has_more={} first={}", repos.len(), more, repos[0].full_name);
+        assert!(repos.len() >= 10, "应像原版一样返回一批同名项目，实际 {}", repos.len());
+        assert!(more);
+        assert!(repos.iter().any(|r| r.full_name.contains("Wireless-Device-Battery-Monitor-CN")));
+        let (page2, _) = keyword_search_page(&ag, "Wireless-Device-Battery-Monitor-CN", FeedPlatform::Windows, "", 2)
+            .expect("第 2 页应返回结果");
+        assert!(!page2.is_empty());
+        assert!(page2.iter().all(|r| !repos.iter().any(|x| x.full_name == r.full_name)));
     }
 }

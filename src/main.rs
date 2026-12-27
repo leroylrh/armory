@@ -9,6 +9,7 @@ mod komi;
 mod model;
 mod selfupdate;
 mod state;
+mod sync;
 mod theme;
 mod ui;
 mod util;
@@ -306,6 +307,25 @@ fn run_selftest(args: &[String]) {
     log(format!("discover_extra: {} 条本机额外条目待自动加入（分类「自动发现」）", extras.len()));
     for r in extras.iter().take(20) {
         log(format!("  extra: {} | {} | ver={} avail={}", r.name, r.id, r.version, r.available));
+    }
+    let arp_extras = state::discover_extra_arp(&cat.entries, &scan.reg_apps, &scan.rows, &ignored);
+    log(format!(
+        "discover_extra_arp: {} 条注册表卸载项额外条目待自动加入（分类「自动发现」）",
+        arp_extras.len()
+    ));
+    for r in arp_extras.iter().take(40) {
+        log(format!("  arp-extra: {} | id={} | ver={}", r.name, r.id, r.version));
+    }
+    if let Some(first_arp) = arp_extras.first() {
+        let mut ig: std::collections::HashSet<String> = std::collections::HashSet::new();
+        ig.insert(first_arp.id.to_lowercase());
+        let after = state::discover_extra_arp(&cat.entries, &scan.reg_apps, &scan.rows, &ig);
+        log(format!(
+            "discover_extra_arp ignored self-check: ignore {} -> {} 条（期望 {} 条）",
+            first_arp.id,
+            after.len(),
+            arp_extras.len().saturating_sub(1)
+        ));
     }
     if let Some(first) = extras.first() {
         let mut ig: std::collections::HashSet<String> = std::collections::HashSet::new();

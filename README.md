@@ -16,7 +16,7 @@
 | 模块 | 说明 |
 | --- | --- |
 | 清单与检测 | 内置 `assets/catalog.json`（128 条，来自本机扫描：winget list + 注册表卸载项 + PATH/目录），运行时重新检测：winget 列表 → 注册表 `match` 正则 → `path` 目录存在 / PATH 命中 |
-| 重新扫描 · 自动发现 | 每次重新扫描（启动时、点「重新扫描」、任务完成后）后，把 `winget list` 里 **未被 128 条内置清单认领** 的本机额外软件（Id 形如 `Publisher.Package`，过滤 ARP 残渣/反斜杠脏名/更新补丁）自动加入清单，分类「自动发现」，标记 `auto:true` 写回 `%APPDATA%\SoftwareHub\custom.json`（本机首次实测 +28 条：Inno Setup、VC++ 各版本 Redistributable、UI.Xaml 运行时、Windows SDK…，其中部分还能直接「更新到 x.y.z」）。已新增的不会重复；自动发现条目卸载后重新扫描不到会自动移除，不再残留成「未安装」卡片；设置页可关闭该功能 |
+| 重新扫描 · 自动发现 | 每次重新扫描（启动时、点「重新扫描」、任务完成后）后，把 **未被 128 条内置清单认领** 的本机额外软件自动加入清单，分类「自动发现」，标记 `auto:true` 写回 `%APPDATA%\SoftwareHub\custom.json`。两个来源：① `winget list` 行（Id 形如 `Publisher.Package`，过滤 ARP 残渣/反斜杠脏名/更新补丁，本机首次实测 +28 条：Inno Setup、VC++ 各版本 Redistributable、UI.Xaml 运行时、Windows SDK…，其中部分还能直接「更新到 x.y.z」）；② 注册表卸载项（`registry_apps()` 里未被清单认领、winget list 也没有同名行的独立应用，如只写 HKCU 卸载项的 `Wireless-Device-Battery-Monitor-CN`：过滤更新补丁、`SystemComponent=1` 驱动/运行时子组件、名称含驱动/Driver 的条目、`Steam App <id>` 游戏项；生成的条目用 `match_re` 精确匹配 DisplayName 检测已安装，版本 / 图标 / 安装目录 / 卸载命令都走注册表字段，没有 winget Id）。已新增的不会重复；自动发现条目卸载后重新扫描不到会自动移除，不再残留成「未安装」卡片；删除的自动发现条目记入 `ignored`（winget 条目用 winget Id，注册表条目用条目 Id `auto-arp-*`）不再加回；设置页可关闭该功能 |
 | 分类与筛选 | 左侧：全部软件 / 可更新 / 已安装 / 待安装（可选）/ 环境配置 + 12 个分类；顶部实时搜索（名称、winget ID、描述） |
 | 一键操作 | 「一键更新 (N)」「一键安装缺失 (N)」按任务队列批量下发；单卡片支持 安装 / 更新 / 修复安装（`--force`）/ 官网 / GitHub / 加速下载 / 环境变量；已安装条目（内置 / 自定义 / 自动发现）提供 **打开目录**（在资源管理器中打开安装目录）与 **卸载**（确认后默认交给 Windows 系统卸载程序 / 系统「安装的应用」页面处理；设置里可开启「任务卸载」改为由任务队列执行 `winget uninstall`，失败自动改用注册表 `UninstallString` / 安装目录里的卸载程序），未安装的自定义条目才提供「删除」 |
 | GitHub 链接 + 加速 | 42 个条目附 GitHub 仓库链接（卡片上的 `GitHub` 按钮）；其中 14 个带 Release 资产正则，点「加速下载 / 多线程下载新版」→ 查最新 Release → 候选通道并发测速 → **多线程分块下载** → 自动启动安装器或打开下载目录 |
@@ -80,8 +80,11 @@ pwsh -File tools\release.ps1 -SkipPackage
 
 - 清单数据：编译时内嵌 `assets/catalog.json`（离线可用）。
 - 用户数据目录：`%APPDATA%\SoftwareHub\`
-  - `settings.json`：主题、并发、下载线程、镜像开关与列表、自动发现开关（`auto_discover`）、Gitee / GitHub 令牌、下载目录（`download_dir`）、失败重试次数（`retry_count`）、限速（`speed_limit_mbps`）、阻止休眠（`keep_awake`）、剪贴板检测（`clipboard_detect`）
+  - `settings.json`：主题、并发、下载线程、镜像开关与列表、自动发现开关（`auto_discover`）、Gitee / GitHub 令牌、下载目录（`download_dir`）、失败重试次数（`retry_count`）、限速（`speed_limit_mbps`）、阻止休眠（`keep_awake`）、剪贴板检测（`clipboard_detect`）、同步目标与加密密码（`sync_*`）
   - `custom.json`：自定义条目、自定义分类（含「自动发现」）、`ignored`（删除过的自动发现条目 winget id，重新扫描不再加回）
+  - `sync_state.json`：数据同步状态（按同步目标隔离，记录每个条目上次同步的内容哈希与远端 ETag / 内容标记；参考 Joplin 的 `sync_items` + 每题一个条目文件的增量同步模型）
+  - `sync_conflicts.json`：同步冲突归档（两边同时修改时保留远端为主，本机版本完整归档，最多 100 条）
+- 数据导出 / 导入与同步（设置 → 同步与备份）：范围包括本地发现的应用（自动发现条目 + 忽略名单）、Komi Store 收藏、YunX 收藏、云盘账号与视频账号（B 站 / 小红书 / Pixiv）Cookie。可导出为 `Armory-Sync-<时间戳>.json` 加密备份并合并导入；同步目标支持本地 / 同步盘文件夹与通用 WebDAV（Nextcloud / 坚果云 / ownCloud 等），每个条目一个文件（`items/<id-hash>.json`）、删除用墓碑传播、`.sync.lock` 互斥、启动后与每 10 分钟自动增量同步。**所有导出备份与远端条目均加密**（参考 Joplin 端到端加密：AES-256-GCM，PBKDF2-HMAC-SHA256 + 随机盐派生密钥，每条目随机 nonce + AAD 绑定文件名，目标 `info.json` 保存盐与密码校验密文）；加密密码保存在本机 `settings.json`，其它设备需填写同一密码，密码错误会明确报错且不会改动数据；目标中若已有旧版明文条目会拒绝混合同步。
 - 下载目录：默认 `%USERPROFILE%\Downloads\SoftwareHub\`（可在设置中修改，YunX 下载在其下 `YunX\`）
 - 环境变量写回位置：`HKCU\Environment`（用户级，新开终端生效）
 
@@ -139,6 +142,16 @@ src/util.rs      时间/字节格式化、路径归一化等小工具
 ## 更新记录
 
 > 按中位版本（`x.Y.z` 的 `Y`）分组，组内新版本在前。
+
+## v1.22.x
+
+### v1.22.0 加密同步与备份、密码显示切换、WebDAV 兼容修复
+
+- **同步与备份**（设置 → 同步与备份）：支持导出 / 导入备份，以及通过文件夹 / 同步盘或通用 WebDAV 多端增量同步；范围包括本地发现的应用与忽略名单、Komi Store 收藏、YunX 收藏、云盘 / 视频账号 Cookie
+- **端到端加密**：导出备份与远端条目均使用 AES-256-GCM 加密（PBKDF2-HMAC-SHA256 + 随机盐派生密钥，每条目随机 nonce + AAD 绑定文件名，目标 `info.json` 仅存盐与密码校验密文）；密码错误会明确报错且不改动数据
+- **密码显示切换**：加密密码与 WebDAV 应用密码输入框右侧新增眼睛按钮，可切换显示 / 隐藏密码
+- **WebDAV 兼容修复**：`MKCOL` 后用 `PROPFIND` 校验目录是否真实存在，对禁止根目录新建文件夹的 NAS 给出明确提示；修复测试连接成功时无可见提示的问题
+- **界面精简与对齐**：设置页文案精简，详细说明收进悬停提示；范围统计改为左右两列对齐；同步 / 测试连接结果固定在同步按钮下方显示
 
 ## v1.21.x
 

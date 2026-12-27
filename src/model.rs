@@ -42,6 +42,9 @@ pub struct Entry {
     /// 重新扫描时从 winget list 自动补充的本机条目（保存在 custom.json，分类 auto）
     #[serde(default)]
     pub auto: bool,
+    /// 通过同步 / 导入从其它设备或备份带来的自动发现条目：本机扫描不到时不自动移除
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub synced: bool,
     pub github: String,
     pub gh_asset: String,
     pub snap: Snap,
@@ -94,6 +97,9 @@ pub const DEFAULT_MIRRORS: &[&str] = &[
 
 fn d_true() -> bool {
     true
+}
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 fn d_threads() -> usize {
     8
@@ -184,6 +190,25 @@ pub struct Settings {
     /// 默认关闭，关闭时交给 Windows 系统卸载程序处理
     #[serde(default)]
     pub task_uninstall: bool,
+    /// 数据同步目标类型：folder（本地 / 同步盘文件夹）| webdav
+    #[serde(default)]
+    pub sync_kind: String,
+    /// folder 同步目标：文件夹路径
+    #[serde(default)]
+    pub sync_folder: String,
+    /// WebDAV 同步目标：地址 / 账号 / 应用密码（仅保存在本机 settings.json）
+    #[serde(default)]
+    pub sync_webdav_url: String,
+    #[serde(default)]
+    pub sync_webdav_user: String,
+    #[serde(default)]
+    pub sync_webdav_pass: String,
+    /// 同步 / 导出加密密码（AES-256-GCM；仅保存在本机 settings.json）
+    #[serde(default)]
+    pub sync_password: String,
+    /// 自动同步：启动后与定时间隔自动检查远端并同步（对齐 Joplin 的后台定时同步）
+    #[serde(default = "d_true")]
+    pub sync_auto: bool,
     #[serde(skip)]
     pub dirty: bool,
 }
@@ -209,6 +234,13 @@ impl Default for Settings {
             keep_awake: false,
             clipboard_detect: true,
             task_uninstall: false,
+            sync_kind: "folder".into(),
+            sync_folder: String::new(),
+            sync_webdav_url: String::new(),
+            sync_webdav_user: String::new(),
+            sync_webdav_pass: String::new(),
+            sync_password: String::new(),
+            sync_auto: true,
             dirty: false,
         }
     }

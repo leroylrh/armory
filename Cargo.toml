@@ -1,6 +1,6 @@
 [package]
 name = "software-hub"
-version = "1.21.30"
+version = "1.22.0"
 edition = "2021"
 description = "Armory (藏器) - local software inventory, one-click install/update"
 repository = "https://gitee.com/luoronghui/soft-manager"
@@ -21,6 +21,9 @@ ureq = { version = "2.12", default-features = false, features = ["tls", "gzip"] 
 open = "5"
 raw-window-handle = "0.6"
 image = { version = "0.25", default-features = false, features = ["png"] }
+# 同步 / 导出加密：AES-256-GCM + PBKDF2-HMAC-SHA256 + 系统随机数（ring 已作为 ureq 的传递依赖在锁文件中）
+ring = "0.17"
+base64 = "0.22"
 
 [target.'cfg(windows)'.dependencies]
 # 文件夹选择框（IFileOpenDialog）+ 云盘「网页登录」窗口所需的 Win32 窗口 API

@@ -7,6 +7,7 @@ use crate::model::*;
 use crate::selfupdate;
 use crate::yunx;
 use crate::state::{self, EnvStatus, ScanData};
+use crate::sync;
 use crate::theme::{self, Palette};
 use crate::util;
 use crate::video;
@@ -32,9 +33,11 @@ const PLAT_ICON_WINDOWS: &[u8] = include_bytes!("../assets/plat_windows.rgba");
 const PLAT_ICON_MACOS: &[u8] = include_bytes!("../assets/plat_macos.rgba");
 const PLAT_ICON_LINUX: &[u8] = include_bytes!("../assets/plat_linux.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.21.30";
+pub const VERSION: &str = "1.22.0";
 /// 自动检测更新的间隔（秒）：启动约 2 秒后首次检查，之后每 6 小时
 const AUTO_UPDATE_CHECK_SECS: u64 = 6 * 3600;
+/// 自动同步间隔（秒）：启动约 5 秒后首次同步，之后每 10 分钟检查一次远端变更
+const AUTO_SYNC_SECS: u64 = 600;
 
 /// 顶栏三大页签：本机软件 / Komi Store / YunX 下载
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -140,6 +143,7 @@ enum SettingsTab {
     Komi,
     Repo,
     Rescan,
+    Sync,
 }
 
 /// 「从 Gitee Release 检查新版」的状态机
@@ -589,6 +593,22 @@ pub struct App {
     /// 启动参数 `--no-clipboard`：演示 / 截图时关闭剪贴板检测（不写入设置）
     clipboard_disabled: bool,
 
+    // ---- 数据导出 / 导入与同步 ----
+    sync_rx: Option<Receiver<(sync::SyncConfig, Result<sync::SyncReport, String>)>>,
+    sync_test_rx: Option<Receiver<(sync::SyncConfig, Result<String, String>)>>,
+    sync_busy: bool,
+    /// 同步页密码框是否明文显示（眼睛按钮切换）
+    sync_password_visible: bool,
+    sync_webdav_pass_visible: bool,
+    /// 导出 / 导入结果提示文本（显示在导出区下方）
+    sync_notice: String,
+    /// 同步 / 测试连接结果提示（显示在同步按钮下方）
+    sync_run_notice: String,
+    /// 上次同步结果摘要
+    sync_last_text: String,
+    /// 下一次自动同步的时间点
+    next_auto_sync: Option<Instant>,
+
     ui_ctx: egui::Context,
 }
 
@@ -611,6 +631,66 @@ fn mono(text: impl Into<String>, size: f32, color: Color32) -> RichText {
 /// 与输入内容的常规字体明显区分，避免把示例文字误看成已填写的值。
 fn hint(text: impl Into<String>, pal: &Palette) -> RichText {
     RichText::new(text).size(13.0).color(pal.muted).family(FontFamily::Name("hint".into()))
+}
+
+/// 密码输入框右侧的眼睛按钮：点击切换显示 / 隐藏密码（纯绘制图标，不依赖 emoji 字体）
+fn eye_toggle_button(ui: &mut Ui, pal: &Palette, visible: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(34.0, 30.0), Sense::click());
+    let bg = if resp.hovered() { pal.panel_hover } else { pal.panel };
+    let border = if resp.hovered() { pal.border_strong } else { pal.border };
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(6), bg);
+    p.rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, border), egui::StrokeKind::Inside);
+    let c = rect.center();
+    let col = if visible { pal.text } else { pal.muted };
+    let rx = 7.5_f32;
+    let ry = 4.6_f32;
+    let mut poly = Vec::with_capacity(26);
+    for i in 0..=12 {
+        let t = -1.0 + 2.0 * i as f32 / 12.0;
+        poly.push(egui::pos2(c.x + t * rx, c.y - (1.0 - t * t).sqrt() * ry));
+    }
+    for i in (1..12).rev() {
+        let t = -1.0 + 2.0 * i as f32 / 12.0;
+        poly.push(egui::pos2(c.x + t * rx, c.y + (1.0 - t * t).sqrt() * ry));
+    }
+    p.add(egui::Shape::closed_line(poly, Stroke::new(1.3, col)));
+    p.circle_stroke(c, 2.3, Stroke::new(1.3, col));
+    p.circle_filled(c, 1.0, col);
+    if !visible {
+        p.line_segment(
+            [egui::pos2(c.x - 6.5, c.y + 5.5), egui::pos2(c.x + 6.5, c.y - 5.5)],
+            Stroke::new(1.5, col),
+        );
+    }
+    resp.on_hover_text(if visible { "隐藏密码" } else { "显示密码" })
+}
+
+/// 带显示/隐藏眼睛按钮的密码输入框；返回内容是否变更
+fn password_field_with_eye(
+    ui: &mut Ui,
+    pal: &Palette,
+    value: &mut String,
+    visible: &mut bool,
+    placeholder: &str,
+) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let w = (ui.available_width() - 34.0).max(120.0);
+        let r = ui.add(
+            egui::TextEdit::singleline(value)
+                .password(!*visible)
+                .hint_text(hint(placeholder, pal))
+                .desired_width(w),
+        );
+        changed = r.changed();
+        if eye_toggle_button(ui, pal, *visible).clicked() {
+            *visible = !*visible;
+            ui.ctx().request_repaint();
+        }
+    });
+    changed
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1112,9 +1192,19 @@ impl App {
             clipboard_suggest: None,
             clipboard_ignored: String::new(),
             clipboard_disabled: std::env::args().any(|a| a == "--no-clipboard"),
+            sync_rx: None,
+            sync_test_rx: None,
+            sync_busy: false,
+            sync_password_visible: false,
+            sync_webdav_pass_visible: false,
+            sync_notice: String::new(),
+            sync_run_notice: String::new(),
+            sync_last_text: String::new(),
+            next_auto_sync: None,
             ui_ctx: cc.egui_ctx.clone(),
         };
         app.rebuild_entries();
+        app.sync_last_text = sync::last_summary(&sync::SyncConfig::from_settings(&app.settings)).unwrap_or_default();
         // 剪贴板提示浮窗需要 egui 上下文：点击浮窗「打开」后唤醒界面线程
         crate::clipboard::popup_init(cc.egui_ctx.clone());
         crate::clipboard::monitor_start();
@@ -1751,7 +1841,7 @@ impl App {
             .custom
             .entries
             .iter()
-            .filter(|e| e.auto && !scan.snaps.get(&e.id).map(|s| s.installed).unwrap_or(false))
+            .filter(|e| e.auto && !e.synced && !scan.snaps.get(&e.id).map(|s| s.installed).unwrap_or(false))
             .map(|e| e.id.clone())
             .collect();
         if stale.is_empty() {
@@ -1762,7 +1852,7 @@ impl App {
         self.rebuild_entries();
     }
 
-    /// 重新扫描完成后：把本机 winget list 里未收录的软件自动加入清单（分类「自动发现」），写回 custom.json。
+    /// 重新扫描完成后：把本机 winget list 与注册表卸载项里未收录的软件自动加入清单（分类「自动发现」），写回 custom.json。
     /// 被用户删除过的条目记在 custom.ignored 里，不会再加回。
     fn absorb_discovered(&mut self) {
         if !self.settings.auto_discover {
@@ -1771,7 +1861,8 @@ impl App {
         let Some(scan) = self.scan.as_ref() else { return };
         let ignored: HashSet<String> = self.custom.ignored.iter().map(|s| s.to_lowercase()).collect();
         let extras = state::discover_extra(&self.entries, &scan.rows, &ignored);
-        if extras.is_empty() {
+        let arp_extras = state::discover_extra_arp(&self.entries, &scan.reg_apps, &scan.rows, &ignored);
+        if extras.is_empty() && arp_extras.is_empty() {
             return;
         }
         const AUTO_CAT: &str = "auto-discovered";
@@ -1780,7 +1871,7 @@ impl App {
                 id: AUTO_CAT.into(),
                 name: "自动发现".into(),
                 icon: "自".into(),
-                desc: "重新扫描时从 winget list 自动补充的本机额外条目".into(),
+                desc: "重新扫描时从 winget list 与注册表卸载项自动补充的本机额外条目".into(),
             });
         }
         let mut added = 0usize;
@@ -1811,6 +1902,37 @@ impl App {
                         version: r.version.clone(),
                         available: r.available.clone(),
                         via: "winget".into(),
+                    },
+                );
+            }
+            added += 1;
+        }
+        // 注册表卸载项自动发现（winget 没有官方 Id 的应用）：用 match_re 精确匹配 DisplayName 检测已安装
+        for r in &arp_extras {
+            if self.entries.iter().any(|e| e.id == r.id) {
+                continue;
+            }
+            self.custom.entries.push(Entry {
+                id: r.id.clone(),
+                name: r.name.clone(),
+                category: AUTO_CAT.into(),
+                desc: format!(
+                    "重新扫描自动发现 · 注册表卸载项 · 当前版本 {}",
+                    if r.version.is_empty() { "未知" } else { r.version.as_str() }
+                ),
+                match_re: regex::escape(&r.name),
+                custom: true,
+                auto: true,
+                ..Default::default()
+            });
+            if let Some(scan) = self.scan.as_mut() {
+                scan.snaps.insert(
+                    r.id.clone(),
+                    Snap {
+                        installed: true,
+                        version: r.version.clone(),
+                        available: String::new(),
+                        via: "registry".into(),
                     },
                 );
             }
@@ -2037,6 +2159,8 @@ impl App {
         if !komi_is_feed_tab(tab) {
             return;
         }
+        let kw = if tab == KOMI_TAB_RANK { String::new() } else { query.trim().to_string() };
+        let plat = self.komi_platform;
         let (q, sort, key) = self.komi_query_parts(tab, query);
         self.komi_key = key.clone();
         self.komi_feed = KomiFeed::Loading;
@@ -2049,7 +2173,12 @@ impl App {
         let ui = ctx.clone();
         std::thread::spawn(move || {
             let ag = komi::agent();
-            let res = komi::search_page(&ag, &q, &token, sort, 1);
+            // 发现流带关键词：走原版 Komi Store 的搜索链路（后台索引优先 + GitHub 整词兜底）
+            let res = if kw.is_empty() {
+                komi::search_page(&ag, &q, &token, sort, 1)
+            } else {
+                komi::keyword_search_page(&ag, &kw, plat, &token, 1)
+            };
             let _ = tx.send(KomiRes::Feed { key, res });
             ui.request_repaint();
         });
@@ -2061,6 +2190,8 @@ impl App {
             return;
         }
         let (tab, query) = (self.komi_tab, self.komi_query.clone());
+        let kw = if tab == KOMI_TAB_RANK { String::new() } else { query.trim().to_string() };
+        let plat = self.komi_platform;
         let (q, sort, key) = self.komi_query_parts(tab, query);
         let page = self.komi_page + 1;
         self.komi_more_loading = true;
@@ -2069,7 +2200,11 @@ impl App {
         let ui = ctx.clone();
         std::thread::spawn(move || {
             let ag = komi::agent();
-            let res = komi::search_page(&ag, &q, &token, sort, page);
+            let res = if kw.is_empty() {
+                komi::search_page(&ag, &q, &token, sort, page)
+            } else {
+                komi::keyword_search_page(&ag, &kw, plat, &token, page)
+            };
             let _ = tx.send(KomiRes::More { key, page, res });
             ui.request_repaint();
         });
@@ -3861,7 +3996,8 @@ impl App {
                             if q.is_empty() {
                                 format!("{} · {}", ptxt, ctxt)
                             } else {
-                                format!("搜索「{}」 · {} · {}", q, ptxt, ctxt)
+                                // 关键词搜索与原版一致：只按平台过滤，不叠加分类
+                                format!("搜索「{}」 · {}", q, ptxt)
                             }
                         }
                     };
@@ -4498,9 +4634,10 @@ impl App {
                             self.toast(format!("已还原默认条目：{}", e.name), ToastKind::Info);
                             self.rescan_flag.store(true, Ordering::Relaxed);
                         } else {
-                            if e.auto && !e.winget.is_empty() {
+                            if e.auto {
                                 // 删除过的自动发现条目记入忽略名单：下次重新扫描不再自动加回
-                                let wq = e.winget.to_lowercase();
+                                // （winget 自动发现用 winget id；注册表自动发现没有 winget id，用条目 id）
+                                let wq = if !e.winget.is_empty() { e.winget.to_lowercase() } else { e.id.to_lowercase() };
                                 if !self.custom.ignored.iter().any(|x| x.eq_ignore_ascii_case(&wq)) {
                                     self.custom.ignored.push(wq);
                                 }
@@ -6439,6 +6576,7 @@ impl App {
             optional: true,
             custom: true,
             auto: false,
+            synced: false,
             github: f.github.trim().to_string(),
             gh_asset: f.gh_asset.trim().to_string(),
             snap: Snap::default(),
@@ -6546,12 +6684,13 @@ impl App {
                         ui.set_height(body_h - 16.0);
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 4.0;
-                            let tabs: [(SettingsTab, &str, &str); 5] = [
+                            let tabs: [(SettingsTab, &str, &str); 6] = [
                                 (SettingsTab::Appearance, "外", "外观与行为"),
                                 (SettingsTab::Download, "下", "下载与网络"),
                                 (SettingsTab::Komi, "K", "Komi 商店"),
                                 (SettingsTab::Repo, "新", "更新与项目"),
                                 (SettingsTab::Rescan, "扫", "本机扫描"),
+                                (SettingsTab::Sync, "同", "同步与备份"),
                             ];
                             let has_new = self.update_state.newer().is_some();
                             for (tab, icon, title) in tabs {
@@ -6581,6 +6720,7 @@ impl App {
                                 SettingsTab::Komi => self.settings_tab_komi(ui, &pal),
                                 SettingsTab::Repo => self.settings_tab_repo(ctx, ui, &pal),
                                 SettingsTab::Rescan => self.settings_tab_rescan(ui, &pal),
+                                SettingsTab::Sync => self.settings_tab_sync(ctx, ui, &pal),
                             }
                         });
                     });
@@ -6656,6 +6796,7 @@ impl App {
             self.refresh_theme(ctx);
             self.settings_open = false;
             self.toast("设置已保存", ToastKind::Ok);
+            self.next_auto_sync = None;
             // 刚打开「自动检测更新」：稍候立刻检查一次
             if !auto_was && self.settings.auto_check_update {
                 self.next_auto_check = Some(Instant::now() + Duration::from_millis(400));
@@ -6673,6 +6814,7 @@ impl App {
             self.refresh_theme(ctx);
             self.settings_backup = self.settings.clone();
             self.toast("更改已应用", ToastKind::Ok);
+            self.next_auto_sync = None;
             if !auto_was && self.settings.auto_check_update {
                 self.next_auto_check = Some(Instant::now() + Duration::from_millis(400));
             }
@@ -7239,7 +7381,7 @@ impl App {
                 ui,
                 pal,
                 "自动新增本机额外条目",
-                "将 winget list 未收录的软件加入「自动发现」",
+                "将 winget list 与注册表卸载项未收录的软件加入「自动发现」",
                 |ui| toggle_switch(ui, pal, &mut self.settings.auto_discover),
             ) {
                 self.settings.dirty = true;
@@ -7281,6 +7423,294 @@ impl App {
                 });
             });
         });
+    }
+
+    // ---------- 设置 · 页签：同步与备份 ----------
+    fn settings_tab_sync(&mut self, ctx: &egui::Context, ui: &mut Ui, pal: &Palette) {
+        let auto_apps = self.custom.entries.iter().filter(|e| e.auto).count();
+        let ignored = self.custom.ignored.len();
+        let komi_n = self.komi_file.favorites.len();
+        let fav_n = self.yunx_favs.len();
+        let cookie_n: usize = self.pan_login.accounts.values().map(|v| v.len()).sum();
+
+        section_title(ui, pal, "同步与导出范围");
+        settings_card(ui, pal, |ui| {
+            for (name, n) in [
+                ("本地发现的应用", auto_apps),
+                ("忽略名单", ignored),
+                ("Komi Store 收藏", komi_n),
+                ("YunX 收藏", fav_n),
+                ("Cookie 账号", cookie_n),
+            ] {
+                ui.horizontal(|ui| {
+                    let row_h = 24.0;
+                    let avail = ui.available_width();
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(avail - 56.0, row_h),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.label(bold(name, 13.5, pal.text));
+                        },
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        pill(ui, &format!("{}", n), pal.accent_bg, pal.accent);
+                    });
+                });
+                ui.add_space(2.0);
+            }
+        });
+
+        section_title(ui, pal, "加密密码");
+        settings_card(ui, pal, |ui| {
+            if password_field_with_eye(
+                ui,
+                pal,
+                &mut self.settings.sync_password,
+                &mut self.sync_password_visible,
+                "设置加密密码（导出与同步必填）",
+            ) {
+                self.settings.dirty = true;
+            }
+            ui.add_space(4.0);
+            ui.label(reg("备份与同步均加密保存；其它设备需填写同一密码。", 11.0, pal.muted))
+                .on_hover_text("密码仅保存在本机 settings.json；忘记密码将无法恢复备份或远端数据。已有目标更换密码前需清空目标目录。");
+        });
+
+        section_title(ui, pal, "导出 / 导入");
+        settings_card(ui, pal, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if button_w(ui, pal, "导出到文件夹…", Btn::Primary, 126.0)
+                    .on_hover_text("选择保存目录，导出上述四类数据的加密 JSON 备份（使用上方加密密码，文件名自动带时间戳）")
+                    .clicked()
+                {
+                    if self.settings.sync_password.trim().is_empty() {
+                        self.toast("请先在上方「加密密码」中设置密码，再导出备份", ToastKind::Err);
+                    } else {
+                        let start = {
+                            let f = util::expand_vars(&self.settings.sync_folder.trim().trim_matches('"'));
+                            if !f.is_empty() && std::path::Path::new(&f).exists() {
+                                std::path::PathBuf::from(f)
+                            } else {
+                                util::downloads_dir()
+                            }
+                        };
+                        if let Some(dir) = util::pick_folder(Some(&start), "选择备份导出文件夹") {
+                            match sync::export_to_folder(&dir, &self.settings.sync_password) {
+                                Ok(sum) => self.sync_notice = sum.summary(),
+                                Err(e) => self.toast(format!("导出失败：{}", e), ToastKind::Err),
+                            }
+                        }
+                    }
+                }
+                if button_w(ui, pal, "导入备份文件…", Btn::Soft, 126.0)
+                    .on_hover_text("选择之前导出的加密 JSON 备份，用上方加密密码解密后与当前数据合并（新增缺失项，同一条目以备份内容为准）")
+                    .clicked()
+                {
+                    if self.settings.sync_password.trim().is_empty() {
+                        self.toast("请先在上方「加密密码」中填写导出该备份时使用的密码，再导入", ToastKind::Err);
+                    } else {
+                        let start = util::downloads_dir();
+                        if let Some(file) = util::pick_file(Some(&start), "选择要导入的藏器备份文件") {
+                            match sync::import_file(&file, &self.settings.sync_password) {
+                                Ok(rep) => {
+                                    self.reload_after_sync();
+                                    self.sync_notice = rep.summary();
+                                }
+                                Err(e) => self.toast(format!("导入失败：{}", e), ToastKind::Err),
+                            }
+                        }
+                    }
+                }
+                let cf = sync::conflicts_file();
+                if cf.exists() && button_w(ui, pal, "查看冲突归档", Btn::Ghost, 106.0).clicked() {
+                    let _ = open::that(&cf);
+                }
+            });
+            if !self.sync_notice.is_empty() {
+                ui.add_space(2.0);
+                ui.add(egui::Label::new(reg(self.sync_notice.clone(), 12.0, pal.text2)).wrap());
+            }
+        });
+
+        section_title(ui, pal, "同步目标");
+        settings_card(ui, pal, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if seg_button(ui, pal, "文件夹 / 同步盘", !self.settings.sync_kind.eq_ignore_ascii_case("webdav"), 150.0)
+                    && self.settings.sync_kind.eq_ignore_ascii_case("webdav")
+                {
+                    self.settings.sync_kind = "folder".into();
+                    self.settings.dirty = true;
+                }
+                if seg_button(ui, pal, "WebDAV", self.settings.sync_kind.eq_ignore_ascii_case("webdav"), 110.0)
+                    && !self.settings.sync_kind.eq_ignore_ascii_case("webdav")
+                {
+                    self.settings.sync_kind = "webdav".into();
+                    self.settings.dirty = true;
+                }
+            });
+            ui.add_space(6.0);
+            if self.settings.sync_kind.eq_ignore_ascii_case("webdav") {
+                ui.label(reg("WebDAV 地址", 12.0, pal.muted));
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.settings.sync_webdav_url)
+                        .hint_text(hint("https://dav.example.com/dav/ArmorySync", pal))
+                        .desired_width(f32::INFINITY),
+                );
+                if r.changed() {
+                    self.settings.dirty = true;
+                }
+                ui.add_space(4.0);
+                ui.label(reg("账号", 12.0, pal.muted));
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.settings.sync_webdav_user)
+                        .hint_text(hint("WebDAV 用户名 / 邮箱", pal))
+                        .desired_width(f32::INFINITY),
+                );
+                if r.changed() {
+                    self.settings.dirty = true;
+                }
+                ui.add_space(4.0);
+                ui.label(reg("应用密码", 12.0, pal.muted));
+                if password_field_with_eye(
+                    ui,
+                    pal,
+                    &mut self.settings.sync_webdav_pass,
+                    &mut self.sync_webdav_pass_visible,
+                    "WebDAV 应用密码",
+                ) {
+                    self.settings.dirty = true;
+                }
+            } else {
+                ui.label(reg("同步文件夹", 12.0, pal.muted));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut self.settings.sync_folder)
+                            .hint_text(hint("例如 D:\\ArmorySync", pal))
+                            .desired_width((ui.available_width() - 112.0).max(160.0)),
+                    );
+                    if r.changed() {
+                        self.settings.dirty = true;
+                    }
+                    if button_w(ui, pal, "选择文件夹…", Btn::Soft, 104.0).clicked() {
+                        let start = {
+                            let f = util::expand_vars(&self.settings.sync_folder.trim().trim_matches('"'));
+                            if !f.is_empty() && std::path::Path::new(&f).exists() {
+                                std::path::PathBuf::from(f)
+                            } else {
+                                util::downloads_dir()
+                            }
+                        };
+                        if let Some(p) = util::pick_folder(Some(&start), "选择同步文件夹") {
+                            self.settings.sync_folder = p.to_string_lossy().to_string();
+                            self.settings.dirty = true;
+                        }
+                    }
+                });
+            }
+        });
+
+        section_title(ui, pal, "同步");
+        settings_card(ui, pal, |ui| {
+            if setting_row(
+                ui,
+                pal,
+                "自动同步",
+                "启动后自动同步一次，之后每 10 分钟增量检查",
+                |ui| toggle_switch(ui, pal, &mut self.settings.sync_auto),
+            ) {
+                self.settings.dirty = true;
+            }
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let busy = self.sync_busy;
+                let label = if busy { "正在同步…" } else { "立即同步" };
+                let b = ui.add_enabled_ui(!busy, |ui| button_w(ui, pal, label, Btn::Primary, 104.0)).inner;
+                if b.clicked() {
+                    self.start_sync(ctx);
+                }
+                let t = ui.add_enabled_ui(!busy, |ui| button_w(ui, pal, "测试连接", Btn::Soft, 96.0)).inner;
+                if t.clicked() {
+                    self.start_sync_test(ctx);
+                }
+                if busy {
+                    pill(ui, "同步中", pal.sky_bg, pal.sky);
+                }
+            });
+            ui.add_space(2.0);
+            if !self.sync_run_notice.is_empty() {
+                ui.add(egui::Label::new(reg(self.sync_run_notice.clone(), 12.0, pal.text2)).wrap());
+                ui.add_space(2.0);
+            }
+            if self.sync_last_text.is_empty() {
+                ui.label(reg("尚未同步", 11.5, pal.muted)).on_hover_text(
+                    "同步内容：本地发现的应用与忽略名单、Komi Store 收藏、YunX 收藏、云盘 / 视频账号 Cookie。\n冲突时以远端为主，本机版本归档到 sync_conflicts.json；目标中的条目均加密保存。",
+                );
+            } else {
+                ui.label(reg(self.sync_last_text.clone(), 11.5, pal.text2));
+            }
+        });
+    }
+
+    /// 后台同步：从磁盘读取本地数据 → 与目标对比 → 上传 / 下载 / 写回本地数据文件
+    fn start_sync(&mut self, ctx: &egui::Context) {
+        if self.sync_busy {
+            return;
+        }
+        let cfg = sync::SyncConfig::from_settings(&self.settings);
+        if let Err(e) = cfg.validate() {
+            self.toast(format!("无法同步：{}", e), ToastKind::Err);
+            return;
+        }
+        self.sync_busy = true;
+        self.sync_run_notice.clear();
+        let (tx, rx) = channel();
+        self.sync_rx = Some(rx);
+        let ui_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let res = sync::sync_now(&cfg);
+            let _ = tx.send((cfg, res));
+            ui_ctx.request_repaint();
+        });
+    }
+
+    fn start_sync_test(&mut self, ctx: &egui::Context) {
+        if self.sync_busy {
+            return;
+        }
+        let cfg = sync::SyncConfig::from_settings(&self.settings);
+        if let Err(e) = cfg.validate() {
+            self.toast(format!("无法测试连接：{}", e), ToastKind::Err);
+            return;
+        }
+        self.sync_run_notice = "正在测试连接…".into();
+        let (tx, rx) = channel();
+        self.sync_test_rx = Some(rx);
+        let ui_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let res = sync::test_target(&cfg);
+            let _ = tx.send((cfg, res));
+            ui_ctx.request_repaint();
+        });
+    }
+
+    /// 同步 / 导入后重新载入内存中的四类数据，并刷新界面依赖的状态
+    fn reload_after_sync(&mut self) {
+        if let Ok(s) = std::fs::read_to_string(util::appdata_dir().join("custom.json")) {
+            if let Ok(c) = serde_json::from_str::<CustomFile>(&s) {
+                self.custom = c;
+                self.rebuild_entries();
+            }
+        }
+        self.komi_file = komi::load();
+        self.yunx_favs = yunx::load_favs();
+        self.pan_login = yunx::load_login();
+        self.video_cookie_bilibili = self.pan_login.get(video::COOKIE_BILIBILI);
+        self.video_cookie_xhs = self.pan_login.get(video::COOKIE_XHS);
+        self.video_cookie_pixiv = self.pan_login.get(video::COOKIE_PIXIV);
     }
 
     // ------------------------------------------------------------------ 发现新版本
@@ -11398,6 +11828,53 @@ impl eframe::App for App {
             }
         } else {
             self.next_auto_check = None;
+        }
+        // 3.56) 数据同步：后台结果 + 自动同步（启动约 5 秒后一次，之后每 10 分钟）
+        let sync_res = self.sync_rx.as_ref().and_then(|rx| rx.try_recv().ok());
+        if let Some((cfg, res)) = sync_res {
+            self.sync_rx = None;
+            self.sync_busy = false;
+            self.reload_after_sync();
+            self.sync_last_text = sync::last_summary(&cfg).unwrap_or_default();
+            match res {
+                Ok(rep) => {
+                    self.sync_run_notice = format!("同步完成：{}", rep.summary());
+                }
+                Err(e) => {
+                    self.toast(e, ToastKind::Err);
+                }
+            }
+        }
+        let test_res = self.sync_test_rx.as_ref().and_then(|rx| rx.try_recv().ok());
+        if let Some((_cfg, res)) = test_res {
+            self.sync_test_rx = None;
+            match res {
+                Ok(msg) => {
+                    self.toast(msg.clone(), ToastKind::Ok);
+                    self.sync_run_notice = msg;
+                }
+                Err(e) => {
+                    self.sync_run_notice = format!("连接失败：{}", e);
+                    self.toast(format!("同步目标连接失败：{}", e), ToastKind::Err);
+                }
+            }
+        }
+        let auto_sync_cfg = sync::SyncConfig::from_settings(&self.settings);
+        if self.settings.sync_auto && auto_sync_cfg.is_configured() {
+            let now = Instant::now();
+            let due = match self.next_auto_sync {
+                None => {
+                    self.next_auto_sync = Some(now + Duration::from_secs(5));
+                    false
+                }
+                Some(t) => now >= t,
+            };
+            if due && !self.sync_busy && !self.settings_open {
+                self.next_auto_sync = Some(now + Duration::from_secs(AUTO_SYNC_SECS));
+                self.start_sync(ctx);
+            }
+        } else {
+            self.next_auto_sync = None;
         }
         // 3.55) Komi Store 卡片图标（GitHub 头像）下载结果
         while let Ok((owner, res)) = self.komi_icon_rx.try_recv() {

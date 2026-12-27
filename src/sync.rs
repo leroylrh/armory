@@ -1,0 +1,2996 @@
+//! 数据导出 / 导入与多端同步（参考 Joplin 的同步模型）
+//!
+//! 设计要点（对齐 Joplin synchronisation 的核心思路）：
+//! - 离线优先：本地数据是唯一事实来源，同步目标只是“每个条目一个文件”的扁平存储
+//!   （`info.json` + `items/<id-hash>.json` + `.sync.lock`）。
+//! - 每个可同步对象是一条独立的 `SyncItem`（id / kind / updated_time / deleted / payload），
+//!   删除以墓碑（`deleted = true`）记录并上传，确保删除能传播到其它设备且不会被旧副本复活。
+//! - 每个同步目标单独保存一份同步状态 `sync_state.json`（对齐 Joplin 的 `sync_items` 表）：
+//!   记录上次同步时每个条目的内容哈希与远端标记（ETag / mtime+size），
+//!   用来判断“本地改了 / 远端改了 / 两边都改了”。
+//! - 增量同步：只下载远端标记发生变化的条目；本地与远端内容一致时不做任何传输。
+//! - 冲突处理：同一 id 两边都改且内容不同时，以远端为主写入本地，本机版本完整归档到
+//!   `sync_conflicts.json`（不丢数据）；“改 vs 删”优先保留有内容的一侧。
+//! - 同步目标：本地 / 同步盘文件夹，或通用 WebDAV（Nextcloud、坚果云、ownCloud 等）。
+//! - 数据范围：本地发现的应用（含忽略名单）、Komi Store 收藏、YunX 收藏、云盘 / 视频账号 Cookie。
+
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine as _;
+use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
+use ring::pbkdf2;
+use ring::rand::{SecureRandom, SystemRandom};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs;
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::model::{CustomFile, Entry, Settings};
+use crate::yunx::{FavItem, PanAccount, PanLogin};
+
+pub const BUNDLE_FORMAT: &str = "armory-sync-bundle";
+pub const BUNDLE_VERSION: u32 = 1;
+const REMOTE_FORMAT: &str = "armory-sync";
+/// 加密导出文件的格式标识（外层信封）
+pub const EXPORT_FORMAT: &str = "armory-sync-export";
+const EXPORT_VERSION: u32 = 1;
+/// 同步目标中单个条目密文文件的格式标识
+const ENC_ITEM_FORMAT: &str = "armory-sync-enc";
+const ENC_ITEM_VERSION: u32 = 1;
+const KDF_NAME: &str = "pbkdf2-hmac-sha256";
+const KDF_ITERATIONS: u32 = 120_000;
+const KDF_ITER_MIN: u32 = 1_000;
+const KDF_ITER_MAX: u32 = 5_000_000;
+const SALT_LEN: usize = 16;
+const KEY_LEN: usize = 32;
+const EXPORT_AAD: &str = "armory-sync-export-v1";
+const KEYCHECK_AAD: &str = "armory-sync-keycheck-v1";
+const KEYCHECK_PLAIN: &[u8] = b"armory-sync-key-check";
+const ITEM_AAD_PREFIX: &str = "armory-sync-item-v1:";
+
+// ---------------------------------------------------------------------------
+// 加密（参考 Joplin 端到端加密：密钥由用户密码 + 随机盐经 KDF 派生，条目逐条 AEAD 加密）
+// ---------------------------------------------------------------------------
+
+/// 由密码 + 盐派生的 AES-256-GCM 密钥（PBKDF2-HMAC-SHA256）
+#[derive(Clone)]
+struct Cipher {
+    key: [u8; KEY_LEN],
+}
+
+impl Cipher {
+    fn derive(password: &str, salt: &[u8], iterations: u32) -> Result<Self, String> {
+        if iterations < KDF_ITER_MIN || iterations > KDF_ITER_MAX {
+            return Err("加密参数异常（KDF 迭代次数超出允许范围）".into());
+        }
+        let mut key = [0u8; KEY_LEN];
+        pbkdf2::derive(
+            pbkdf2::PBKDF2_HMAC_SHA256,
+            NonZeroU32::new(iterations).unwrap(),
+            salt,
+            password.as_bytes(),
+            &mut key,
+        );
+        Ok(Cipher { key })
+    }
+
+    fn new_salt() -> Result<[u8; SALT_LEN], String> {
+        let mut salt = [0u8; SALT_LEN];
+        SystemRandom::new()
+            .fill(&mut salt)
+            .map_err(|_| "系统随机数生成失败".to_string())?;
+        Ok(salt)
+    }
+
+    /// 每次加密都使用新的随机 12 字节 nonce，附 AEAD 认证标签；返回 (nonce_b64, data_b64)
+    fn seal(&self, aad: &str, plaintext: &[u8]) -> Result<(String, String), String> {
+        let mut nonce_bytes = [0u8; NONCE_LEN];
+        SystemRandom::new()
+            .fill(&mut nonce_bytes)
+            .map_err(|_| "系统随机数生成失败".to_string())?;
+        let unbound = UnboundKey::new(&AES_256_GCM, &self.key).map_err(|_| "初始化加密失败".to_string())?;
+        let key = LessSafeKey::new(unbound);
+        let mut buf = plaintext.to_vec();
+        key.seal_in_place_append_tag(
+            Nonce::assume_unique_for_key(nonce_bytes),
+            Aad::from(aad.as_bytes()),
+            &mut buf,
+        )
+        .map_err(|_| "加密失败".to_string())?;
+        Ok((B64.encode(nonce_bytes), B64.encode(&buf)))
+    }
+
+    /// 解密并校验 AAD / 认证标签；密码错误或数据被改动时返回统一的友好错误
+    fn open(&self, aad: &str, nonce_b64: &str, data_b64: &str) -> Result<Vec<u8>, String> {
+        let nonce_vec = B64
+            .decode(nonce_b64.trim())
+            .map_err(|_| "密文格式错误（nonce）".to_string())?;
+        if nonce_vec.len() != NONCE_LEN {
+            return Err("密文格式错误（nonce 长度）".into());
+        }
+        let mut nonce_bytes = [0u8; NONCE_LEN];
+        nonce_bytes.copy_from_slice(&nonce_vec);
+        let mut buf = B64
+            .decode(data_b64.trim())
+            .map_err(|_| "密文格式错误（data）".to_string())?;
+        let unbound = UnboundKey::new(&AES_256_GCM, &self.key).map_err(|_| "初始化解密失败".to_string())?;
+        let key = LessSafeKey::new(unbound);
+        let plain = key
+            .open_in_place(
+                Nonce::assume_unique_for_key(nonce_bytes),
+                Aad::from(aad.as_bytes()),
+                &mut buf,
+            )
+            .map_err(|_| "解密失败：密码不正确或数据已损坏".to_string())?;
+        Ok(plain.to_vec())
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct EncEnvelope {
+    format: String,
+    v: u32,
+    nonce: String,
+    data: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct ExportEnvelope {
+    format: String,
+    v: u32,
+    kdf: String,
+    iterations: u32,
+    salt: String,
+    nonce: String,
+    data: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct RemoteE2ee {
+    enabled: bool,
+    kdf: String,
+    iterations: u32,
+    salt: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct KeyCheck {
+    nonce: String,
+    data: String,
+}
+
+/// 同步目标根目录的 `info.json`：记录格式版本与加密参数（盐 / KDF 迭代次数 / 密码校验密文）
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct RemoteInfo {
+    format: String,
+    version: u32,
+    created_by: String,
+    e2ee: Option<RemoteE2ee>,
+    key_check: Option<KeyCheck>,
+}
+
+fn item_aad(file: &str) -> String {
+    format!("{}{}", ITEM_AAD_PREFIX, file)
+}
+
+/// 将单个同步条目序列化后加密为信封 JSON（AAD 绑定文件名，防止条目被调包）
+fn encrypt_item(cipher: &Cipher, file: &str, item: &SyncItem) -> Result<String, String> {
+    let plain = serde_json::to_string(item).map_err(|e| e.to_string())?;
+    let (nonce, data) = cipher.seal(&item_aad(file), plain.as_bytes())?;
+    let env = EncEnvelope {
+        format: ENC_ITEM_FORMAT.into(),
+        v: ENC_ITEM_VERSION,
+        nonce,
+        data,
+    };
+    serde_json::to_string(&env).map_err(|e| e.to_string())
+}
+
+/// 解密远端条目信封；遇到旧版明文条目直接报错，避免把明文数据当新数据继续传播
+fn decrypt_item(cipher: &Cipher, file: &str, text: &str) -> Result<Option<SyncItem>, String> {
+    let v: Value = serde_json::from_str(text)
+        .map_err(|e| format!("远端条目 {} 格式损坏：{}", file, e))?;
+    if v.get("format").and_then(|x| x.as_str()) != Some(ENC_ITEM_FORMAT) {
+        return Err(
+            "同步目标中存在未加密的旧版条目：请改用新的空同步目录，或清空目标中的 items 目录后重新同步"
+                .into(),
+        );
+    }
+    let env: EncEnvelope =
+        serde_json::from_value(v).map_err(|e| format!("远端条目 {} 密文格式损坏：{}", file, e))?;
+    if env.v > ENC_ITEM_VERSION {
+        return Err(format!(
+            "远端条目 {} 使用了更新版本的加密格式（v{}），请升级应用",
+            file, env.v
+        ));
+    }
+    let plain = cipher
+        .open(&item_aad(file), &env.nonce, &env.data)
+        .map_err(|e| format!("解密远端条目 {} 失败：{}", file, e))?;
+    let it: SyncItem = serde_json::from_slice(&plain)
+        .map_err(|e| format!("远端条目 {} 解密后内容损坏：{}", file, e))?;
+    Ok(Some(it))
+}
+
+// ---------------------------------------------------------------------------
+// 基础工具
+// ---------------------------------------------------------------------------
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// 128 位 FNV 变体哈希（十六进制）：用于条目内容指纹与文件名（避免路径里的 `/ : ?` 等非法字符）
+pub fn hash_str(s: &str) -> String {
+    let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut h2: u64 = 0x8422_2325_cbf2_9ce4;
+    for b in s.bytes() {
+        h1 ^= b as u64;
+        h1 = h1.wrapping_mul(0x0000_0100_0000_01b3);
+        h2 = h2.rotate_left(5) ^ (b as u64);
+        h2 = h2.wrapping_mul(0x9e37_79b1_85eb_ca87);
+    }
+    format!("{:016x}{:016x}", h1, h2)
+}
+
+fn local_stamp(ms: i64) -> String {
+    let s = ms / 1000 + 8 * 3600;
+    let days = s.div_euclid(86400);
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    let secs = s.rem_euclid(86400);
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}",
+        y,
+        m,
+        d,
+        secs / 3600,
+        (secs % 3600) / 60
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 数据模型
+// ---------------------------------------------------------------------------
+
+/// 一条可同步 / 可导出的记录（Joplin 的 “item”）
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SyncItem {
+    pub id: String,
+    /// app / ignore / komi / fav / cookie
+    pub kind: String,
+    pub title: String,
+    /// 最后修改时间（Unix 毫秒）
+    pub updated_time: i64,
+    /// 墓碑：本机或远端已删除该条目
+    pub deleted: bool,
+    #[serde(default)]
+    pub is_conflict: bool,
+    #[serde(default)]
+    pub payload: Value,
+}
+
+impl SyncItem {
+    fn tombstone(id: &str, kind: &str, title: &str, updated_time: i64) -> Self {
+        SyncItem {
+            id: id.to_string(),
+            kind: kind.to_string(),
+            title: title.to_string(),
+            updated_time,
+            deleted: true,
+            is_conflict: false,
+            payload: Value::Null,
+        }
+    }
+}
+
+/// 条目内容哈希（不含 updated_time / title：它们只是元数据，真正的内容由 payload + deleted 决定）
+pub fn item_hash(it: &SyncItem) -> String {
+    let canon = serde_json::json!({
+        "id": it.id,
+        "kind": it.kind,
+        "deleted": it.deleted,
+        "payload": it.payload,
+    });
+    hash_str(&canon.to_string())
+}
+
+/// 条目在同步目标里的文件名：由条目 id 稳定哈希得到
+pub fn item_file(id: &str) -> String {
+    format!("{}.json", hash_str(&format!("item:{}", id)))
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ItemState {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub file: String,
+    /// 远端标记：WebDAV 的 ETag / 最后修改时间，或本地文件夹的 mtime:size
+    pub marker: String,
+    /// 上次同步时的内容哈希（对齐 Joplin 的 sync_time + 条目内容的等价物）
+    pub hash: String,
+    pub updated_time: i64,
+    pub deleted: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TargetState {
+    pub items: BTreeMap<String, ItemState>,
+    pub last_sync_ms: i64,
+    pub last_summary: String,
+}
+
+/// 同步状态按同步目标隔离（对齐 Joplin：sync_items 以 sync_target 为作用域）
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SyncState {
+    pub targets: BTreeMap<String, TargetState>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConflictRecord {
+    pub time_ms: i64,
+    pub item_id: String,
+    pub kind: String,
+    pub reason: String,
+    /// 本机版本（可能为 None：本地已删除、远端修改）
+    pub local: Option<SyncItem>,
+    /// 保留为主版本的一侧来源：remote / local
+    pub kept: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Bundle {
+    pub format: String,
+    pub version: u32,
+    pub exported_at: i64,
+    pub app_version: String,
+    pub items: Vec<SyncItem>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SyncConfig {
+    /// folder | webdav
+    pub kind: String,
+    pub folder: String,
+    pub url: String,
+    pub user: String,
+    pub pass: String,
+    /// 导出 / 同步加密密码（AES-256-GCM）
+    pub password: String,
+}
+
+impl SyncConfig {
+    pub fn from_settings(s: &Settings) -> Self {
+        SyncConfig {
+            kind: if s.sync_kind.trim().is_empty() {
+                "folder".into()
+            } else {
+                s.sync_kind.trim().to_string()
+            },
+            folder: s.sync_folder.trim().to_string(),
+            url: s.sync_webdav_url.trim().to_string(),
+            user: s.sync_webdav_user.trim().to_string(),
+            pass: s.sync_webdav_pass.clone(),
+            password: s.sync_password.clone(),
+        }
+    }
+
+    pub fn is_webdav(&self) -> bool {
+        self.kind == "webdav"
+    }
+
+    pub fn target_key(&self) -> String {
+        if self.is_webdav() {
+            format!(
+                "webdav|{}|{}",
+                self.url.trim().trim_end_matches('/').to_ascii_lowercase(),
+                self.user.trim().to_ascii_lowercase()
+            )
+        } else {
+            format!("folder|{}", expand_folder(&self.folder).to_ascii_lowercase())
+        }
+    }
+
+    pub fn is_configured(&self) -> bool {
+        if self.password.trim().is_empty() {
+            return false;
+        }
+        if self.is_webdav() {
+            !self.url.trim().is_empty()
+        } else {
+            !self.folder.trim().is_empty()
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.password.trim().is_empty() {
+            return Err("请先在「设置 → 同步与备份」中设置加密密码（备份与同步条目均加密存储）".into());
+        }
+        if self.is_webdav() {
+            let u = self.url.trim();
+            if u.is_empty() {
+                return Err("请填写 WebDAV 地址".into());
+            }
+            if !u.starts_with("http://") && !u.starts_with("https://") {
+                return Err("WebDAV 地址需以 http:// 或 https:// 开头".into());
+            }
+            Ok(())
+        } else {
+            if self.folder.trim().is_empty() {
+                return Err("请选择同步文件夹".into());
+            }
+            Ok(())
+        }
+    }
+}
+
+fn expand_folder(raw: &str) -> String {
+    let s = crate::util::expand_vars(raw.trim().trim_matches('"'));
+    let mut out = s;
+    while out.ends_with('\\') && out.len() > 3 {
+        out.pop();
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// 同步状态 / 冲突归档的读写
+// ---------------------------------------------------------------------------
+
+fn state_path() -> PathBuf {
+    crate::util::appdata_dir().join("sync_state.json")
+}
+
+fn conflicts_path() -> PathBuf {
+    crate::util::appdata_dir().join("sync_conflicts.json")
+}
+
+fn device_path() -> PathBuf {
+    crate::util::appdata_dir().join("sync_device.txt")
+}
+
+pub fn load_state() -> SyncState {
+    fs::read_to_string(state_path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_state(s: &SyncState) {
+    if let Ok(txt) = serde_json::to_string_pretty(s) {
+        let _ = fs::write(state_path(), txt);
+    }
+}
+
+fn device_id() -> String {
+    let p = device_path();
+    if let Ok(s) = fs::read_to_string(&p) {
+        let t = s.trim();
+        if !t.is_empty() {
+            return t.to_string();
+        }
+    }
+    let name = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "device".into());
+    let id = format!("{}-{}", name, &hash_str(&format!("{}-{}", name, now_ms()))[..8]);
+    let _ = fs::write(&p, &id);
+    id
+}
+
+fn archive_conflicts(list: &[ConflictRecord]) {
+    if list.is_empty() {
+        return;
+    }
+    let mut all: Vec<ConflictRecord> = fs::read_to_string(conflicts_path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    all.extend(list.iter().cloned());
+    let keep = all.len().saturating_sub(100);
+    all.drain(..keep);
+    if let Ok(txt) = serde_json::to_string_pretty(&all) {
+        let _ = fs::write(conflicts_path(), txt);
+    }
+}
+
+pub fn conflicts_file() -> PathBuf {
+    conflicts_path()
+}
+
+// ---------------------------------------------------------------------------
+// 本地数据 <-> SyncItem
+// ---------------------------------------------------------------------------
+
+fn read_custom() -> CustomFile {
+    fs::read_to_string(crate::util::appdata_dir().join("custom.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_custom_file(cf: &CustomFile) {
+    if let Ok(txt) = serde_json::to_string_pretty(cf) {
+        let _ = fs::write(crate::util::appdata_dir().join("custom.json"), txt);
+    }
+}
+
+/// 读取 pan_login.json 并完成旧版字段迁移（不触碰内存 Cookie，供后台线程安全读取）
+fn read_login_raw() -> PanLogin {
+    let mut l: PanLogin = fs::read_to_string(crate::util::appdata_dir().join("pan_login.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    l.migrate_legacy();
+    l
+}
+
+fn cookie_cred_hash(platform: &str, cookie: &str) -> String {
+    hash_str(&format!("{}|{}", platform, cookie.trim()))[..24].to_string()
+}
+
+fn cookie_item_id(platform: &str, cookie: &str) -> String {
+    format!("cookie:{}:{}", platform, cookie_cred_hash(platform, cookie))
+}
+
+fn state_for_new_item(it: &SyncItem, prev: &TargetState, now: i64) -> SyncItem {
+    let mut out = it.clone();
+    if let Some(st) = prev.items.get(&it.id) {
+        if !st.deleted && st.hash == item_hash(it) {
+            out.updated_time = st.updated_time;
+            return out;
+        }
+    }
+    out.updated_time = now;
+    out
+}
+
+/// 汇总本机所有可同步数据为条目表（纯函数，便于单元测试）
+pub fn build_local_items(
+    custom: &CustomFile,
+    komi: &crate::komi::KomiFile,
+    favs: &[FavItem],
+    login: &PanLogin,
+    prev: &TargetState,
+    now: i64,
+) -> BTreeMap<String, SyncItem> {
+    let mut out = BTreeMap::new();
+    // 1) 本地发现的应用（自动发现条目）
+    for e in custom.entries.iter().filter(|e| e.auto) {
+        let id = format!("app:{}", e.id);
+        // `synced` 是本机用于「扫描不到也不移除」的本地标记，不属于同步内容：序列化前归一化为 false
+        let mut norm = e.clone();
+        norm.synced = false;
+        let mut it = SyncItem {
+            id: id.clone(),
+            kind: "app".into(),
+            title: e.name.clone(),
+            updated_time: 0,
+            deleted: false,
+            is_conflict: false,
+            payload: serde_json::to_value(&norm).unwrap_or(Value::Null),
+        };
+        it = state_for_new_item(&it, prev, now);
+        out.insert(id, it);
+    }
+    // 2) 被忽略的自动发现条目（不再自动加回）
+    for ig in &custom.ignored {
+        let id = format!("ignore:{}", ig.trim().to_lowercase());
+        if id == "ignore:" {
+            continue;
+        }
+        let it = SyncItem {
+            id: id.clone(),
+            kind: "ignore".into(),
+            title: ig.clone(),
+            updated_time: 0,
+            deleted: false,
+            is_conflict: false,
+            payload: serde_json::json!({ "id": ig }),
+        };
+        out.insert(id.clone(), state_for_new_item(&it, prev, now));
+    }
+    // 3) Komi Store 收藏
+    for r in &komi.favorites {
+        let key = r.full_name.trim().to_lowercase();
+        if key.is_empty() {
+            continue;
+        }
+        let id = format!("komi:{}", key);
+        let it = SyncItem {
+            id: id.clone(),
+            kind: "komi".into(),
+            title: r.full_name.clone(),
+            updated_time: 0,
+            deleted: false,
+            is_conflict: false,
+            payload: serde_json::to_value(r).unwrap_or(Value::Null),
+        };
+        out.insert(id.clone(), state_for_new_item(&it, prev, now));
+    }
+    // 4) YunX 收藏
+    for f in favs {
+        let url = f.url.trim();
+        if url.is_empty() {
+            continue;
+        }
+        let id = format!("fav:{}", url);
+        let it = SyncItem {
+            id: id.clone(),
+            kind: "fav".into(),
+            title: if f.title.trim().is_empty() {
+                url.to_string()
+            } else {
+                f.title.clone()
+            },
+            updated_time: 0,
+            deleted: false,
+            is_conflict: false,
+            payload: serde_json::to_value(f).unwrap_or(Value::Null),
+        };
+        out.insert(id.clone(), state_for_new_item(&it, prev, now));
+    }
+    // 5) 云盘账号 + 视频账号 Cookie
+    for (platform, list) in &login.accounts {
+        for a in list {
+            let ck = a.cookie.trim();
+            if ck.is_empty() {
+                continue;
+            }
+            let id = cookie_item_id(platform, ck);
+            let title = format!(
+                "{} · {}",
+                platform_label(platform),
+                {
+                    let n = a.display_name();
+                    if n.is_empty() {
+                        "账号".to_string()
+                    } else {
+                        n
+                    }
+                }
+            );
+            // 账号行 id 是本机生成的本地主键，不参与同步内容（否则同一账号在不同设备上的 hash 会一直不一致）
+            let mut norm_acc = a.clone();
+            norm_acc.id.clear();
+            norm_acc.cookie = ck.to_string();
+            let it = SyncItem {
+                id: id.clone(),
+                kind: "cookie".into(),
+                title,
+                updated_time: 0,
+                deleted: false,
+                is_conflict: false,
+                payload: serde_json::json!({ "platform": platform, "account": norm_acc }),
+            };
+            out.entry(id).or_insert_with(|| state_for_new_item(&it, prev, now));
+        }
+    }
+    out
+}
+
+fn platform_label(key: &str) -> String {
+    match key {
+        "quark" => "夸克网盘".into(),
+        "uc" => "UC 网盘".into(),
+        "baidu" => "百度网盘".into(),
+        "123" => "123 云盘".into(),
+        "115" => "115 网盘".into(),
+        "xunlei" => "迅雷云盘".into(),
+        "139" => "移动云盘".into(),
+        "lanzou" => "蓝奏云".into(),
+        "guangya" => "光鸭云盘".into(),
+        "video_bilibili" => "哔哩哔哩".into(),
+        "video_xhs" => "小红书".into(),
+        "video_pixiv" => "Pixiv".into(),
+        other => other.to_string(),
+    }
+}
+
+fn collect_local_items(prev: &TargetState, now: i64) -> BTreeMap<String, SyncItem> {
+    let custom = read_custom();
+    let komi = crate::komi::load();
+    let favs = crate::yunx::load_favs();
+    let login = read_login_raw();
+    build_local_items(&custom, &komi, &favs, &login, prev, now)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct CookiePayload {
+    platform: String,
+    account: PanAccount,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct IgnorePayload {
+    id: String,
+}
+
+/// 把远端 / 导入的条目应用到本地数据文件（不负责写同步状态）
+pub fn apply_items(
+    applies: &[SyncItem],
+    deletes: &[String],
+    conflicts: &[ConflictRecord],
+    _now: i64,
+) -> Result<(), String> {
+    apply_custom_changes(applies, deletes)?;
+    apply_komi_changes(applies, deletes)?;
+    apply_fav_changes(applies, deletes)?;
+    apply_cookie_changes(applies, deletes)?;
+    archive_conflicts(conflicts);
+    Ok(())
+}
+
+fn apply_custom_changes(applies: &[SyncItem], deletes: &[String]) -> Result<(), String> {
+    let mut cf = read_custom();
+    let mut dirty = false;
+    for it in applies.iter().filter(|i| !i.deleted) {
+        if it.kind == "app" {
+            let mut e: Entry = serde_json::from_value(it.payload.clone())
+                .map_err(|e| format!("条目 {} 的数据无法解析：{}", it.id, e))?;
+            e.custom = true;
+            e.auto = true;
+            e.synced = true;
+            if let Some(pos) = cf.entries.iter().position(|x| x.id == e.id) {
+                cf.entries[pos] = e;
+            } else {
+                cf.entries.push(e);
+            }
+            dirty = true;
+        } else if it.kind == "ignore" {
+            let p: IgnorePayload = serde_json::from_value(it.payload.clone())
+                .map_err(|e| format!("条目 {} 的数据无法解析：{}", it.id, e))?;
+            let id = p.id.trim().to_string();
+            if !id.is_empty() && !cf.ignored.iter().any(|x| x.eq_ignore_ascii_case(&id)) {
+                cf.ignored.push(id);
+                dirty = true;
+            }
+        }
+    }
+    for id in deletes {
+        if let Some(rest) = id.strip_prefix("app:") {
+            let before = cf.entries.len();
+            cf.entries.retain(|x| !(x.id == rest && x.auto));
+            if cf.entries.len() != before {
+                dirty = true;
+            }
+        } else if let Some(rest) = id.strip_prefix("ignore:") {
+            let before = cf.ignored.len();
+            cf.ignored.retain(|x| !x.eq_ignore_ascii_case(rest));
+            if cf.ignored.len() != before {
+                dirty = true;
+            }
+        }
+    }
+    // 自动发现分类：远端带来的条目可能还没有本机分类
+    if dirty && cf.entries.iter().any(|e| e.auto && e.category == "auto-discovered")
+        && !cf.categories.iter().any(|c| c.id == "auto-discovered")
+    {
+        cf.categories.push(crate::model::Category {
+            id: "auto-discovered".into(),
+            name: "自动发现".into(),
+            icon: "自".into(),
+            desc: "从 winget list 与注册表卸载项自动发现 / 同步的本机条目".into(),
+        });
+    }
+    if dirty {
+        save_custom_file(&cf);
+    }
+    Ok(())
+}
+
+fn apply_komi_changes(applies: &[SyncItem], deletes: &[String]) -> Result<(), String> {
+    let mut kf = crate::komi::load();
+    let mut dirty = false;
+    for it in applies.iter().filter(|i| !i.deleted && i.kind == "komi") {
+        let repo: crate::komi::Repo = serde_json::from_value(it.payload.clone())
+            .map_err(|e| format!("Komi 收藏 {} 无法解析：{}", it.id, e))?;
+        if repo.full_name.trim().is_empty() {
+            continue;
+        }
+        if let Some(pos) = kf
+            .favorites
+            .iter()
+            .position(|r| r.full_name.eq_ignore_ascii_case(&repo.full_name))
+        {
+            kf.favorites[pos] = repo;
+        } else {
+            kf.favorites.insert(0, repo);
+        }
+        dirty = true;
+    }
+    for id in deletes {
+        if let Some(rest) = id.strip_prefix("komi:") {
+            let before = kf.favorites.len();
+            kf.favorites
+                .retain(|r| !r.full_name.eq_ignore_ascii_case(rest));
+            if kf.favorites.len() != before {
+                dirty = true;
+            }
+        }
+    }
+    if dirty {
+        crate::komi::save(&kf);
+    }
+    Ok(())
+}
+
+fn apply_fav_changes(applies: &[SyncItem], deletes: &[String]) -> Result<(), String> {
+    let mut favs = crate::yunx::load_favs();
+    let mut dirty = false;
+    for it in applies.iter().filter(|i| !i.deleted && i.kind == "fav") {
+        let f: FavItem = serde_json::from_value(it.payload.clone())
+            .map_err(|e| format!("YunX 收藏 {} 无法解析：{}", it.id, e))?;
+        if f.url.trim().is_empty() {
+            continue;
+        }
+        if let Some(pos) = favs.iter().position(|x| x.url == f.url) {
+            favs[pos] = f;
+        } else {
+            favs.insert(0, f);
+        }
+        dirty = true;
+    }
+    for id in deletes {
+        if let Some(rest) = id.strip_prefix("fav:") {
+            let before = favs.len();
+            favs.retain(|f| f.url != rest);
+            if favs.len() != before {
+                dirty = true;
+            }
+        }
+    }
+    if dirty {
+        crate::yunx::save_favs(&favs);
+    }
+    Ok(())
+}
+
+fn apply_cookie_changes(applies: &[SyncItem], deletes: &[String]) -> Result<(), String> {
+    let mut login = read_login_raw();
+    let mut dirty = false;
+    for it in applies.iter().filter(|i| !i.deleted && i.kind == "cookie") {
+        let p: CookiePayload = serde_json::from_value(it.payload.clone())
+            .map_err(|e| format!("Cookie 条目 {} 无法解析：{}", it.id, e))?;
+        let platform = p.platform.trim().to_string();
+        let mut acct = p.account;
+        acct.cookie = acct.cookie.replace(['\r', '\n'], " ").trim().to_string();
+        if platform.is_empty() || acct.cookie.is_empty() {
+            continue;
+        }
+        let list = login.accounts.entry(platform.clone()).or_default();
+        if let Some(pos) = list.iter().position(|a| a.cookie == acct.cookie) {
+            let ex = &mut list[pos];
+            ex.nickname = acct.nickname.clone();
+            ex.remark = acct.remark.clone();
+            ex.account = acct.account.clone();
+            if acct.login_at > ex.login_at {
+                ex.login_at = acct.login_at;
+            }
+            if !acct.via.is_empty() {
+                ex.via = acct.via.clone();
+            }
+            dirty = true;
+        } else {
+            let mut id = acct.id.trim().to_string();
+            if id.is_empty() || list.iter().any(|a| a.id == id) {
+                id = format!(
+                    "{}-{}",
+                    platform,
+                    &cookie_cred_hash(&platform, &acct.cookie)[..10]
+                );
+            }
+            let mut used = id.clone();
+            let mut n = 1;
+            while list.iter().any(|a| a.id == used) {
+                used = format!("{}-{}", id, n);
+                n += 1;
+            }
+            acct.id = used.clone();
+            list.push(acct);
+            let primary_ok = login
+                .primary
+                .get(&platform)
+                .map(|pid| list.iter().any(|a| a.id == *pid))
+                .unwrap_or(false);
+            if !primary_ok {
+                login.primary.insert(platform.clone(), used);
+            }
+            dirty = true;
+        }
+    }
+    for id in deletes {
+        if let Some(rest) = id.strip_prefix("cookie:") {
+            let Some((platform, h)) = rest.rsplit_once(':') else {
+                continue;
+            };
+            if let Some(list) = login.accounts.get_mut(platform) {
+                let before = list.len();
+                list.retain(|a| cookie_cred_hash(platform, &a.cookie) != h);
+                if list.len() != before {
+                    dirty = true;
+                    let pid = login.primary.get(platform).cloned().unwrap_or_default();
+                    let still_ok = list.iter().any(|a| a.id == pid);
+                    if list.is_empty() {
+                        login.accounts.remove(platform);
+                        login.primary.remove(platform);
+                    } else if !still_ok {
+                        let first = list[0].id.clone();
+                        login.primary.insert(platform.to_string(), first);
+                    }
+                }
+            }
+        }
+    }
+    if dirty {
+        crate::yunx::save_login(&login);
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 同步计划（纯逻辑，对齐 Joplin 的三方比较：base / local / remote）
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+pub struct RemoteEntry {
+    pub item: SyncItem,
+    pub hash: String,
+    pub marker: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct NextState {
+    pub hash: String,
+    pub deleted: bool,
+    pub updated_time: i64,
+    pub kind: String,
+    pub title: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Resolution {
+    pub id: String,
+    pub upload: Option<SyncItem>,
+    /// 远端当前有效版本：需要应用到本地
+    pub apply: Option<SyncItem>,
+    pub delete_local: bool,
+    pub conflict: Option<ConflictRecord>,
+    /// 同步完成后应记录的状态；None = 移除状态（远端文件已不存在）
+    pub next: Option<NextState>,
+    /// 已知的远端标记（未上传时使用）
+    pub marker: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SyncPlan {
+    pub resolutions: Vec<Resolution>,
+    pub conflicts: Vec<ConflictRecord>,
+    pub push_active: usize,
+    pub push_deleted: usize,
+    pub pull_active: usize,
+    pub delete_local: usize,
+}
+
+fn seed_from_item(it: &SyncItem) -> NextState {
+    NextState {
+        hash: item_hash(it),
+        deleted: it.deleted,
+        updated_time: it.updated_time,
+        kind: it.kind.clone(),
+        title: it.title.clone(),
+    }
+}
+
+fn seed_from_remote(re: &RemoteEntry) -> NextState {
+    NextState {
+        hash: re.hash.clone(),
+        deleted: re.item.deleted,
+        updated_time: re.item.updated_time,
+        kind: re.item.kind.clone(),
+        title: re.item.title.clone(),
+    }
+}
+
+fn seed_from_state(st: &ItemState) -> NextState {
+    NextState {
+        hash: st.hash.clone(),
+        deleted: st.deleted,
+        updated_time: st.updated_time,
+        kind: st.kind.clone(),
+        title: st.title.clone(),
+    }
+}
+
+pub fn plan_sync(
+    local: &BTreeMap<String, SyncItem>,
+    state: &TargetState,
+    remote: &BTreeMap<String, RemoteEntry>,
+    now: i64,
+) -> SyncPlan {
+    let mut ids: BTreeSet<String> = BTreeSet::new();
+    ids.extend(local.keys().cloned());
+    ids.extend(remote.keys().cloned());
+    ids.extend(state.items.keys().cloned());
+
+    let mut plan = SyncPlan::default();
+    for id in ids {
+        let l = local.get(&id);
+        let re = remote.get(&id);
+        let st = state.items.get(&id);
+
+        let base: Option<String> = st.map(|s| {
+            if s.deleted {
+                "D".to_string()
+            } else {
+                s.hash.clone()
+            }
+        });
+        let lr: Option<String> = match l {
+            Some(it) => Some(item_hash(it)),
+            None => {
+                if st.is_some() {
+                    Some("D".into())
+                } else {
+                    None
+                }
+            }
+        };
+        let rr: Option<String> = match re {
+            Some(r) => Some(if r.item.deleted {
+                "D".into()
+            } else {
+                r.hash.clone()
+            }),
+            None => {
+                if st.is_some() {
+                    Some("D".into())
+                } else {
+                    None
+                }
+            }
+        };
+
+        let mut res = Resolution {
+            id: id.clone(),
+            upload: None,
+            apply: None,
+            delete_local: false,
+            conflict: None,
+            next: None,
+            marker: re.map(|r| r.marker.clone()),
+        };
+        let mut set_conflict = |plan: &mut SyncPlan, res: &mut Resolution, reason: &str, kept: &str| {
+            let rec = ConflictRecord {
+                time_ms: now,
+                item_id: id.clone(),
+                kind: l
+                    .map(|x| x.kind.clone())
+                    .or_else(|| re.map(|x| x.item.kind.clone()))
+                    .or_else(|| st.map(|x| x.kind.clone()))
+                    .unwrap_or_default(),
+                reason: reason.into(),
+                local: l.cloned(),
+                kept: kept.into(),
+            };
+            plan.conflicts.push(rec.clone());
+            res.conflict = Some(rec);
+        };
+
+        if st.is_none() {
+            // 从未同步过：没有 base
+            match (l, re) {
+                (None, None) => continue,
+                (None, Some(r)) => {
+                    if r.item.deleted {
+                        // 新的墓碑：无需记录，也无需写入本地
+                        continue;
+                    }
+                    res.apply = Some(r.item.clone());
+                    res.next = Some(seed_from_remote(r));
+                    plan.pull_active += 1;
+                }
+                (Some(lit), None) => {
+                    res.upload = Some(lit.clone());
+                    res.next = Some(seed_from_item(lit));
+                    plan.push_active += 1;
+                }
+                (Some(lit), Some(r)) => {
+                    if r.item.deleted {
+                        // 远端墓碑 vs 本机存在：保留本机数据（不丢数据）
+                        res.upload = Some(lit.clone());
+                        res.next = Some(seed_from_item(lit));
+                        plan.push_active += 1;
+                    } else if item_hash(lit) == r.hash {
+                        res.next = Some(seed_from_remote(r));
+                    } else {
+                        // 两端各自新建了同一条目且内容不同：远端为主，本机版本归档
+                        res.apply = Some(r.item.clone());
+                        res.next = Some(seed_from_remote(r));
+                        plan.pull_active += 1;
+                        set_conflict(&mut plan, &mut res, "两端都新建了同一条目且内容不同，已保留远端版本并归档本机版本", "remote");
+                    }
+                }
+            }
+        } else {
+            let base_s = base.clone().unwrap_or_default();
+            let local_changed = lr.as_deref() != Some(base_s.as_str());
+            let remote_changed = rr.as_deref() != Some(base_s.as_str());
+            match (local_changed, remote_changed) {
+                (false, false) => {
+                    res.next = st.map(seed_from_state);
+                    if let Some(r) = re {
+                        if !r.item.deleted && l.is_some() {
+                            // 内容哈希相同，使用同样的哈希记录即可
+                        }
+                    }
+                }
+                (true, false) => {
+                    if let Some(lit) = l {
+                        res.upload = Some(lit.clone());
+                        res.next = Some(seed_from_item(lit));
+                        plan.push_active += 1;
+                    } else if let Some(stt) = st {
+                        let tomb = SyncItem::tombstone(&id, &stt.kind, &stt.title, now);
+                        res.upload = Some(tomb.clone());
+                        res.next = Some(seed_from_item(&tomb));
+                        plan.push_deleted += 1;
+                    }
+                }
+                (false, true) => match re {
+                    Some(r) if r.item.deleted => {
+                        if l.is_some() {
+                            res.delete_local = true;
+                            plan.delete_local += 1;
+                        }
+                        res.next = Some(seed_from_remote(r));
+                    }
+                    Some(r) => {
+                        res.apply = Some(r.item.clone());
+                        res.next = Some(seed_from_remote(r));
+                        plan.pull_active += 1;
+                    }
+                    None => {
+                        // 远端文件不存在（被外部删除）：本机未改，跟随删除
+                        if l.is_some() {
+                            res.delete_local = true;
+                            plan.delete_local += 1;
+                        }
+                        res.next = None;
+                    }
+                },
+                (true, true) => {
+                    let both_active = l.is_some() && re.map(|r| !r.item.deleted).unwrap_or(false);
+                    if both_active {
+                        let lit = l.unwrap();
+                        let r = re.unwrap();
+                        if item_hash(lit) == r.hash {
+                            res.next = Some(seed_from_remote(r));
+                        } else {
+                            // 两边都修改：远端为主、写入本地；本机版本归档（对齐 Joplin 的冲突副本，但不破坏本模块的唯一键）
+                            res.apply = Some(r.item.clone());
+                            res.next = Some(seed_from_remote(r));
+                            plan.pull_active += 1;
+                            set_conflict(&mut plan, &mut res, "两端都修改了同一条目，已保留远端版本并归档本机版本", "remote");
+                        }
+                    } else if l.is_some() && (re.is_none() || re.map(|r| r.item.deleted).unwrap_or(false)) {
+                        // 本机有修改，远端被删除 / 文件丢失：保留本机修改并重新上传
+                        let lit = l.unwrap();
+                        res.upload = Some(lit.clone());
+                        res.next = Some(seed_from_item(lit));
+                        plan.push_active += 1;
+                        set_conflict(&mut plan, &mut res, "远端已删除但本机仍有修改，已保留本机修改并重新上传", "local");
+                    } else if l.is_none() && re.map(|r| !r.item.deleted).unwrap_or(false) {
+                        // 本机已删除，远端有修改：保留远端修改（不丢数据）
+                        let r = re.unwrap();
+                        res.apply = Some(r.item.clone());
+                        res.next = Some(seed_from_remote(r));
+                        plan.pull_active += 1;
+                        set_conflict(&mut plan, &mut res, "本机已删除但远端仍有修改，已恢复远端版本", "remote");
+                    } else if let Some(r) = re {
+                        // 两边都是墓碑
+                        res.next = Some(seed_from_remote(r));
+                    } else {
+                        // 两边都已删除
+                        res.next = None;
+                    }
+                }
+            }
+        }
+
+        // 根据最终动作设置墓碑上传的 next.hash（由 upload 内容计算）
+        if let Some(up) = &res.upload {
+            res.next = Some(seed_from_item(up));
+        }
+        if res.upload.is_none() && res.apply.is_none() && !res.delete_local && res.next.is_none() && st.is_some() {
+            // 两边都删除 / 远端文件消失：保持移除状态
+        }
+        plan.resolutions.push(res);
+    }
+    plan
+}
+
+// ---------------------------------------------------------------------------
+// 同步目标：本地文件夹 / WebDAV
+// ---------------------------------------------------------------------------
+
+struct WebDavRemote {
+    base: String,
+    user: String,
+    pass: String,
+    agent: ureq::Agent,
+}
+
+impl WebDavRemote {
+    fn new(url: &str, user: &str, pass: &str) -> Self {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(10))
+            .timeout_read(Duration::from_secs(30))
+            .timeout_write(Duration::from_secs(30))
+            .user_agent("Armory-Sync/1.0")
+            .build();
+        WebDavRemote {
+            base: url.trim().trim_end_matches('/').to_string(),
+            user: user.trim().to_string(),
+            pass: pass.to_string(),
+            agent,
+        }
+    }
+
+    fn auth(&self) -> String {
+        format!(
+            "Basic {}",
+            b64_encode(format!("{}:{}", self.user, self.pass).as_bytes())
+        )
+    }
+
+    fn url(&self, rel: &str) -> String {
+        format!("{}/{}", self.base, rel.trim_start_matches('/'))
+    }
+
+    fn req(&self, method: &str, url: &str) -> ureq::Request {
+        self.agent
+            .request(method, url)
+            .set("Authorization", &self.auth())
+    }
+
+    fn status_err(&self, what: &str, e: ureq::Error) -> String {
+        match e {
+            ureq::Error::Status(code, resp) => {
+                let body: String = resp.into_string().unwrap_or_default();
+                let snippet: String = body.chars().take(120).collect();
+                if code == 401 || code == 403 {
+                    format!("{}：HTTP {}（账号或应用密码不正确 / 无权限）", what, code)
+                } else if code == 404 {
+                    format!("{}：HTTP 404（路径不存在）", what)
+                } else if code == 405 {
+                    format!(
+                        "{}：HTTP 405（目标不支持该操作，请确认同步文件夹已存在且有写入权限）",
+                        what
+                    )
+                } else if snippet.trim().is_empty() {
+                    format!("{}：HTTP {}", what, code)
+                } else {
+                    format!("{}：HTTP {} {}", what, code, snippet.trim())
+                }
+            }
+            other => format!("{}：网络请求失败（{}）", what, other),
+        }
+    }
+
+    fn mkcol(&self, rel: &str) -> Result<(), String> {
+        let url = self.collection_url(rel);
+        match self.req("MKCOL", &url).call() {
+            Ok(_) => Ok(()),
+            // 405：集合通常已存在；301/302：部分服务器对已存在集合重定向，稍后统一用 PROPFIND 校验
+            Err(ureq::Error::Status(c, _)) if c == 405 || c == 301 || c == 302 => Ok(()),
+            Err(ureq::Error::Status(409, _)) => Err(format!(
+                "无法创建目录 {}：上级目录不存在，请先在网盘中新建该文件夹",
+                url
+            )),
+            Err(e) => Err(self.status_err("创建 WebDAV 目录", e)),
+        }
+    }
+
+    fn collection_url(&self, rel: &str) -> String {
+        let mut u = self.url(rel);
+        if !u.ends_with('/') {
+            u.push('/');
+        }
+        u
+    }
+
+    /// 用 PROPFIND Depth 0 确认集合（目录）确实存在；有些服务器（如 NAS 共享根目录）会拒绝在根下新建顶层目录
+    fn collection_exists(&self, rel: &str) -> Result<bool, String> {
+        let url = self.collection_url(rel);
+        let body = r#"<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>"#;
+        match self
+            .req("PROPFIND", &url)
+            .set("Depth", "0")
+            .set("Content-Type", "application/xml; charset=utf-8")
+            .send_string(body)
+        {
+            Ok(_) => Ok(true),
+            Err(ureq::Error::Status(404, _)) => Ok(false),
+            // 极简服务器可能未实现 PROPFIND：无法确认时按存在处理，避免误报
+            Err(ureq::Error::Status(405, _)) | Err(ureq::Error::Status(501, _)) => Ok(true),
+            Err(e) => Err(self.status_err("检查 WebDAV 目录", e)),
+        }
+    }
+
+    fn ensure_layout(&self) -> Result<(), String> {
+        self.mkcol("")?;
+        if !self.collection_exists("")? {
+            return Err(format!(
+                "同步目录不存在且服务器拒绝创建 {}：请先在网盘中手动新建该文件夹，或者把地址改到已有文件夹下的子目录（例如 .../joplin/armory）",
+                self.collection_url("")
+            ));
+        }
+        self.mkcol("items")?;
+        if !self.collection_exists("items")? {
+            return Err(format!(
+                "无法创建同步子目录 {}：请检查该目录是否有写入权限",
+                self.collection_url("items")
+            ));
+        }
+        Ok(())
+    }
+
+    fn read_info(&self) -> Result<Option<RemoteInfo>, String> {
+        let url = self.url("info.json");
+        match self.req("GET", &url).call() {
+            Ok(resp) => {
+                let text = resp.into_string().map_err(|e| format!("读取同步信息失败：{}", e))?;
+                let info: RemoteInfo = serde_json::from_str(&text)
+                    .map_err(|e| format!("远端 info.json 格式损坏：{}", e))?;
+                Ok(Some(info))
+            }
+            Err(ureq::Error::Status(404, _)) => Ok(None),
+            Err(e) => Err(self.status_err("读取 WebDAV info.json", e)),
+        }
+    }
+
+    fn write_info(&self, info: &RemoteInfo) -> Result<(), String> {
+        let url = self.url("info.json");
+        let body = serde_json::to_string_pretty(info).map_err(|e| e.to_string())?;
+        match self
+            .req("PUT", &url)
+            .set("Content-Type", "application/json")
+            .send_string(&body)
+        {
+            Ok(_) => Ok(()),
+            Err(e) => Err(self.status_err("写入 WebDAV 同步信息", e)),
+        }
+    }
+
+    fn list_items(&self) -> Result<HashMap<String, String>, String> {
+        let url = format!("{}/items/", self.base);
+        let body = r#"<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:getetag/><d:getlastmodified/><d:getcontentlength/></d:prop></d:propfind>"#;
+        let resp = self
+            .req("PROPFIND", &url)
+            .set("Depth", "1")
+            .set("Content-Type", "application/xml; charset=utf-8")
+            .send_string(body);
+        let resp = match resp {
+            Ok(r) => r,
+            Err(ureq::Error::Status(404, _)) => return Ok(HashMap::new()),
+            Err(e) => return Err(self.status_err("读取 WebDAV 目录列表", e)),
+        };
+        let xml = resp.into_string().map_err(|e| format!("读取 WebDAV 列表失败：{}", e))?;
+        let mut out = HashMap::new();
+        for (href, marker) in parse_propfind(&xml) {
+            let h = href.trim();
+            if h.is_empty() || h.ends_with('/') {
+                continue;
+            }
+            let fname = h.rsplit('/').next().unwrap_or("").to_string();
+            if !fname.ends_with(".json") || fname == "info.json" {
+                continue;
+            }
+            out.insert(fname, marker);
+        }
+        Ok(out)
+    }
+
+    fn get_item(&self, file: &str, cipher: &Cipher) -> Result<Option<SyncItem>, String> {
+        let url = self.url(&format!("items/{}", file));
+        match self.req("GET", &url).call() {
+            Ok(resp) => {
+                let text = resp.into_string().map_err(|e| format!("读取远端条目失败：{}", e))?;
+                decrypt_item(cipher, file, &text)
+            }
+            Err(ureq::Error::Status(404, _)) => Ok(None),
+            Err(e) => Err(self.status_err("下载远端条目", e)),
+        }
+    }
+
+    fn put_item(&self, file: &str, item: &SyncItem, cipher: &Cipher) -> Result<String, String> {
+        let url = self.url(&format!("items/{}", file));
+        let body = encrypt_item(cipher, file, item)?;
+        match self
+            .req("PUT", &url)
+            .set("Content-Type", "application/json")
+            .send_string(&body)
+        {
+            Ok(resp) => {
+                let etag = resp.header("etag").unwrap_or("").trim().trim_matches('"').to_string();
+                if !etag.is_empty() {
+                    Ok(format!("e:{}", etag))
+                } else {
+                    Ok(String::new())
+                }
+            }
+            Err(e) => Err(self.status_err("上传条目到 WebDAV", e)),
+        }
+    }
+
+    fn delete_file(&self, rel: &str) -> Result<(), String> {
+        let url = self.url(rel);
+        match self.req("DELETE", &url).call() {
+            Ok(_) => Ok(()),
+            Err(ureq::Error::Status(404, _)) => Ok(()),
+            Err(e) => Err(self.status_err("删除 WebDAV 文件", e)),
+        }
+    }
+}
+
+fn b64_encode(input: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((input.len() + 2) / 3 * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(T[((n >> 18) & 63) as usize] as char);
+        out.push(T[((n >> 12) & 63) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(T[((n >> 6) & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(T[(n & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+/// 解析 WebDAV PROPFIND 的 207 多状态响应，返回 (href, 标记)
+fn parse_propfind(xml: &str) -> Vec<(String, String)> {
+    let lower = xml.to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while let Some(open) = find_tag(&lower, "response", pos, false) {
+        let body_start = match lower[open..].find('>') {
+            Some(i) => open + i + 1,
+            None => break,
+        };
+        let close = find_tag(&lower, "response", body_start, true).unwrap_or(lower.len());
+        let block = &xml[body_start..close.min(xml.len())];
+        let href = extract_tag_text(block, "href").unwrap_or_default();
+        let etag = extract_tag_text(block, "getetag").unwrap_or_default();
+        let lm = extract_tag_text(block, "getlastmodified").unwrap_or_default();
+        let len = extract_tag_text(block, "getcontentlength").unwrap_or_default();
+        let marker = if !etag.trim().is_empty() {
+            format!("e:{}", etag.trim().trim_matches('"'))
+        } else if !lm.trim().is_empty() {
+            format!("t:{}|{}", lm.trim(), len.trim())
+        } else {
+            String::new()
+        };
+        out.push((href, marker));
+        pos = close + 1;
+        if pos >= lower.len() {
+            break;
+        }
+    }
+    out
+}
+
+fn find_tag(lower: &str, name: &str, from: usize, closing: bool) -> Option<usize> {
+    let bytes = lower.as_bytes();
+    let mut i = from;
+    while i < bytes.len() {
+        let rel = lower[i..].find('<')?;
+        let p = i + rel;
+        let mut j = p + 1;
+        if j >= bytes.len() {
+            return None;
+        }
+        let is_close = bytes[j] == b'/';
+        if is_close {
+            if !closing {
+                i = j + 1;
+                continue;
+            }
+            j += 1;
+        } else {
+            if closing {
+                i = j;
+                continue;
+            }
+            if bytes[j] == b'!' || bytes[j] == b'?' {
+                i = j + 1;
+                continue;
+            }
+        }
+        let start = j;
+        while j < bytes.len()
+            && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b':' || bytes[j] == b'_' || bytes[j] == b'-')
+        {
+            j += 1;
+        }
+        let tag = &lower[start..j];
+        let local = tag.rsplit(':').next().unwrap_or(tag);
+        if local == name
+            && (j >= bytes.len() || matches!(bytes[j], b'>' | b' ' | b'\t' | b'\r' | b'\n' | b'/'))
+        {
+            return Some(p);
+        }
+        i = j.max(p + 1);
+    }
+    None
+}
+
+fn extract_tag_text(block: &str, name: &str) -> Option<String> {
+    let lower = block.to_ascii_lowercase();
+    let open = find_tag(&lower, name, 0, false)?;
+    let gt = lower[open..].find('>')? + open;
+    if lower[open..gt].trim_end().ends_with('/') {
+        return Some(String::new());
+    }
+    let close = find_tag(&lower, name, gt + 1, true).unwrap_or(lower.len());
+    let start = gt + 1;
+    let end = if close > start {
+        block[start..close].rfind('<').map(|i| start + i).unwrap_or(close)
+    } else {
+        start
+    };
+    Some(block[start..end.min(block.len())].trim().to_string())
+}
+
+struct FolderRemote {
+    root: PathBuf,
+}
+
+impl FolderRemote {
+    fn new(folder: &str) -> Self {
+        FolderRemote {
+            root: PathBuf::from(expand_folder(folder)),
+        }
+    }
+
+    fn items_dir(&self) -> PathBuf {
+        self.root.join("items")
+    }
+
+    fn ensure_layout(&self) -> Result<(), String> {
+        fs::create_dir_all(self.items_dir())
+            .map_err(|e| format!("无法创建同步文件夹 {}：{}", self.items_dir().display(), e))
+    }
+
+    fn read_info(&self) -> Result<Option<RemoteInfo>, String> {
+        let p = self.root.join("info.json");
+        match fs::read_to_string(&p) {
+            Ok(s) => {
+                let info: RemoteInfo = serde_json::from_str(&s)
+                    .map_err(|e| format!("同步目录 info.json 格式损坏：{}", e))?;
+                Ok(Some(info))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("读取同步目录 info.json 失败：{}", e)),
+        }
+    }
+
+    fn write_info(&self, info: &RemoteInfo) -> Result<(), String> {
+        let p = self.root.join("info.json");
+        let body = serde_json::to_string_pretty(info).map_err(|e| e.to_string())?;
+        fs::write(&p, body).map_err(|e| format!("写入同步目录 info.json 失败：{}", e))
+    }
+
+    fn list_items(&self) -> Result<HashMap<String, String>, String> {
+        let dir = self.items_dir();
+        let mut out = HashMap::new();
+        let rd = match fs::read_dir(&dir) {
+            Ok(r) => r,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+            Err(e) => return Err(format!("无法读取同步文件夹：{}", e)),
+        };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if !name.ends_with(".json") {
+                continue;
+            }
+            let marker = match fs::read_to_string(&path) {
+                // 文件夹目标直接以内容哈希作为标记：比 mtime + 大小更可靠（同一毫秒内同大小修改也能识别）
+                Ok(s) => format!("c:{}", hash_str(&s)),
+                Err(_) => continue,
+            };
+            out.insert(name.to_string(), marker);
+        }
+        Ok(out)
+    }
+
+    fn marker_of(&self, file: &str) -> String {
+        let p = self.items_dir().join(file);
+        match fs::read_to_string(&p) {
+            Ok(s) => format!("c:{}", hash_str(&s)),
+            Err(_) => String::new(),
+        }
+    }
+
+    fn get_item(&self, file: &str, cipher: &Cipher) -> Result<Option<SyncItem>, String> {
+        let p = self.items_dir().join(file);
+        match fs::read_to_string(&p) {
+            Ok(s) => decrypt_item(cipher, file, &s),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("读取远端条目 {} 失败：{}", file, e)),
+        }
+    }
+
+    fn put_item(&self, file: &str, item: &SyncItem, cipher: &Cipher) -> Result<String, String> {
+        let dir = self.items_dir();
+        fs::create_dir_all(&dir).map_err(|e| format!("无法创建同步目录：{}", e))?;
+        let p = dir.join(file);
+        let tmp = dir.join(format!("{}.tmp", file));
+        let body = encrypt_item(cipher, file, item)?;
+        fs::write(&tmp, body).map_err(|e| format!("写入同步目录失败：{}", e))?;
+        if p.exists() {
+            let _ = fs::remove_file(&p);
+        }
+        fs::rename(&tmp, &p).map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            format!("写入同步目录失败：{}", e)
+        })?;
+        Ok(self.marker_of(file))
+    }
+
+    fn delete_file(&self, rel: &str) -> Result<(), String> {
+        let p = self.root.join(rel);
+        match fs::remove_file(&p) {
+            Ok(_) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("删除同步文件失败：{}", e)),
+        }
+    }
+}
+
+enum Target {
+    Folder(FolderRemote),
+    WebDav(WebDavRemote),
+}
+
+struct LockHandle {
+    target: LockTarget,
+}
+
+enum LockTarget {
+    Folder(PathBuf),
+    WebDav { url: String, auth: String },
+}
+
+impl Drop for LockHandle {
+    fn drop(&mut self) {
+        match &self.target {
+            LockTarget::Folder(p) => {
+                let _ = fs::remove_file(p);
+            }
+            LockTarget::WebDav { url, auth } => {
+                if let Ok(ag) = ureq::AgentBuilder::new()
+                    .timeout_connect(Duration::from_secs(5))
+                    .timeout_read(Duration::from_secs(8))
+                    .build()
+                    .request("DELETE", url)
+                    .set("Authorization", auth)
+                    .call()
+                {
+                    let _ = ag;
+                }
+            }
+        }
+    }
+}
+
+impl Target {
+    fn from_config(cfg: &SyncConfig) -> Result<Self, String> {
+        cfg.validate()?;
+        if cfg.is_webdav() {
+            Ok(Target::WebDav(WebDavRemote::new(
+                &cfg.url, &cfg.user, &cfg.pass,
+            )))
+        } else {
+            Ok(Target::Folder(FolderRemote::new(&cfg.folder)))
+        }
+    }
+
+    fn ensure_layout(&self) -> Result<(), String> {
+        match self {
+            Target::Folder(f) => f.ensure_layout(),
+            Target::WebDav(w) => w.ensure_layout(),
+        }
+    }
+
+    fn read_info(&self) -> Result<Option<RemoteInfo>, String> {
+        match self {
+            Target::Folder(f) => f.read_info(),
+            Target::WebDav(w) => w.read_info(),
+        }
+    }
+
+    fn write_info(&self, info: &RemoteInfo) -> Result<(), String> {
+        match self {
+            Target::Folder(f) => f.write_info(info),
+            Target::WebDav(w) => w.write_info(info),
+        }
+    }
+
+    /// 准备加密同步：首次使用生成随机盐与密码校验密文；后续用同一密码派生密钥并校验。
+    /// 目标中若已有旧版未加密条目则拒绝继续，防止明文与密文混用。
+    fn prepare(&self, password: &str) -> Result<Cipher, String> {
+        if password.trim().is_empty() {
+            return Err("请先在「设置 → 同步与备份」中设置加密密码".into());
+        }
+        self.ensure_layout()?;
+        if let Some(info) = self.read_info()? {
+            if let (Some(e2ee), Some(kc)) = (
+                info.e2ee.as_ref().filter(|e| e.enabled),
+                info.key_check.as_ref(),
+            ) {
+                if e2ee.kdf != KDF_NAME {
+                    return Err(format!(
+                        "同步目标使用了不支持的密钥派生算法：{}",
+                        e2ee.kdf
+                    ));
+                }
+                let salt = B64
+                    .decode(e2ee.salt.trim())
+                    .map_err(|_| "同步目标加密参数损坏（salt）".to_string())?;
+                let cipher = Cipher::derive(password, &salt, e2ee.iterations)?;
+                let plain = cipher
+                    .open(KEYCHECK_AAD, &kc.nonce, &kc.data)
+                    .map_err(|_| "同步密码不正确（无法解密远端同步数据）".to_string())?;
+                if plain != KEYCHECK_PLAIN {
+                    return Err("同步密码不正确（无法解密远端同步数据）".into());
+                }
+                return Ok(cipher);
+            }
+        }
+        if !self.list_items()?.is_empty() {
+            return Err(
+                "同步目标中已有未加密的旧版条目：请改用新的空同步目录，或清空目标里的 items 目录后重新同步"
+                    .into(),
+            );
+        }
+        let salt = Cipher::new_salt()?;
+        let cipher = Cipher::derive(password, &salt, KDF_ITERATIONS)?;
+        let (nonce, data) = cipher.seal(KEYCHECK_AAD, KEYCHECK_PLAIN)?;
+        let info = RemoteInfo {
+            format: REMOTE_FORMAT.into(),
+            version: 2,
+            created_by: "Armory".into(),
+            e2ee: Some(RemoteE2ee {
+                enabled: true,
+                kdf: KDF_NAME.into(),
+                iterations: KDF_ITERATIONS,
+                salt: B64.encode(salt),
+            }),
+            key_check: Some(KeyCheck { nonce, data }),
+        };
+        self.write_info(&info)?;
+        Ok(cipher)
+    }
+
+    fn list_items(&self) -> Result<HashMap<String, String>, String> {
+        match self {
+            Target::Folder(f) => f.list_items(),
+            Target::WebDav(w) => w.list_items(),
+        }
+    }
+
+    fn get_item(&self, file: &str, cipher: &Cipher) -> Result<Option<SyncItem>, String> {
+        match self {
+            Target::Folder(f) => f.get_item(file, cipher),
+            Target::WebDav(w) => w.get_item(file, cipher),
+        }
+    }
+
+    fn put_item(&self, file: &str, item: &SyncItem, cipher: &Cipher) -> Result<String, String> {
+        match self {
+            Target::Folder(f) => f.put_item(file, item, cipher),
+            Target::WebDav(w) => w.put_item(file, item, cipher),
+        }
+    }
+
+    fn delete_file(&self, rel: &str) -> Result<(), String> {
+        match self {
+            Target::Folder(f) => f.delete_file(rel),
+            Target::WebDav(w) => w.delete_file(rel),
+        }
+    }
+
+    fn lock(&self, device: &str) -> Result<LockHandle, String> {
+        let now = now_ms();
+        let fresh_ms = 15 * 60 * 1000i64;
+        match self {
+            Target::Folder(f) => {
+                let p = f.root.join(".sync.lock");
+                if let Ok(txt) = fs::read_to_string(&p) {
+                    if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+                        let t = v.get("time_ms").and_then(|x| x.as_i64()).unwrap_or(0);
+                        let d = v.get("device").and_then(|x| x.as_str()).unwrap_or("");
+                        if now - t < fresh_ms && d != device {
+                            return Err(format!(
+                                "同步目录正被另一台设备（{}）同步，请稍后再试",
+                                d
+                            ));
+                        }
+                    }
+                    let _ = fs::remove_file(&p);
+                }
+                let body = serde_json::json!({ "device": device, "time_ms": now }).to_string();
+                match fs::OpenOptions::new().write(true).create_new(true).open(&p) {
+                    Ok(mut file) => {
+                        use std::io::Write;
+                        let _ = file.write_all(body.as_bytes());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        return Err("另一台设备正在同步，请稍后再试".into());
+                    }
+                    Err(e) => return Err(format!("无法创建同步锁：{}", e)),
+                }
+                Ok(LockHandle {
+                    target: LockTarget::Folder(p),
+                })
+            }
+            Target::WebDav(w) => {
+                let url = w.url(".sync.lock");
+                if let Ok(resp) = w.req("GET", &url).call() {
+                    if let Ok(txt) = resp.into_string() {
+                        if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+                            let t = v.get("time_ms").and_then(|x| x.as_i64()).unwrap_or(0);
+                            let d = v.get("device").and_then(|x| x.as_str()).unwrap_or("");
+                            if now - t < fresh_ms && d != device {
+                                return Err(format!(
+                                    "同步目录正被另一台设备（{}）同步，请稍后再试",
+                                    d
+                                ));
+                            }
+                        }
+                    }
+                }
+                let body = serde_json::json!({ "device": device, "time_ms": now }).to_string();
+                match w
+                    .req("PUT", &url)
+                    .set("Content-Type", "application/json")
+                    .send_string(&body)
+                {
+                    Ok(_) => Ok(LockHandle {
+                        target: LockTarget::WebDav {
+                            url,
+                            auth: w.auth(),
+                        },
+                    }),
+                    Err(e) => Err(w.status_err("创建远端同步锁", e)),
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 同步主流程
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default)]
+pub struct SyncReport {
+    pub pushed: usize,
+    pub pulled: usize,
+    pub deleted_local: usize,
+    pub removed_remote: usize,
+    pub conflicts: usize,
+    pub unchanged: usize,
+    pub errors: Vec<String>,
+    pub duration_ms: i64,
+}
+
+impl SyncReport {
+    pub fn summary(&self) -> String {
+        let mut s = format!(
+            "上传 {} · 下载 {} · 本地删除 {} · 上传删除 {} · 冲突 {}",
+            self.pushed, self.pulled, self.deleted_local, self.removed_remote, self.conflicts
+        );
+        if !self.errors.is_empty() {
+            s.push_str(&format!(" · 失败 {}", self.errors.len()));
+        }
+        s
+    }
+}
+
+pub fn last_summary(cfg: &SyncConfig) -> Option<String> {
+    let state = load_state();
+    let ts = state.targets.get(&cfg.target_key())?;
+    if ts.last_sync_ms <= 0 {
+        return None;
+    }
+    Some(format!(
+        "上次同步：{} · {}",
+        local_stamp(ts.last_sync_ms),
+        ts.last_summary
+    ))
+}
+
+/// 执行一次同步（阻塞，调用方放后台线程）
+pub fn sync_now(cfg: &SyncConfig) -> Result<SyncReport, String> {
+    let started = now_ms();
+    let target = Target::from_config(cfg)?;
+    let key = cfg.target_key();
+    let mut all_state = load_state();
+    let tstate = all_state.targets.get(&key).cloned().unwrap_or_default();
+    let now = now_ms();
+
+    let local = collect_local_items(&tstate, now);
+    let cipher = target.prepare(&cfg.password)?;
+    let device = device_id();
+    let _guard = target.lock(&device)?;
+
+    // 1) 列出远端条目；只下载标记变化的文件（增量）
+    let listing = target.list_items()?;
+    let state_by_file: HashMap<&str, &ItemState> = tstate
+        .items
+        .values()
+        .map(|s| (s.file.as_str(), s))
+        .collect();
+    let mut remote: BTreeMap<String, RemoteEntry> = BTreeMap::new();
+    let mut fetch_bytes = 0usize;
+    for (file, marker) in &listing {
+        if let Some(st) = state_by_file.get(file.as_str()) {
+            if !st.marker.is_empty() && *marker == st.marker {
+                // 远端未变化：无需下载，用状态里的信息占位
+                remote.insert(
+                    st.id.clone(),
+                    RemoteEntry {
+                        item: SyncItem {
+                            id: st.id.clone(),
+                            kind: st.kind.clone(),
+                            title: st.title.clone(),
+                            updated_time: st.updated_time,
+                            deleted: st.deleted,
+                            is_conflict: false,
+                            payload: Value::Null,
+                        },
+                        hash: st.hash.clone(),
+                        marker: marker.clone(),
+                    },
+                );
+                continue;
+            }
+        }
+        if let Some(it) = target.get_item(file, &cipher)? {
+            fetch_bytes += 1;
+            let h = item_hash(&it);
+            remote.insert(
+                it.id.clone(),
+                RemoteEntry {
+                    item: it,
+                    hash: h,
+                    marker: marker.clone(),
+                },
+            );
+        }
+    }
+
+    // 2) 三方比较，生成同步计划
+    let plan = plan_sync(&local, &tstate, &remote, now);
+    let mut report = SyncReport {
+        conflicts: plan.conflicts.len(),
+        ..Default::default()
+    };
+    let mut errors: Vec<String> = Vec::new();
+    let mut new_items: BTreeMap<String, ItemState> = BTreeMap::new();
+
+    // 3) 先执行上传（只上传本地新增 / 修改 / 删除墓碑）
+    let mut upload_ok: HashMap<String, bool> = HashMap::new();
+    for res in &plan.resolutions {
+        let Some(up) = &res.upload else { continue };
+        let file = item_file(&up.id);
+        match target.put_item(&file, up, &cipher) {
+            Ok(marker) => {
+                upload_ok.insert(res.id.clone(), true);
+                if up.deleted {
+                    report.removed_remote += 1;
+                } else {
+                    report.pushed += 1;
+                }
+                let mut marker = marker;
+                if marker.is_empty() {
+                    marker = format!("h:{}", item_hash(up));
+                }
+                new_items.insert(
+                    up.id.clone(),
+                    ItemState {
+                        id: up.id.clone(),
+                        kind: up.kind.clone(),
+                        title: up.title.clone(),
+                        file,
+                        marker,
+                        hash: item_hash(up),
+                        updated_time: up.updated_time,
+                        deleted: up.deleted,
+                    },
+                );
+            }
+            Err(e) => {
+                upload_ok.insert(res.id.clone(), false);
+                errors.push(format!("上传 {} 失败：{}", res.id, e));
+            }
+        }
+    }
+
+    // 4) 应用远端变更到本地数据文件
+    let applies: Vec<SyncItem> = plan
+        .resolutions
+        .iter()
+        .filter_map(|r| r.apply.clone())
+        .collect();
+    let deletes: Vec<String> = plan
+        .resolutions
+        .iter()
+        .filter(|r| r.delete_local)
+        .map(|r| r.id.clone())
+        .collect();
+    report.pulled = applies.len();
+    report.deleted_local = deletes.len();
+    apply_items(&applies, &deletes, &plan.conflicts, now)?;
+
+    // 5) 更新同步状态（仅记录成功完成的条目）
+    let mut next_state = tstate.clone();
+    for res in &plan.resolutions {
+        if res.upload.is_some() {
+            if upload_ok.get(&res.id).copied().unwrap_or(false) {
+                if let Some(st) = new_items.get(&res.id) {
+                    next_state.items.insert(res.id.clone(), st.clone());
+                }
+            }
+            continue;
+        }
+        if res.apply.is_some() || res.delete_local {
+            if let Some(n) = &res.next {
+                let file = next_state
+                    .items
+                    .get(&res.id)
+                    .map(|s| s.file.clone())
+                    .unwrap_or_else(|| item_file(&res.id));
+                let marker = res
+                    .marker
+                    .clone()
+                    .or_else(|| next_state.items.get(&res.id).map(|s| s.marker.clone()))
+                    .unwrap_or_default();
+                next_state.items.insert(
+                    res.id.clone(),
+                    ItemState {
+                        id: res.id.clone(),
+                        kind: n.kind.clone(),
+                        title: n.title.clone(),
+                        file,
+                        marker,
+                        hash: n.hash.clone(),
+                        updated_time: n.updated_time,
+                        deleted: n.deleted,
+                    },
+                );
+            } else {
+                next_state.items.remove(&res.id);
+            }
+        } else if let Some(n) = &res.next {
+            if let Some(st) = next_state.items.get_mut(&res.id) {
+                st.hash = n.hash.clone();
+                st.deleted = n.deleted;
+                st.updated_time = n.updated_time;
+                st.kind = n.kind.clone();
+                st.title = n.title.clone();
+                if let Some(m) = &res.marker {
+                    st.marker = m.clone();
+                }
+            } else {
+                next_state.items.insert(
+                    res.id.clone(),
+                    ItemState {
+                        id: res.id.clone(),
+                        kind: n.kind.clone(),
+                        title: n.title.clone(),
+                        file: item_file(&res.id),
+                        marker: res.marker.clone().unwrap_or_default(),
+                        hash: n.hash.clone(),
+                        updated_time: n.updated_time,
+                        deleted: n.deleted,
+                    },
+                );
+            }
+        } else if res.next.is_none() && res.apply.is_none() && !res.delete_local && res.upload.is_none() {
+            // 两边都删除：移除状态
+            next_state.items.remove(&res.id);
+        } else {
+            report.unchanged += 1;
+        }
+    }
+
+    // 6) 刷新远端标记（上传后 WebDAV 可能没返回 ETag；同时修正本地文件夹 mtime）
+    if let Ok(list2) = target.list_items() {
+        for st in next_state.items.values_mut() {
+            if let Some(m) = list2.get(&st.file) {
+                st.marker = m.clone();
+            }
+        }
+    }
+
+    let duration_ms = now_ms() - started;
+    report.duration_ms = duration_ms;
+    report.errors = errors.clone();
+    next_state.last_sync_ms = now;
+    next_state.last_summary = report.summary();
+    all_state.targets.insert(key, next_state);
+    save_state(&all_state);
+
+    let _ = fetch_bytes;
+    if errors.is_empty() {
+        Ok(report)
+    } else {
+        Err(format!(
+            "同步部分失败（成功上传 {} / 下载 {}）：{}",
+            report.pushed + report.removed_remote,
+            report.pulled,
+            errors.first().cloned().unwrap_or_default()
+        ))
+    }
+}
+
+/// 测试同步目标是否可用（不修改同步状态 / 数据）
+pub fn test_target(cfg: &SyncConfig) -> Result<String, String> {
+    let target = Target::from_config(cfg)?;
+    let cipher = target.prepare(&cfg.password)?;
+    let list = target.list_items()?;
+    let probe = format!("armory-probe-{}.json", hash_str(&format!("{}", now_ms()))[..10].to_string());
+    let it = SyncItem {
+        id: "probe".into(),
+        kind: "probe".into(),
+        title: "probe".into(),
+        updated_time: now_ms(),
+        deleted: false,
+        is_conflict: false,
+        payload: serde_json::json!({"ok": true}),
+    };
+    target.put_item(&probe, &it, &cipher)?;
+    let _ = target.delete_file(&format!("items/{}", probe));
+    Ok(format!("连接成功：目标已有 {} 个条目（加密已启用）", list.len()))
+}
+
+// ---------------------------------------------------------------------------
+// 导出 / 导入
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default)]
+pub struct ExportSummary {
+    pub path: PathBuf,
+    pub total: usize,
+    pub apps: usize,
+    pub ignores: usize,
+    pub komi: usize,
+    pub favs: usize,
+    pub cookies: usize,
+}
+
+pub fn export_to_folder(folder: &Path, password: &str) -> Result<ExportSummary, String> {
+    if password.trim().is_empty() {
+        return Err("请先在「设置 → 同步与备份」中设置加密密码（导出文件会加密保存）".into());
+    }
+    fs::create_dir_all(folder).map_err(|e| format!("无法创建导出目录：{}", e))?;
+    let now = now_ms();
+    let empty = TargetState::default();
+    let items_map = collect_local_items(&empty, now);
+    let items: Vec<SyncItem> = items_map.into_values().filter(|i| !i.deleted).collect();
+    let mut sum = ExportSummary {
+        path: folder.join(format!("Armory-Sync-{}.json", crate::util::stamp())),
+        total: items.len(),
+        ..Default::default()
+    };
+    for it in &items {
+        match it.kind.as_str() {
+            "app" => sum.apps += 1,
+            "ignore" => sum.ignores += 1,
+            "komi" => sum.komi += 1,
+            "fav" => sum.favs += 1,
+            "cookie" => sum.cookies += 1,
+            _ => {}
+        }
+    }
+    let bundle = Bundle {
+        format: BUNDLE_FORMAT.into(),
+        version: BUNDLE_VERSION,
+        exported_at: now,
+        app_version: crate::ui::VERSION.to_string(),
+        items,
+    };
+    let plain = serde_json::to_vec_pretty(&bundle).map_err(|e| format!("生成导出文件失败：{}", e))?;
+    // 整份备份用密码派生密钥加密后写入，文件内不保留任何 Cookie / 收藏明文
+    let salt = Cipher::new_salt()?;
+    let cipher = Cipher::derive(password, &salt, KDF_ITERATIONS)?;
+    let (nonce, data) = cipher.seal(EXPORT_AAD, &plain)?;
+    let envelope = ExportEnvelope {
+        format: EXPORT_FORMAT.into(),
+        v: EXPORT_VERSION,
+        kdf: KDF_NAME.into(),
+        iterations: KDF_ITERATIONS,
+        salt: B64.encode(salt),
+        nonce,
+        data,
+    };
+    let body = serde_json::to_string_pretty(&envelope).map_err(|e| format!("生成导出文件失败：{}", e))?;
+    fs::write(&sum.path, body).map_err(|e| format!("写入导出文件失败：{}", e))?;
+    Ok(sum)
+}
+
+impl ExportSummary {
+    pub fn summary(&self) -> String {
+        format!(
+            "已导出 {} 条（本地发现应用 {} · 忽略 {} · Komi 收藏 {} · YunX 收藏 {} · Cookie 账号 {}）→ {}",
+            self.total,
+            self.apps,
+            self.ignores,
+            self.komi,
+            self.favs,
+            self.cookies,
+            self.path.display()
+        )
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ImportReport {
+    pub total: usize,
+    pub added: usize,
+    pub updated: usize,
+    pub unchanged: usize,
+    pub skipped: usize,
+}
+
+impl ImportReport {
+    pub fn summary(&self) -> String {
+        format!(
+            "已导入 {} 条：新增 {} · 更新 {} · 已存在 {} · 跳过 {}",
+            self.total, self.added, self.updated, self.unchanged, self.skipped
+        )
+    }
+}
+
+/// 读取导出的备份文件并与本机数据合并（新增 / 同 id 覆盖更新，不删除本机已有数据）
+pub fn import_file(path: &Path, password: &str) -> Result<ImportReport, String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("读取导入文件失败：{}", e))?;
+    let root: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("导入文件不是有效的 JSON 备份：{}", e))?;
+    let fmt = root.get("format").and_then(|x| x.as_str()).unwrap_or("");
+    let bundle: Bundle = if fmt == EXPORT_FORMAT {
+        if password.trim().is_empty() {
+            return Err("该备份文件已加密，请先在「设置 → 同步与备份」中填写加密密码".into());
+        }
+        let env: ExportEnvelope = serde_json::from_value(root)
+            .map_err(|e| format!("加密备份文件格式损坏：{}", e))?;
+        if env.v > EXPORT_VERSION {
+            return Err(format!(
+                "备份文件加密格式 v{} 高于当前支持的 v{}，请升级藏器后再导入",
+                env.v, EXPORT_VERSION
+            ));
+        }
+        if env.kdf != KDF_NAME {
+            return Err(format!("备份文件使用了不支持的加密算法：{}", env.kdf));
+        }
+        let salt = B64
+            .decode(env.salt.trim())
+            .map_err(|_| "加密备份文件损坏（salt）".to_string())?;
+        let cipher = Cipher::derive(password, &salt, env.iterations)?;
+        let plain = cipher
+            .open(EXPORT_AAD, &env.nonce, &env.data)
+            .map_err(|_| "解密失败：密码不正确或备份文件已损坏".to_string())?;
+        serde_json::from_slice(&plain)
+            .map_err(|e| format!("解密后的备份内容损坏：{}", e))?
+    } else if fmt == BUNDLE_FORMAT {
+        // 兼容旧版未加密的明文备份（仅允许读取，新的导出始终加密）
+        serde_json::from_value(root).map_err(|e| format!("导入文件不是有效的 JSON 备份：{}", e))?
+    } else {
+        return Err("不是藏器的同步备份文件（format 字段不匹配）".into());
+    };
+    if bundle.format != BUNDLE_FORMAT {
+        return Err("不是藏器的同步备份文件（format 字段不匹配）".into());
+    }
+    if bundle.version > BUNDLE_VERSION {
+        return Err(format!(
+            "备份文件版本 v{} 高于当前支持的 v{}，请升级藏器后再导入",
+            bundle.version, BUNDLE_VERSION
+        ));
+    }
+    let mut report = ImportReport::default();
+    let mut cf = read_custom();
+    let mut kf = crate::komi::load();
+    let mut favs = crate::yunx::load_favs();
+    let mut login = read_login_raw();
+    let mut dirty_custom = false;
+    let mut dirty_komi = false;
+    let mut dirty_fav = false;
+    let mut dirty_login = false;
+
+    for it in &bundle.items {
+        if it.deleted {
+            report.skipped += 1;
+            continue;
+        }
+        report.total += 1;
+        match it.kind.as_str() {
+            "app" => {
+                let mut e: Entry = serde_json::from_value(it.payload.clone())
+                    .map_err(|e| format!("备份条目 {} 无法解析：{}", it.id, e))?;
+                e.custom = true;
+                e.auto = true;
+                e.synced = true;
+                if let Some(pos) = cf.entries.iter().position(|x| x.id == e.id) {
+                    let same = serde_json::to_value(&cf.entries[pos]).ok() == serde_json::to_value(&e).ok();
+                    if same {
+                        report.unchanged += 1;
+                    } else {
+                        cf.entries[pos] = e;
+                        report.updated += 1;
+                        dirty_custom = true;
+                    }
+                } else {
+                    cf.entries.push(e);
+                    report.added += 1;
+                    dirty_custom = true;
+                }
+            }
+            "ignore" => {
+                let p: IgnorePayload = serde_json::from_value(it.payload.clone())
+                    .map_err(|e| format!("备份条目 {} 无法解析：{}", it.id, e))?;
+                let id = p.id.trim().to_string();
+                if id.is_empty() {
+                    report.skipped += 1;
+                } else if cf.ignored.iter().any(|x| x.eq_ignore_ascii_case(&id)) {
+                    report.unchanged += 1;
+                } else {
+                    cf.ignored.push(id);
+                    report.added += 1;
+                    dirty_custom = true;
+                }
+            }
+            "komi" => {
+                let repo: crate::komi::Repo = serde_json::from_value(it.payload.clone())
+                    .map_err(|e| format!("备份条目 {} 无法解析：{}", it.id, e))?;
+                if repo.full_name.trim().is_empty() {
+                    report.skipped += 1;
+                } else if let Some(pos) = kf
+                    .favorites
+                    .iter()
+                    .position(|r| r.full_name.eq_ignore_ascii_case(&repo.full_name))
+                {
+                    let same = serde_json::to_value(&kf.favorites[pos]).ok() == serde_json::to_value(&repo).ok();
+                    if same {
+                        report.unchanged += 1;
+                    } else {
+                        kf.favorites[pos] = repo;
+                        report.updated += 1;
+                        dirty_komi = true;
+                    }
+                } else {
+                    kf.favorites.insert(0, repo);
+                    report.added += 1;
+                    dirty_komi = true;
+                }
+            }
+            "fav" => {
+                let f: FavItem = serde_json::from_value(it.payload.clone())
+                    .map_err(|e| format!("备份条目 {} 无法解析：{}", it.id, e))?;
+                if f.url.trim().is_empty() {
+                    report.skipped += 1;
+                } else if let Some(pos) = favs.iter().position(|x| x.url == f.url) {
+                    let same = serde_json::to_value(&favs[pos]).ok() == serde_json::to_value(&f).ok();
+                    if same {
+                        report.unchanged += 1;
+                    } else {
+                        favs[pos] = f;
+                        report.updated += 1;
+                        dirty_fav = true;
+                    }
+                } else {
+                    favs.insert(0, f);
+                    report.added += 1;
+                    dirty_fav = true;
+                }
+            }
+            "cookie" => {
+                let p: CookiePayload = serde_json::from_value(it.payload.clone())
+                    .map_err(|e| format!("备份条目 {} 无法解析：{}", it.id, e))?;
+                let platform = p.platform.trim().to_string();
+                let mut acct = p.account;
+                acct.cookie = acct.cookie.replace(['\r', '\n'], " ").trim().to_string();
+                if platform.is_empty() || acct.cookie.is_empty() {
+                    report.skipped += 1;
+                    continue;
+                }
+                let list = login.accounts.entry(platform.clone()).or_default();
+                if let Some(ex) = list.iter_mut().find(|a| a.cookie == acct.cookie) {
+                    if ex.nickname == acct.nickname
+                        && ex.remark == acct.remark
+                        && ex.account == acct.account
+                    {
+                        report.unchanged += 1;
+                    } else {
+                        ex.nickname = acct.nickname;
+                        ex.remark = acct.remark;
+                        ex.account = acct.account;
+                        report.updated += 1;
+                        dirty_login = true;
+                    }
+                } else {
+                    let mut id = acct.id.trim().to_string();
+                    if id.is_empty() || list.iter().any(|a| a.id == id) {
+                        id = format!(
+                            "{}-{}",
+                            platform,
+                            &cookie_cred_hash(&platform, &acct.cookie)[..10]
+                        );
+                    }
+                    let mut used = id.clone();
+                    let mut n = 1;
+                    while list.iter().any(|a| a.id == used) {
+                        used = format!("{}-{}", id, n);
+                        n += 1;
+                    }
+                    acct.id = used.clone();
+                    list.push(acct);
+                    let primary_ok = login
+                        .primary
+                        .get(&platform)
+                        .map(|pid| list.iter().any(|a| a.id == *pid))
+                        .unwrap_or(false);
+                    if !primary_ok {
+                        login.primary.insert(platform, used);
+                    }
+                    report.added += 1;
+                    dirty_login = true;
+                }
+            }
+            _ => report.skipped += 1,
+        }
+    }
+    if dirty_custom {
+        if cf.entries.iter().any(|e| e.auto && e.category == "auto-discovered")
+            && !cf.categories.iter().any(|c| c.id == "auto-discovered")
+        {
+            cf.categories.push(crate::model::Category {
+                id: "auto-discovered".into(),
+                name: "自动发现".into(),
+                icon: "自".into(),
+                desc: "从 winget list 与注册表卸载项自动发现 / 同步的本机条目".into(),
+            });
+        }
+        save_custom_file(&cf);
+    }
+    if dirty_komi {
+        crate::komi::save(&kf);
+    }
+    if dirty_fav {
+        crate::yunx::save_favs(&favs);
+    }
+    if dirty_login {
+        crate::yunx::save_login(&login);
+    }
+    Ok(report)
+}
+
+// ---------------------------------------------------------------------------
+// 单元测试
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// APPDATA 是进程级环境变量：涉及 appdata 的测试必须串行
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn item(id: &str, kind: &str, payload: Value, t: i64) -> SyncItem {
+        SyncItem {
+            id: id.into(),
+            kind: kind.into(),
+            title: id.into(),
+            updated_time: t,
+            deleted: false,
+            is_conflict: false,
+            payload,
+        }
+    }
+
+    fn to_map(items: Vec<SyncItem>) -> BTreeMap<String, SyncItem> {
+        items.into_iter().map(|i| (i.id.clone(), i)).collect()
+    }
+
+    fn remote_from(local: &BTreeMap<String, SyncItem>) -> BTreeMap<String, RemoteEntry> {
+        local
+            .iter()
+            .map(|(id, it)| {
+                (
+                    id.clone(),
+                    RemoteEntry {
+                        item: it.clone(),
+                        hash: item_hash(it),
+                        marker: "m1".into(),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    fn apply_plan_to_state(plan: &SyncPlan, state: &mut TargetState) {
+        for r in &plan.resolutions {
+            if r.upload.is_some() {
+                if let Some(n) = &r.next {
+                    state.items.insert(
+                        r.id.clone(),
+                        ItemState {
+                            id: r.id.clone(),
+                            kind: n.kind.clone(),
+                            title: n.title.clone(),
+                            file: item_file(&r.id),
+                            marker: "m".into(),
+                            hash: n.hash.clone(),
+                            updated_time: n.updated_time,
+                            deleted: n.deleted,
+                        },
+                    );
+                }
+            } else if let Some(n) = &r.next {
+                state.items.insert(
+                    r.id.clone(),
+                    ItemState {
+                        id: r.id.clone(),
+                        kind: n.kind.clone(),
+                        title: n.title.clone(),
+                        file: item_file(&r.id),
+                        marker: "m".into(),
+                        hash: n.hash.clone(),
+                        updated_time: n.updated_time,
+                        deleted: n.deleted,
+                    },
+                );
+            } else if r.next.is_none() && (r.apply.is_some() || r.delete_local || r.upload.is_some()) {
+                state.items.remove(&r.id);
+            }
+        }
+    }
+
+    #[test]
+    fn hash_and_names_are_stable() {
+        let a = item("komi:owner/repo", "komi", serde_json::json!({"x": 1}), 1);
+        let b = item("komi:owner/repo", "komi", serde_json::json!({"x": 1}), 999);
+        assert_eq!(item_hash(&a), item_hash(&b));
+        let c = item("komi:owner/repo", "komi", serde_json::json!({"x": 2}), 1);
+        assert_ne!(item_hash(&a), item_hash(&c));
+        assert!(item_file("komi:owner/repo").ends_with(".json"));
+        assert!(!item_file("fav:https://a/b?c=1").contains('/'));
+    }
+
+    #[test]
+    fn new_local_item_is_uploaded_and_second_sync_is_noop() {
+        let local = to_map(vec![item("komi:a/b", "komi", serde_json::json!({"n": "b"}), 10)]);
+        let state = TargetState::default();
+        let remote = BTreeMap::new();
+        let plan = plan_sync(&local, &state, &remote, 100);
+        assert_eq!(plan.push_active, 1);
+        assert_eq!(plan.resolutions.len(), 1);
+        assert!(plan.resolutions[0].upload.is_some());
+
+        let mut st = state;
+        apply_plan_to_state(&plan, &mut st);
+        let remote = remote_from(&local);
+        let plan2 = plan_sync(&local, &st, &remote, 200);
+        assert_eq!(plan2.push_active, 0);
+        assert_eq!(plan2.pull_active, 0);
+        assert_eq!(plan2.conflicts.len(), 0);
+    }
+
+    #[test]
+    fn new_remote_item_is_pulled() {
+        let remote_item = item("fav:https://x/y", "fav", serde_json::json!({"url": "https://x/y"}), 10);
+        let remote = to_map(vec![remote_item.clone()]);
+        let re = remote_from(&remote);
+        let plan = plan_sync(&BTreeMap::new(), &TargetState::default(), &re, 100);
+        assert_eq!(plan.pull_active, 1);
+        assert_eq!(plan.resolutions[0].apply.as_ref().unwrap().id, "fav:https://x/y");
+    }
+
+    #[test]
+    fn local_delete_uploads_tombstone() {
+        let local = to_map(vec![item("komi:a/b", "komi", serde_json::json!({"n": "b"}), 10)]);
+        let mut st = TargetState::default();
+        let plan = plan_sync(&local, &st, &BTreeMap::new(), 100);
+        apply_plan_to_state(&plan, &mut st);
+        // 本地删除该收藏
+        let plan2 = plan_sync(&BTreeMap::new(), &st, &remote_from(&local), 200);
+        assert_eq!(plan2.push_deleted, 1);
+        let up = plan2.resolutions[0].upload.as_ref().unwrap();
+        assert!(up.deleted);
+    }
+
+    #[test]
+    fn remote_tombstone_deletes_local() {
+        let local = to_map(vec![item("komi:a/b", "komi", serde_json::json!({"n": "b"}), 10)]);
+        let mut st = TargetState::default();
+        let plan = plan_sync(&local, &st, &BTreeMap::new(), 100);
+        apply_plan_to_state(&plan, &mut st);
+        let mut tomb = item("komi:a/b", "komi", Value::Null, 300);
+        tomb.deleted = true;
+        let remote = BTreeMap::from([(
+            "komi:a/b".to_string(),
+            RemoteEntry {
+                hash: item_hash(&tomb),
+                item: tomb,
+                marker: "m2".into(),
+            },
+        )]);
+        let plan2 = plan_sync(&local, &st, &remote, 400);
+        assert_eq!(plan2.delete_local, 1);
+        assert!(plan2.resolutions[0].delete_local);
+    }
+
+    #[test]
+    fn both_modified_conflict_keeps_remote_and_archives_local() {
+        let base = to_map(vec![item("komi:a/b", "komi", serde_json::json!({"v": 1}), 10)]);
+        let mut st = TargetState::default();
+        let plan = plan_sync(&base, &st, &BTreeMap::new(), 100);
+        apply_plan_to_state(&plan, &mut st);
+        let local = to_map(vec![item("komi:a/b", "komi", serde_json::json!({"v": 2}), 200)]);
+        let remote_item = item("komi:a/b", "komi", serde_json::json!({"v": 3}), 250);
+        let remote = BTreeMap::from([(
+            "komi:a/b".to_string(),
+            RemoteEntry {
+                hash: item_hash(&remote_item),
+                item: remote_item,
+                marker: "m2".into(),
+            },
+        )]);
+        let plan2 = plan_sync(&local, &st, &remote, 300);
+        assert_eq!(plan2.conflicts.len(), 1);
+        let r = &plan2.resolutions[0];
+        assert_eq!(r.apply.as_ref().unwrap().payload["v"], 3);
+        assert_eq!(r.conflict.as_ref().unwrap().local.as_ref().unwrap().payload["v"], 2);
+        assert!(r.upload.is_none());
+    }
+
+    #[test]
+    fn local_edit_survives_remote_delete() {
+        let base = to_map(vec![item("fav:u", "fav", serde_json::json!({"url": "u", "title": "a"}), 10)]);
+        let mut st = TargetState::default();
+        let plan = plan_sync(&base, &st, &BTreeMap::new(), 100);
+        apply_plan_to_state(&plan, &mut st);
+        let local = to_map(vec![item("fav:u", "fav", serde_json::json!({"url": "u", "title": "b"}), 200)]);
+        let mut tomb = item("fav:u", "fav", Value::Null, 250);
+        tomb.deleted = true;
+        let remote = BTreeMap::from([(
+            "fav:u".to_string(),
+            RemoteEntry {
+                hash: item_hash(&tomb),
+                item: tomb,
+                marker: "m2".into(),
+            },
+        )]);
+        let plan2 = plan_sync(&local, &st, &remote, 300);
+        assert!(plan2.resolutions[0].upload.is_some());
+        assert_eq!(plan2.conflicts.len(), 1);
+    }
+
+    #[test]
+    fn propfind_parses_namespace_and_etag() {
+        let xml = r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:">
+  <d:response><d:href>/dav/sync/items/</d:href><d:propstat><d:prop><d:getetag>"abc"</d:getetag></d:prop></d:propstat></d:response>
+  <d:response><d:href>/dav/sync/items/deadbeef.json</d:href><d:propstat><d:prop><d:getetag>"etag-1"</d:getetag><d:getlastmodified>Sun, 27 Dec 2026 01:00:00 GMT</d:getlastmodified></d:prop></d:propstat></d:response>
+</d:multistatus>"#;
+        let out = parse_propfind(xml);
+        assert_eq!(out.len(), 2);
+        assert!(out[0].0.ends_with("/items/"));
+        assert_eq!(out[1].0, "/dav/sync/items/deadbeef.json");
+        assert_eq!(out[1].1, "e:etag-1");
+    }
+
+    #[test]
+    fn base64_matches_known_values() {
+        assert_eq!(b64_encode(b"user:pass"), "dXNlcjpwYXNz");
+        assert_eq!(b64_encode(b"a"), "YQ==");
+        assert_eq!(b64_encode(b"ab"), "YWI=");
+    }
+
+    #[test]
+    fn full_sync_two_devices_via_folder_target() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let orig_appdata = std::env::var_os("APPDATA");
+        let base = std::env::temp_dir().join(format!(
+            "armory-sync-e2e-{}",
+            hash_str(&format!("{}", now_ms()))[..10].to_string()
+        ));
+        let dev_a = base.join("appdata-a");
+        let dev_b = base.join("appdata-b");
+        let target_dir = base.join("target");
+        fs::create_dir_all(&dev_a).unwrap();
+        fs::create_dir_all(&dev_b).unwrap();
+
+        // ---- 设备 A：准备四类本地数据 ----
+        std::env::set_var("APPDATA", &dev_a);
+        let custom = CustomFile {
+            entries: vec![Entry {
+                id: "auto-vendor.app".into(),
+                name: "Demo App".into(),
+                category: "auto-discovered".into(),
+                desc: "自动发现".into(),
+                auto: true,
+                custom: true,
+                ..Default::default()
+            }],
+            categories: vec![],
+            ignored: vec!["other.app".into()],
+        };
+        save_custom_file(&custom);
+        let mut kf = crate::komi::KomiFile::default();
+        kf.favorites.push(crate::komi::Repo {
+            full_name: "owner/repo".into(),
+            name: "repo".into(),
+            description: "desc".into(),
+            html_url: "https://github.com/owner/repo".into(),
+            stars: 12,
+            language: "Rust".into(),
+            topics: vec!["windows".into()],
+            pushed_at: "2026-12-01T00:00:00Z".into(),
+        });
+        crate::komi::save(&kf);
+        let favs = vec![FavItem {
+            url: "https://pan.quark.cn/s/abc".into(),
+            title: "测试收藏".into(),
+            platform: "夸克网盘".into(),
+            passcode: "1234".into(),
+            time: "2026-12-27 10:00:00".into(),
+        }];
+        crate::yunx::save_favs(&favs);
+        let mut login = PanLogin::default();
+        login.add_account("quark", "__pus=a; __puus=b", false, "web", "13800000000");
+        login.update_meta("quark", "quark", "昵称A", "13800000000");
+        login.add_account(crate::video::COOKIE_BILIBILI, "SESSDATA=x; bili_jct=y", false, "cookie", "");
+        crate::yunx::save_login(&login);
+
+        let cfg = SyncConfig {
+            kind: "folder".into(),
+            folder: target_dir.to_string_lossy().to_string(),
+            password: "device-pass".into(),
+            ..Default::default()
+        };
+        // 目标目录里不应出现任何明文 Cookie / 标题 / 网址
+        let rep_a = sync_now(&cfg).expect("A sync");
+        assert_eq!(rep_a.pushed, 6, "应上传 app/ignore/komi/fav/2 个 cookie 共 6 条");
+        assert!(rep_a.errors.is_empty());
+        for ent in fs::read_dir(target_dir.join("items")).unwrap().flatten() {
+            let txt = fs::read_to_string(ent.path()).unwrap();
+            assert!(txt.contains(ENC_ITEM_FORMAT), "远端条目应为密文信封");
+            assert!(!txt.contains("SESSDATA"), "远端不应出现 Cookie 明文");
+            assert!(!txt.contains("owner/repo"), "远端不应出现收藏明文");
+            assert!(!txt.contains("1234"), "远端不应出现提取码明文");
+        }
+        let info_txt = fs::read_to_string(target_dir.join("info.json")).unwrap();
+        assert!(info_txt.contains("pbkdf2-hmac-sha256"));
+        assert!(!info_txt.contains("device-pass"));
+
+        // 错误密码：拒绝同步且不破坏远端
+        let wrong = SyncConfig {
+            password: "wrong-pass".into(),
+            ..cfg.clone()
+        };
+        let err = sync_now(&wrong).expect_err("错误密码必须失败");
+        assert!(err.contains("密码不正确"), "err={err}");
+
+        // ---- 设备 B：空数据首次同步 → 全部下载 ----
+        std::env::set_var("APPDATA", &dev_b);
+        let rep_b = sync_now(&cfg).expect("B sync");
+        assert_eq!(rep_b.pushed, 0);
+        assert_eq!(rep_b.pulled, 6, "应用 6 条有效条目（含 2 个 Cookie 账号）");
+        let cf_b = read_custom();
+        assert!(cf_b.entries.iter().any(|e| e.id == "auto-vendor.app" && e.synced && e.auto));
+        assert!(cf_b.ignored.iter().any(|x| x.eq_ignore_ascii_case("other.app")));
+        let kf_b = crate::komi::load();
+        assert_eq!(kf_b.favorites.len(), 1);
+        assert_eq!(kf_b.favorites[0].full_name, "owner/repo");
+        let fav_b = crate::yunx::load_favs();
+        assert_eq!(fav_b.len(), 1);
+        assert_eq!(fav_b[0].passcode, "1234");
+        let login_b = crate::yunx::load_login();
+        assert_eq!(login_b.get("quark"), "__pus=a; __puus=b");
+        assert_eq!(login_b.get(crate::video::COOKIE_BILIBILI), "SESSDATA=x; bili_jct=y");
+        assert_eq!(login_b.accounts_of("quark")[0].nickname, "昵称A");
+
+        // B 再次同步：完全无变化（内容哈希一致）
+        let rep_b2 = sync_now(&cfg).expect("B resync");
+        assert_eq!((rep_b2.pushed, rep_b2.pulled, rep_b2.removed_remote), (0, 0, 0));
+
+        // B 修改 YunX 收藏标题并删除 Komi 收藏 → 同步上传；A 同步后跟随变化
+        let mut fav_b = crate::yunx::load_favs();
+        fav_b[0].title = "新标题".into();
+        crate::yunx::save_favs(&fav_b);
+        let mut kf_b = crate::komi::load();
+        kf_b.favorites.clear();
+        crate::komi::save(&kf_b);
+        let rep_b3 = sync_now(&cfg).expect("B edit sync");
+        assert_eq!(rep_b3.pushed, 1);
+        assert_eq!(rep_b3.removed_remote, 1);
+
+        std::env::set_var("APPDATA", &dev_a);
+        let rep_a2 = sync_now(&cfg).expect("A resync");
+        assert_eq!(rep_a2.pulled, 1);
+        assert_eq!(rep_a2.deleted_local, 1);
+        let fav_a = crate::yunx::load_favs();
+        assert_eq!(fav_a[0].title, "新标题");
+        assert!(crate::komi::load().favorites.is_empty());
+
+        // 还原环境变量并清理
+        match orig_appdata {
+            Some(v) => std::env::set_var("APPDATA", v),
+            None => std::env::remove_var("APPDATA"),
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn export_then_import_merges_without_duplicates() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let orig_appdata = std::env::var_os("APPDATA");
+        let base = std::env::temp_dir().join(format!(
+            "armory-export-e2e-{}",
+            hash_str(&format!("{}", now_ms()))[..10].to_string()
+        ));
+        let dev_a = base.join("appdata-a");
+        let dev_b = base.join("appdata-b");
+        let export_dir = base.join("export");
+        fs::create_dir_all(&dev_a).unwrap();
+        fs::create_dir_all(&dev_b).unwrap();
+
+        std::env::set_var("APPDATA", &dev_a);
+        let custom = CustomFile {
+            entries: vec![Entry {
+                id: "auto-demo.app".into(),
+                name: "Demo".into(),
+                category: "auto-discovered".into(),
+                auto: true,
+                custom: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        save_custom_file(&custom);
+        let mut kf = crate::komi::KomiFile::default();
+        kf.favorites.push(crate::komi::Repo {
+            full_name: "a/b".into(),
+            name: "b".into(),
+            ..Default::default()
+        });
+        crate::komi::save(&kf);
+        crate::yunx::save_favs(&[FavItem {
+            url: "https://example.com/s/1".into(),
+            title: "分享".into(),
+            platform: "夸克网盘".into(),
+            passcode: "abcd".into(),
+            time: "2026-12-27 10:00:00".into(),
+        }]);
+        let mut login = PanLogin::default();
+        login.add_account("baidu", "BDUSS=test-cookie", false, "cookie", "");
+        login.update_meta("baidu", "baidu", "百度用户", "");
+        crate::yunx::save_login(&login);
+
+        let sum = export_to_folder(&export_dir, "export-pass").expect("export");
+        assert_eq!((sum.apps, sum.komi, sum.favs, sum.cookies), (1, 1, 1, 1));
+        assert!(sum.path.exists());
+        let raw = fs::read_to_string(&sum.path).unwrap();
+        assert!(raw.contains(EXPORT_FORMAT), "导出文件应为加密信封");
+        assert!(!raw.contains("BDUSS=test-cookie"), "导出文件不应包含 Cookie 明文");
+        assert!(!raw.contains("https://example.com/s/1"), "导出文件不应包含收藏明文");
+        assert!(!raw.contains("auto-demo.app"), "导出文件不应包含应用明文");
+
+        // 空密码导出应失败
+        assert!(export_to_folder(&export_dir, "  ").is_err());
+
+        std::env::set_var("APPDATA", &dev_b);
+        // 错误密码导入必须明确失败，且不写入任何数据
+        let wrong = import_file(&sum.path, "bad-pass").expect_err("错误密码应失败");
+        assert!(wrong.contains("密码不正确"), "err={wrong}");
+        assert!(read_custom().entries.is_empty());
+        // 未加密的旧备份仍可读取（兼容）
+        let rep = import_file(&sum.path, "export-pass").expect("import");
+        assert_eq!((rep.total, rep.added, rep.updated, rep.unchanged), (4, 4, 0, 0));
+        assert!(read_custom().entries.iter().any(|e| e.id == "auto-demo.app" && e.synced));
+        assert_eq!(crate::komi::load().favorites.len(), 1);
+        assert_eq!(crate::yunx::load_favs().len(), 1);
+        let login_b = crate::yunx::load_login();
+        assert_eq!(login_b.get("baidu"), "BDUSS=test-cookie");
+        assert_eq!(login_b.accounts_of("baidu")[0].nickname, "百度用户");
+
+        // 再次导入同一份备份：全部保持不变，不产生重复
+        let rep2 = import_file(&sum.path, "export-pass").expect("import again");
+        assert_eq!((rep2.added, rep2.updated, rep2.unchanged), (0, 0, 4));
+        assert_eq!(read_custom().entries.len(), 1);
+        assert_eq!(crate::komi::load().favorites.len(), 1);
+        assert_eq!(crate::yunx::load_favs().len(), 1);
+        assert_eq!(crate::yunx::load_login().accounts_of("baidu").len(), 1);
+
+        match orig_appdata {
+            Some(v) => std::env::set_var("APPDATA", v),
+            None => std::env::remove_var("APPDATA"),
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn folder_target_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("armory-sync-test-{}", hash_str(&format!("{}", now_ms()))[..10].to_string()));
+        let target = FolderRemote::new(&dir.to_string_lossy());
+        let tgt = Target::Folder(FolderRemote::new(&dir.to_string_lossy()));
+        let cipher = tgt.prepare("roundtrip-pass").unwrap();
+        // 同一密码再次准备应成功（通过 key_check 校验），错误密码应失败
+        assert!(tgt.prepare("roundtrip-pass").is_ok());
+        let err = tgt.prepare("other-pass").err().unwrap();
+        assert!(err.contains("密码不正确"), "err={err}");
+        let it = item("fav:https://example.com/a", "fav", serde_json::json!({"url":"https://example.com/a"}), 42);
+        let file = item_file(&it.id);
+        let marker = target.put_item(&file, &it, &cipher).unwrap();
+        assert!(!marker.is_empty());
+        let raw = fs::read_to_string(dir.join("items").join(&file)).unwrap();
+        assert!(!raw.contains("https://example.com/a"));
+        assert!(decrypt_item(&cipher, &file, &raw).unwrap().is_some());
+        // 换到别的文件名（AAD 不匹配）或错误密钥不能解密
+        assert!(decrypt_item(&cipher, "other.json", &raw).is_err());
+        let wrong_cipher = Cipher::derive("other-pass", &[7u8; SALT_LEN], KDF_ITERATIONS).unwrap();
+        assert!(decrypt_item(&wrong_cipher, &file, &raw).is_err());
+        let list = target.list_items().unwrap();
+        assert!(list.contains_key(&file));
+        let got = target.get_item(&file, &cipher).unwrap().unwrap();
+        assert_eq!(got.id, it.id);
+        assert_eq!(item_hash(&got), item_hash(&it));
+        target.delete_file(&format!("items/{}", file)).unwrap();
+        assert!(target.get_item(&file, &cipher).unwrap().is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

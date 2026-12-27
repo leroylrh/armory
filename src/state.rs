@@ -12,6 +12,10 @@ use winreg::{RegKey, RegValue};
 
 #[derive(Clone, Debug, Default)]
 pub struct RegApp {
+    /// 卸载项在注册表 Uninstall 下的子键名（注册表自动发现条目的稳定标识）
+    pub key: String,
+    /// 卸载项 SystemComponent=1（驱动 / 运行时子组件，自动发现时跳过）
+    pub system_component: bool,
     pub name: String,
     pub version: String,
     pub publisher: String,
@@ -70,6 +74,8 @@ pub struct EnvStatus {
 #[derive(Clone, Debug, Default)]
 pub struct ScanData {
     pub rows: Vec<WingetRow>,
+    /// 注册表卸载项（自动发现 ARP 条目与图标 / 卸载命令解析用）
+    pub reg_apps: Vec<RegApp>,
     pub reg_count: usize,
     pub snaps: HashMap<String, Snap>,
     /// 条目 id → 应用图标来源（注册表 DisplayIcon / 开始菜单快捷方式 / 条目路径 / PATH 里的 exe）
@@ -477,6 +483,8 @@ pub fn registry_apps() -> Vec<RegApp> {
                     }
                 })
                 .or_insert(RegApp {
+                    key: sub_name.clone(),
+                    system_component: sys == 1,
                     name: name.trim().to_string(),
                     version: version.trim().to_string(),
                     publisher,
@@ -699,9 +707,11 @@ pub fn scan_all(entries: &[Entry], env_items: &[EnvItem]) -> ScanData {
         });
     }
 
+    let reg_count = reg.len();
     ScanData {
         rows,
-        reg_count: reg.len(),
+        reg_apps: reg,
+        reg_count,
         snaps,
         icons,
         install_dirs,
@@ -753,6 +763,104 @@ pub fn discover_extra(entries: &[Entry], rows: &[WingetRow], ignored: &HashSet<S
             continue;
         }
         out.push(r.clone());
+    }
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out
+}
+
+/// 注册表自动发现条目的稳定 id：由卸载项子键名生成（同一条卸载项多次扫描得到同一个 id）
+pub fn arp_entry_id(key: &str) -> String {
+    let mut s = String::from("auto-arp-");
+    for c in key.chars() {
+        if c.is_ascii_alphanumeric() {
+            s.push(c.to_ascii_lowercase());
+        } else if matches!(c, '-' | '_' | '.') {
+            s.push(c);
+        } else {
+            s.push('-');
+            s.push_str(&format!("{:x}", c as u32));
+        }
+    }
+    s
+}
+
+/// 注册表卸载项里自动发现的本机额外软件：只登记在 Uninstall 注册表项里、winget list 没有可解析行的应用
+/// （如 `HKCU\...\Uninstall\Wireless-Device-Battery-Monitor-CN` → 无线设备电量监视器 CN）
+#[derive(Clone, Debug, Default)]
+pub struct ArpExtra {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+}
+
+/// 从注册表卸载项自动发现未被清单认领的软件（winget list 的 ARP 行带反斜杠且名字可含空格，解析不可靠，
+/// 这里直接遍历 registry_apps 的结果）。
+/// 生成的自动发现条目用 match_re 精确匹配 DisplayName，命中后版本 / 图标 / 安装目录 / 卸载命令都走注册表字段。
+pub fn discover_extra_arp(
+    entries: &[Entry],
+    reg: &[RegApp],
+    rows: &[WingetRow],
+    ignored: &HashSet<String>,
+) -> Vec<ArpExtra> {
+    let match_res: Vec<regex::Regex> = entries
+        .iter()
+        .filter(|e| !e.match_re.is_empty())
+        .filter_map(|e| regex::RegexBuilder::new(&e.match_re).case_insensitive(true).build().ok())
+        .collect();
+    let row_names: HashSet<String> = rows
+        .iter()
+        .flat_map(|r| [norm_txt(&r.name), core_name(&r.name)])
+        .filter(|s| !s.is_empty())
+        .collect();
+    let entry_names: HashSet<String> = entries.iter().map(|e| core_name(&e.name)).filter(|s| !s.is_empty()).collect();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out: Vec<ArpExtra> = Vec::new();
+    for a in reg {
+        let name = a.name.trim();
+        if name.is_empty() || name.contains('\\') {
+            continue;
+        }
+        let nn = norm_txt(name);
+        if nn.is_empty() || !seen.insert(nn.clone()) {
+            continue;
+        }
+        let lname = name.to_lowercase();
+        if lname.starts_with("update for ") || lname.contains("hotfix") || lname.contains("security update") {
+            continue;
+        }
+        // 驱动 / 系统子组件（NVIDIA Container、ShadowPlay、UE4 Prerequisites 等 SystemComponent=1）
+        if a.system_component {
+            continue;
+        }
+        // 驱动类条目（如 NVIDIA 图形驱动程序 / HD 音频驱动程序）不算可管理的应用
+        if lname.contains("驱动") || lname.contains("driver") {
+            continue;
+        }
+        // Steam 注册的游戏卸载项（Steam App <id>）：由 Steam 管理，版本/图标多缺失，不单独出卡
+        if a.key.trim().starts_with("Steam App ") {
+            continue;
+        }
+        let id = arp_entry_id(&a.key);
+        if ignored.contains(&id) {
+            continue;
+        }
+        // winget list 已有同名行（官方 Id 或已被认领的 ARP 行）：由那一行负责展示，不重复出卡
+        let nc = core_name(name);
+        if row_names.contains(&nn) || (!nc.is_empty() && row_names.contains(&nc)) {
+            continue;
+        }
+        // 已被内置 / 自定义条目认领（名称核心、宽松名称匹配或 match_re 正则）：由该条目展示，不重复出卡
+        if entry_names.contains(&nc)
+            || entries.iter().any(|e| name_matches(e, name, &nn))
+            || match_res.iter().any(|re| re.is_match(name))
+        {
+            continue;
+        }
+        out.push(ArpExtra {
+            id,
+            name: name.to_string(),
+            version: a.version.trim().to_string(),
+        });
     }
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     out

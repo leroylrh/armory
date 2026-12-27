@@ -163,6 +163,67 @@ pub fn pick_folder(_initial: Option<&std::path::Path>, _title: &str) -> Option<P
     None
 }
 
+/// 打开 Windows 现代「选择文件」对话框（导入同步备份等）；取消返回 None
+#[cfg(windows)]
+pub fn pick_file(initial: Option<&std::path::Path>, title: &str) -> Option<PathBuf> {
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
+    unsafe {
+        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let need_uninit = hr.is_ok();
+        let out = pick_file_com(initial, title);
+        if need_uninit {
+            CoUninitialize();
+        }
+        out
+    }
+}
+
+#[cfg(windows)]
+unsafe fn pick_file_com(initial: Option<&std::path::Path>, title: &str) -> Option<PathBuf> {
+    use std::ffi::{c_void, OsString};
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, IBindCtx, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
+        FOS_NOCHANGEDIR, FOS_PATHMUSTEXIST, SIGDN_FILESYSPATH,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+    let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+    if let Ok(opts) = dialog.GetOptions() {
+        let _ = dialog.SetOptions(opts | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR);
+    }
+    let title_w: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    let _ = dialog.SetTitle(PCWSTR(title_w.as_ptr()));
+    if let Some(dir) = initial {
+        if dir.exists() {
+            let w: Vec<u16> = dir.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+            if let Ok(item) =
+                SHCreateItemFromParsingName::<PCWSTR, Option<&IBindCtx>, IShellItem>(PCWSTR(w.as_ptr()), None)
+            {
+                let _ = dialog.SetFolder(&item);
+            }
+        }
+    }
+    dialog.Show(GetForegroundWindow()).ok()?;
+    let item = dialog.GetResult().ok()?;
+    let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+    let wide = name.as_wide();
+    let out = if wide.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(OsString::from_wide(wide)))
+    };
+    CoTaskMemFree(Some(name.0 as *const c_void));
+    out
+}
+
+#[cfg(not(windows))]
+pub fn pick_file(_initial: Option<&std::path::Path>, _title: &str) -> Option<PathBuf> {
+    None
+}
+
 pub fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
