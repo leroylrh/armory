@@ -8,6 +8,7 @@
 //! - [`komi`]：Komi Store（GitHub Release 检索、翻译、榜单）
 //! - [`sync`]：加密备份 / 同步导出
 
+pub mod android_apps;
 pub mod download;
 pub mod drive;
 pub mod komi;

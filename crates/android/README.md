@@ -3,9 +3,14 @@
 复用 `crates/core`（`armory-core`）的纯逻辑，UI 用 eframe/egui（NativeActivity + glow）。
 包名 `com.luoronghui.armory`，应用名「藏器」，`minSdk 29` / `targetSdk 33`。
 
-## 功能（除「本机软件」外与桌面端一致，仅做竖屏自适应）
+## 功能（与桌面端一致，仅做竖屏自适应）
 
-- **顶栏**：Komi Store / YunX 下载 两个页签，右上角任务日志按钮与版本号
+- **顶栏**：本机软件 / Komi Store / YunX 下载 三个页签，右上角任务日志按钮与版本号
+- **本机软件**（`src/local.rs`）：
+  - 通过 PackageManager 扫描已安装的可启动应用（名称 / 包名 / 版本 / 系统应用标记），保存到 `android_apps.json`
+  - 概览（全部软件 / 已安装 / 待安装（可选））与分类（用户应用 / 系统应用）筛选、搜索、重新扫描
+  - 每张卡片：打开、应用信息、卸载（先确认弹窗，再交给系统卸载确认窗口）、主页 ↗、GitHub ↗、编辑链接（主页 / GitHub 仓库，可留空使用默认商店页 / GitHub 搜索）
+  - 跨端同步按平台命名空间隔离：Android 条目使用 `app:android:<package>` / `ignore:android:<id>`，与 Windows 的 `app:<id>` / `ignore:<id>` 各自独立同步、互不覆盖（同步时各平台忽略其它平台命名空间）
 - **Komi Store**：
   - 发现 / 排行榜、平台与分类筛选、搜索（回车确认 / 刷新）、分页加载
   - 仓库详情与 README、Release 资产选择与推荐 APK 下载、系统安装器调起
@@ -27,15 +32,16 @@
 ## 目录
 
 - `src/lib.rs`：crate 入口，导出 `core`、`VERSION` 与平台能力（`publish_to_downloads` / `wakelock_*` / 网页登录 JNI，非 Android 为空实现）
+- `src/local.rs`：本机软件页（已安装应用列表、主页 / GitHub 跳转、链接编辑、卸载确认）
 - `src/ui.rs`：移动端主界面与 Komi Store 页（跨平台可编译，桌面可跑预览）
 - `src/yunx.rs`：YunX 工作区（解析下载 / 收藏 / 云盘账号 / 网盘浏览 / 分享浏览 / 弹窗与下载构造）
 - `src/android.rs`：`#[no_mangle] android_main`，仅 `target_os = "android"` 编译
 - `src/share.rs`：JNI 读取 `ACTION_SEND` / `ACTION_VIEW`，轮询热启动 Intent
 - `src/sys.rs`：JNI 封装 WakeLock、MediaStore 公共下载目录发布（含预览缓存 `Download/Armory/Preview`）、打开链接 / 打开 content:// 文件 / 复制文本、WebView 登录桥接、系统文件选择器桥接
-- `java/com/luoronghui/armory/MainActivity.java`：继承 `NativeActivity`，`onNewIntent` 时 `setIntent`
+- `java/com/luoronghui/armory/MainActivity.java`：继承 `NativeActivity`，`onNewIntent` 时 `setIntent`；提供 PackageManager 能力（应用列表 / 打开 / 应用信息 / 卸载 Intent）
 - `java/com/luoronghui/armory/WebLoginActivity.java`：网页登录用的 WebView 窗口（捕获 Cookie / localStorage 脚本）
 - `java/com/luoronghui/armory/FilePickerActivity.java`：网盘上传用的系统文件选择器（ACTION_OPEN_DOCUMENT 多选 → 拷贝到应用缓存 `upload_pick/` → 回传路径）
-- `AndroidManifest.xml` / `res/`：清单、图标、权限（INTERNET / WAKE_LOCK）
+- `AndroidManifest.xml` / `res/`：清单、图标、权限（INTERNET / WAKE_LOCK / REQUEST_INSTALL_PACKAGES / QUERY_ALL_PACKAGES）
 - `build-apk.ps1`：一条命令完成交叉编译 → javac+d8 → aapt2 → zip → zipalign → apksigner
 - `examples/preview.rs`：Windows 上以 390×844 窗口预览移动端界面
 
@@ -71,4 +77,4 @@ adb shell am start -n com.luoronghui.armory/com.luoronghui.armory.MainActivity
 adb shell am start -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT "https://www.bilibili.com/video/BV1xx411c7mD" -n com.luoronghui.armory/com.luoronghui.armory.MainActivity
 ```
 
-已在本机 `Medium_Phone_API_36.1`（x86_64）模拟器上跑通：冷/热启动分享自动解析；B 站视频解析并下载、直链下载，完成后出现在公共目录 `Download/Armory/`；限速下载时 `dumpsys power` 可见 `PARTIAL_WAKE_LOCK 'Armory:download'`，结束自动释放；Komi Store 发现 / 搜索 / 详情 / 推荐 APK 下载与安装器调起、已安装记录；YunX 解析下载（视频 / 直链 / 夸克分享列目录与子目录）、收藏、账号保存与退出、账号详情与账号密码弹窗、网页登录窗口（`WebLoginActivity`）打开与取消、网盘浏览与错误重试、任务日志长标题省略；主线 v1.23.0 对齐项：统一云盘 / 视频账号卡片与精简文案、WebDAV 四字段连接弹窗与账号详情服务器地址、多账号并列展开卡片、网盘当前目录搜索筛选、文件预览（系统默认程序）、系统文件选择器上传与上传进度面板（均在本地临时 WebDAV 服务上端到端验证）。
+已在本机 `Medium_Phone_API_36.1`（x86_64）模拟器上跑通：冷/热启动分享自动解析；B 站视频解析并下载、直链下载，完成后出现在公共目录 `Download/Armory/`；限速下载时 `dumpsys power` 可见 `PARTIAL_WAKE_LOCK 'Armory:download'`，结束自动释放；Komi Store 发现 / 搜索 / 详情 / 推荐 APK 下载与安装器调起、已安装记录；YunX 解析下载（视频 / 直链 / 夸克分享列目录与子目录）、收藏、账号保存与退出、账号详情与账号密码弹窗、网页登录窗口（`WebLoginActivity`）打开与取消、网盘浏览与错误重试、任务日志长标题省略；主线 v1.23.0 对齐项：统一云盘 / 视频账号卡片与精简文案、WebDAV 四字段连接弹窗与账号详情服务器地址、多账号并列展开卡片、网盘当前目录搜索筛选、文件预览（系统默认程序）、系统文件选择器上传与上传进度面板（均在本地临时 WebDAV 服务上端到端验证）；本机软件页扫描 23 个已安装应用，打开 / 应用信息 / 卸载确认弹窗 / 编辑链接弹窗 / 主页跳转均验证通过。

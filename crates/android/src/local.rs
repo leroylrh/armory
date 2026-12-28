@@ -1,0 +1,466 @@
+//! Android「本机软件」独立页签：读取 PackageManager 已安装应用，支持打开 / 应用信息 / 系统卸载 /
+//! 主页 ↗ / GitHub ↗ / 编辑链接，并按平台命名空间参与同步。
+
+use armory_core::android_apps::{self, AndroidApp, AndroidAppsFile};
+use eframe::egui::{self, Align, CornerRadius, Layout, Margin, RichText, Stroke};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::ui::{
+    btn_width, card, chip_flow, fmt_local_time, letter_chip, pill, shorten_chars, small_btn, BODY, BORDER, CARD,
+    MUTED, OK, OK_BG, TEXT, TRACK,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LocalTab {
+    All,
+    Installed,
+    Missing,
+}
+
+pub struct LocalUi {
+    file: AndroidAppsFile,
+    query: String,
+    tab: LocalTab,
+    /// 分类筛选：None = 全部；Some(false) = 用户应用；Some(true) = 系统应用
+    cat: Option<bool>,
+    scanned: bool,
+    scanned_at: String,
+    notice: String,
+    notice_at: f64,
+    editing: Option<(String, String)>,
+    edit_home: String,
+    edit_gh: String,
+    uninstall: Option<(String, String)>,
+}
+
+impl LocalUi {
+    pub fn new() -> Self {
+        Self {
+            file: android_apps::load(),
+            query: String::new(),
+            tab: LocalTab::All,
+            cat: None,
+            scanned: false,
+            scanned_at: String::new(),
+            notice: String::new(),
+            notice_at: 0.0,
+            editing: None,
+            edit_home: String::new(),
+            edit_gh: String::new(),
+            uninstall: None,
+        }
+    }
+
+    fn now_secs() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    }
+
+    fn toast(&mut self, ctx: &egui::Context, msg: impl Into<String>) {
+        self.notice = msg.into();
+        self.notice_at = ctx.input(|i| i.time);
+    }
+
+    pub fn refresh(&mut self, ctx: &egui::Context) {
+        match crate::list_installed_apps() {
+            Ok(list) => {
+                let merged = android_apps::merge_scan(&list, self.file.clone());
+                android_apps::save(&merged);
+                self.file = merged;
+                self.scanned = true;
+                self.scanned_at = fmt_local_time(Self::now_secs());
+                if self.notice.starts_with("读取已安装应用失败") {
+                    self.notice.clear();
+                }
+            }
+            Err(e) => self.toast(ctx, e),
+        }
+    }
+
+    /// 从系统卸载 / 应用信息页面返回时重新扫描
+    pub fn on_resume(&mut self, ctx: &egui::Context) {
+        if self.scanned {
+            self.refresh(ctx);
+        }
+    }
+
+    fn counts(&self) -> (usize, usize, usize) {
+        let total = self.file.entries.len();
+        let installed = self.file.entries.iter().filter(|e| e.installed).count();
+        let missing = total.saturating_sub(installed);
+        (total, installed, missing)
+    }
+
+    fn open_homepage(&mut self, ctx: &egui::Context, e: &AndroidApp) {
+        let url = if !e.homepage.trim().is_empty() {
+            e.homepage.trim().to_string()
+        } else if !e.system {
+            android_apps::default_homepage(&e.package, false)
+        } else {
+            format!("https://play.google.com/store/apps/details?id={}", e.package)
+        };
+        if let Err(err) = crate::open_url(&url) {
+            self.toast(ctx, err);
+        }
+    }
+
+    fn open_github(&mut self, ctx: &egui::Context, e: &AndroidApp) {
+        let url = if !e.github.trim().is_empty() {
+            e.github.trim().to_string()
+        } else {
+            format!("https://github.com/search?q={}&type=repositories", e.package)
+        };
+        if let Err(err) = crate::open_url(&url) {
+            self.toast(ctx, err);
+        }
+    }
+
+    fn edit_modal(&mut self, ctx: &egui::Context, width: f32) {
+        let Some((pkg, name)) = self.editing.clone() else { return };
+        let mut save = false;
+        let mut cancel = false;
+        let frame = egui::Frame::new()
+            .fill(CARD)
+            .stroke(Stroke::new(1.0_f32, BORDER))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::same(16));
+        egui::Window::new("编辑链接")
+            .collapsible(false)
+            .resizable(false)
+            .title_bar(false)
+            .anchor(egui::Align2::CENTER_TOP, [0.0, 70.0])
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.set_width((width.min(430.0) - 32.0).max(200.0));
+                ui.horizontal_wrapped(|ui| {
+                    letter_chip(ui, &name, 36.0);
+                    ui.label(RichText::new(name.as_str()).size(16.0).strong().color(TEXT));
+                    if small_btn(ui, "×", 2) {
+                        cancel = true;
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label(RichText::new(pkg.as_str()).size(11.0).color(MUTED));
+                ui.add_space(6.0);
+                egui::Frame::new()
+                    .fill(TRACK)
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new("主页").size(12.0).color(BODY));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.edit_home)
+                                .hint_text(RichText::new("https://…（留空使用应用商店页面）").size(12.5).color(MUTED))
+                                .desired_width(f32::INFINITY),
+                        );
+                        ui.add_space(2.0);
+                        ui.label(RichText::new("GitHub").size(12.0).color(BODY));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.edit_gh)
+                                .hint_text(RichText::new("https://github.com/owner/repo").size(12.5).color(MUTED))
+                                .desired_width(f32::INFINITY),
+                        );
+                    });
+                ui.add_space(8.0);
+                let btns: [(&str, u8); 2] = [("保存", 1), ("取消", 2)];
+                let widths: Vec<f32> = btns.iter().map(|(t, _)| btn_width(ui, t)).collect();
+                crate::ui::flow_row(ui, ui.available_width(), &widths, 8.0, |ui, i| {
+                    if small_btn(ui, btns[i].0, btns[i].1) {
+                        if i == 0 {
+                            save = true;
+                        } else {
+                            cancel = true;
+                        }
+                    }
+                });
+            });
+        if cancel {
+            self.editing = None;
+        }
+        if save {
+            android_apps::set_links(&pkg, &self.edit_home, &self.edit_gh);
+            self.file = android_apps::load();
+            self.editing = None;
+            self.toast(ctx, "已保存链接");
+        }
+    }
+
+    fn uninstall_modal(&mut self, ctx: &egui::Context, width: f32) {
+        let Some((pkg, name)) = self.uninstall.clone() else { return };
+        let mut confirm = false;
+        let mut cancel = false;
+        let frame = egui::Frame::new()
+            .fill(CARD)
+            .stroke(Stroke::new(1.0_f32, BORDER))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::same(16));
+        egui::Window::new("卸载应用")
+            .collapsible(false)
+            .resizable(false)
+            .title_bar(false)
+            .anchor(egui::Align2::CENTER_TOP, [0.0, 70.0])
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.set_width((width.min(430.0) - 32.0).max(200.0));
+                ui.label(RichText::new(format!("确定卸载「{}」吗？", name)).size(15.5).strong().color(TEXT));
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("将打开系统卸载确认窗口，由系统完成卸载。")
+                        .size(12.0)
+                        .color(MUTED),
+                );
+                ui.add_space(10.0);
+                let btns: [(&str, u8); 2] = [("卸载", 0), ("取消", 2)];
+                let widths: Vec<f32> = btns.iter().map(|(t, _)| btn_width(ui, t)).collect();
+                crate::ui::flow_row(ui, ui.available_width(), &widths, 8.0, |ui, i| {
+                    if small_btn(ui, btns[i].0, btns[i].1) {
+                        if i == 0 {
+                            confirm = true;
+                        } else {
+                            cancel = true;
+                        }
+                    }
+                });
+            });
+        if cancel {
+            self.uninstall = None;
+        }
+        if confirm {
+            self.uninstall = None;
+            match crate::uninstall_app(&pkg) {
+                Ok(()) => self.toast(ctx, "已打开系统卸载确认窗口"),
+                Err(e) => self.toast(ctx, e),
+            }
+        }
+    }
+
+    pub fn page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if !self.scanned {
+            self.refresh(ctx);
+        }
+        let width = ui.available_width();
+        // 标题行
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("本机软件").size(19.0).strong().color(TEXT));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if small_btn(ui, "重新扫描", 2) {
+                    self.refresh(ctx);
+                }
+            });
+        });
+        let (total, installed, missing) = self.counts();
+        let sub = if self.scanned_at.is_empty() {
+            format!("共 {} 个应用 · 已安装 {}", total, installed)
+        } else {
+            format!("共 {} 个应用 · 已安装 {} · 扫描于 {}", total, installed, self.scanned_at)
+        };
+        ui.label(RichText::new(sub).size(11.5).color(MUTED));
+
+        // 搜索框
+        egui::Frame::new()
+            .fill(CARD)
+            .stroke(Stroke::new(1.0_f32, BORDER))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::symmetric(10, 7))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.query)
+                        .frame(false)
+                        .hint_text(RichText::new("搜索软件 / 包名 / 描述…").size(13.0).color(MUTED))
+                        .desired_width(f32::INFINITY),
+                );
+            });
+
+        // 概览
+        ui.add_space(4.0);
+        ui.label(RichText::new("概览").size(11.5).color(MUTED));
+        let chips = vec![
+            (format!("全部软件 {}", total), self.tab == LocalTab::All && self.cat.is_none()),
+            (format!("已安装 {}", installed), self.tab == LocalTab::Installed && self.cat.is_none()),
+            (
+                format!("待安装（可选） {}", missing),
+                self.tab == LocalTab::Missing && self.cat.is_none(),
+            ),
+        ];
+        if let Some(i) = chip_flow(ui, &chips, width) {
+            self.tab = [LocalTab::All, LocalTab::Installed, LocalTab::Missing][i];
+            self.cat = None;
+        }
+        ui.add_space(4.0);
+        ui.label(RichText::new("分类").size(11.5).color(MUTED));
+        let user_n = self.file.entries.iter().filter(|e| !e.system).count();
+        let sys_n = self.file.entries.iter().filter(|e| e.system).count();
+        let cats = vec![
+            (format!("用户应用 {}", user_n), self.tab == LocalTab::All && self.cat == Some(false)),
+            (format!("系统应用 {}", sys_n), self.tab == LocalTab::All && self.cat == Some(true)),
+        ];
+        if let Some(i) = chip_flow(ui, &cats, width) {
+            self.tab = LocalTab::All;
+            self.cat = Some(i == 1);
+        }
+
+        // 提示条
+        if !self.notice.is_empty() {
+            let now = ctx.input(|i| i.time);
+            if now - self.notice_at > 4.0 {
+                self.notice.clear();
+            } else {
+                egui::Frame::new()
+                    .fill(OK_BG)
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.add(
+                            egui::Label::new(RichText::new(self.notice.as_str()).size(12.0).color(OK)).wrap(),
+                        );
+                    });
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            }
+        }
+
+        // 列表
+        let q = self.query.trim().to_lowercase();
+        let mut list: Vec<AndroidApp> = self
+            .file
+            .entries
+            .iter()
+            .filter(|e| match self.tab {
+                LocalTab::All => true,
+                LocalTab::Installed => e.installed,
+                LocalTab::Missing => !e.installed,
+            })
+            .filter(|e| match self.cat {
+                Some(sys) if self.tab == LocalTab::All => e.system == sys,
+                _ => true,
+            })
+            .filter(|e| {
+                q.is_empty()
+                    || e.name.to_lowercase().contains(&q)
+                    || e.package.to_lowercase().contains(&q)
+            })
+            .cloned()
+            .collect();
+        list.sort_by(|a, b| {
+            b.installed
+                .cmp(&a.installed)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        ui.add_space(8.0);
+        if list.is_empty() {
+            ui.add_space(30.0);
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new("没有符合条件的软件").size(16.0).strong().color(BODY));
+                ui.label(RichText::new("换个分类或清空搜索词试试").size(12.5).color(MUTED));
+            });
+        } else {
+            for e in &list {
+                self.card_ui(ui, ctx, e);
+                ui.add_space(8.0);
+            }
+        }
+
+        self.edit_modal(ctx, width);
+        self.uninstall_modal(ctx, width);
+    }
+
+    fn card_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, e: &AndroidApp) {
+        let pkg = e.package.clone();
+        let name = e.name.clone();
+        let mut act: Option<&'static str> = None;
+        card(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            // 第一行：首字图标 + 名称 + 分类 + 状态
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                letter_chip(ui, &e.name, 32.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.add(
+                        egui::Label::new(RichText::new(&e.name).size(16.0).strong().color(TEXT)).truncate(),
+                    );
+                    ui.label(
+                        RichText::new(if e.system { "系统应用" } else { "用户应用" })
+                            .size(11.0)
+                            .color(MUTED),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if e.installed {
+                        pill(ui, "已安装", OK_BG, OK);
+                    } else {
+                        pill(ui, "未安装", TRACK, MUTED);
+                    }
+                });
+            });
+            // 元信息
+            let meta = if e.installed {
+                format!(
+                    "本机 v{} · 自动发现",
+                    if e.version.trim().is_empty() { "—" } else { e.version.trim() }
+                )
+            } else {
+                "未安装 · 来自其它设备的同步记录".to_string()
+            };
+            ui.add(egui::Label::new(RichText::new(meta).size(11.5).color(MUTED)).truncate());
+            // 标识行：包名（点击复制）
+            let id_txt = shorten_chars(&e.package, 34);
+            let b = egui::Button::new(RichText::new(format!("package: {}", id_txt)).size(11.0).color(BODY))
+                .fill(TRACK)
+                .stroke(Stroke::new(1.0_f32, BORDER))
+                .corner_radius(CornerRadius::same(8));
+            if ui.add_sized([ui.available_width().min(260.0), 22.0], b).clicked() {
+                let _ = crate::copy_text(&e.package);
+                act = Some("copy");
+            }
+            // 操作区
+            let mut acts: Vec<(&'static str, u8)> = Vec::new();
+            if e.installed {
+                acts.push(("打开", 1));
+                acts.push(("应用信息", 0));
+                acts.push(("卸载", 0));
+            }
+            acts.push(("主页 ↗", 2));
+            acts.push(("GitHub ↗", 2));
+            acts.push(("编辑", 2));
+            let widths: Vec<f32> = acts.iter().map(|(t, _)| btn_width(ui, t)).collect();
+            crate::ui::flow_row(ui, ui.available_width(), &widths, 6.0, |ui, i| {
+                if small_btn(ui, acts[i].0, acts[i].1) {
+                    act = Some(acts[i].0);
+                }
+            });
+        });
+        match act {
+            Some("打开") => {
+                if let Err(err) = crate::open_app(&pkg) {
+                    self.toast(ctx, err);
+                }
+            }
+            Some("应用信息") => {
+                if let Err(err) = crate::open_app_info(&pkg) {
+                    self.toast(ctx, err);
+                }
+            }
+            Some("卸载") => {
+                self.uninstall = Some((pkg, name));
+            }
+            Some("主页 ↗") => self.open_homepage(ctx, e),
+            Some("GitHub ↗") => self.open_github(ctx, e),
+            Some("编辑") => {
+                self.edit_home = if e.homepage == android_apps::default_homepage(&e.package, e.system) {
+                    String::new()
+                } else {
+                    e.homepage.clone()
+                };
+                self.edit_gh = e.github.clone();
+                self.editing = Some((pkg, name));
+            }
+            Some("copy") => self.toast(ctx, format!("已复制 {}", e.package)),
+            _ => {}
+        }
+    }
+}

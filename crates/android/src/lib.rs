@@ -13,7 +13,10 @@ pub const VERSION: &str = armory_core::VERSION;
 
 pub mod ui;
 
+mod local;
 mod yunx;
+
+pub use local::LocalUi;
 
 #[cfg(target_os = "android")]
 mod android;
@@ -32,10 +35,38 @@ pub use share::{init as init_share, poll_shared_text, store_shared_text, take_sh
 
 #[cfg(target_os = "android")]
 pub use sys::{
-    copy_text, install_apk, open_file_uri, open_url, pick_files_open, pick_files_running, pick_files_take,
-    publish_preview_uri, publish_to_downloads, publish_to_downloads_uri, wakelock_acquire, wakelock_release,
-    web_login_close, web_login_cookies, web_login_open, web_login_running, web_login_script_raw,
+    copy_text, install_apk, list_installed_apps_json, open_app, open_app_info, open_file_uri, open_url,
+    pick_files_open, pick_files_running, pick_files_take, publish_preview_uri, publish_to_downloads,
+    publish_to_downloads_uri, uninstall_app, wakelock_acquire, wakelock_release, web_login_close,
+    web_login_cookies, web_login_open, web_login_running, web_login_script_raw,
 };
+
+/// 本机软件：列出设备上已安装的可启动应用（非 Android 目标返回空列表，方便宿主机预览）
+#[cfg(target_os = "android")]
+pub fn list_installed_apps() -> Result<Vec<armory_core::android_apps::DiscoveredApp>, String> {
+    let json = list_installed_apps_json()?;
+    Ok(armory_core::android_apps::parse_discovered(&json))
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn list_installed_apps() -> Result<Vec<armory_core::android_apps::DiscoveredApp>, String> {
+    Ok(Vec::new())
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn open_app(_pkg: &str) -> Result<(), String> {
+    Err("仅 Android 支持打开应用".into())
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn open_app_info(_pkg: &str) -> Result<(), String> {
+    Err("仅 Android 支持打开应用信息".into())
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn uninstall_app(_pkg: &str) -> Result<(), String> {
+    Err("仅 Android 支持调起系统卸载".into())
+}
 
 /// 打开预览文件：把已下载的缓存文件发布到 MediaStore 后交给系统默认程序打开
 #[cfg(target_os = "android")]

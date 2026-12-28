@@ -7,6 +7,15 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Komi 商店下载 APK 后调起系统安装器 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- 本机软件页：列出设备上已安装的可启动应用 -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
 
     <application
         android:label="藏器"

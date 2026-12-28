@@ -208,6 +208,85 @@ pub fn copy_text(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// 本机软件：调用 MainActivity 上的 PackageManager 方法
+// ---------------------------------------------------------------------------
+
+fn call_activity_string(
+    env: &mut jni::JNIEnv<'_>,
+    activity: &JObject<'_>,
+    method: &str,
+    arg: Option<&str>,
+) -> jni::errors::Result<String> {
+    let res = match arg {
+        Some(a) => {
+            let s = env.new_string(a)?;
+            let r = env.call_method(activity, method, "(Ljava/lang/String;)Ljava/lang/String;", &[(&s).into()]);
+            let _ = env.delete_local_ref(s);
+            r
+        }
+        None => env.call_method(activity, method, "()Ljava/lang/String;", &[]),
+    }?;
+    let obj = res.l()?;
+    if obj.is_null() {
+        return Ok(String::new());
+    }
+    let js = unsafe { JString::from_raw(obj.into_raw()) };
+    let s = env.get_string(&js).map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+    let _ = env.delete_local_ref(js);
+    Ok(s)
+}
+
+/// 列出设备上已安装的可启动应用（JSON 数组字符串）
+pub fn list_installed_apps_json() -> Result<String, String> {
+    let (vm_ptr, act) = share::target().ok_or_else(|| "未初始化 Android 环境".to_string())?;
+    let vm = unsafe { JavaVM::from_raw(vm_ptr as *mut RawJavaVM) }.map_err(|e| format!("JavaVM: {}", e))?;
+    let mut env = vm.attach_current_thread().map_err(|e| format!("attach: {}", e))?;
+    let activity = unsafe { JObject::from_raw(act as jobject) };
+    match call_activity_string(&mut env, &activity, "listInstalledJson", None) {
+        Ok(s) => Ok(s),
+        Err(e) => {
+            let ex = take_exception_text(&mut env);
+            Err(ex.filter(|t| !t.is_empty()).unwrap_or_else(|| format!("读取已安装应用失败：{}", e)))
+        }
+    }
+}
+
+fn call_activity_action(method: &str, pkg: &str, what: &str) -> Result<(), String> {
+    let (vm_ptr, act) = share::target().ok_or_else(|| "未初始化 Android 环境".to_string())?;
+    let vm = unsafe { JavaVM::from_raw(vm_ptr as *mut RawJavaVM) }.map_err(|e| format!("JavaVM: {}", e))?;
+    let mut env = vm.attach_current_thread().map_err(|e| format!("attach: {}", e))?;
+    let activity = unsafe { JObject::from_raw(act as jobject) };
+    match call_activity_string(&mut env, &activity, method, Some(pkg)) {
+        Ok(msg) => {
+            if msg.trim().is_empty() {
+                Ok(())
+            } else {
+                Err(msg)
+            }
+        }
+        Err(e) => {
+            let ex = take_exception_text(&mut env);
+            Err(match ex {
+                Some(t) if !t.is_empty() => format!("{}：{}", what, t),
+                _ => format!("{}：{}", what, e),
+            })
+        }
+    }
+}
+
+pub fn open_app(pkg: &str) -> Result<(), String> {
+    call_activity_action("openApp", pkg, "打开应用失败")
+}
+
+pub fn open_app_info(pkg: &str) -> Result<(), String> {
+    call_activity_action("openAppInfo", pkg, "打开应用信息失败")
+}
+
+pub fn uninstall_app(pkg: &str) -> Result<(), String> {
+    call_activity_action("uninstallApp", pkg, "调起系统卸载失败")
+}
+
 /// 用系统浏览器打开 http/https 链接
 pub fn open_url(url: &str) -> Result<(), String> {
     let (vm_ptr, act) = share::target().ok_or_else(|| "未初始化 Android 环境".to_string())?;

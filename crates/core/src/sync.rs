@@ -580,8 +580,12 @@ pub fn build_local_items(
     now: i64,
 ) -> BTreeMap<String, SyncItem> {
     let mut out = BTreeMap::new();
-    // 1) 本地发现的应用（自动发现条目）
-    for e in custom.entries.iter().filter(|e| e.auto) {
+    // 1) 本地发现的应用（自动发现条目）：
+    //    Windows 存放在 custom.json，Android 存放在 android_apps.json，
+    //    同步 id 分别使用 `app:<id>` 与 `app:android:<package>`，两平台数据互相独立。
+    let android = cfg!(target_os = "android");
+    let custom_entries: Vec<Entry> = if android { Vec::new() } else { custom.entries.clone() };
+    for e in custom_entries.iter().filter(|e| e.auto) {
         let id = format!("app:{}", e.id);
         // `synced` 是本机用于「扫描不到也不移除」的本地标记，不属于同步内容：序列化前归一化为 false
         let mut norm = e.clone();
@@ -599,7 +603,8 @@ pub fn build_local_items(
         out.insert(id, it);
     }
     // 2) 被忽略的自动发现条目（不再自动加回）
-    for ig in &custom.ignored {
+    let ignored: Vec<String> = if android { Vec::new() } else { custom.ignored.clone() };
+    for ig in &ignored {
         let id = format!("ignore:{}", ig.trim().to_lowercase());
         if id == "ignore:" {
             continue;
@@ -614,6 +619,44 @@ pub fn build_local_items(
             payload: serde_json::json!({ "id": ig }),
         };
         out.insert(id.clone(), state_for_new_item(&it, prev, now));
+    }
+    if android {
+        let af = crate::android_apps::load();
+        for e in &af.entries {
+            let pkg = e.package.trim();
+            if pkg.is_empty() {
+                continue;
+            }
+            let id = format!("app:android:{}", pkg);
+            let norm = crate::android_apps::sync_norm(e);
+            let it = SyncItem {
+                id: id.clone(),
+                kind: "app".into(),
+                title: e.name.clone(),
+                updated_time: 0,
+                deleted: false,
+                is_conflict: false,
+                payload: serde_json::to_value(&norm).unwrap_or(Value::Null),
+            };
+            out.insert(id, state_for_new_item(&it, prev, now));
+        }
+        for ig in &af.ignored {
+            let key = ig.trim();
+            if key.is_empty() {
+                continue;
+            }
+            let id = format!("ignore:android:{}", key);
+            let it = SyncItem {
+                id: id.clone(),
+                kind: "ignore".into(),
+                title: key.to_string(),
+                updated_time: 0,
+                deleted: false,
+                is_conflict: false,
+                payload: serde_json::json!({ "id": key }),
+            };
+            out.insert(id, state_for_new_item(&it, prev, now));
+        }
     }
     // 3) Komi Store 收藏
     for r in &komi.favorites {
@@ -747,10 +790,16 @@ pub fn apply_items(
 }
 
 fn apply_custom_changes(applies: &[SyncItem], deletes: &[String]) -> Result<(), String> {
+    if cfg!(target_os = "android") {
+        return apply_android_app_changes(applies, deletes);
+    }
     let mut cf = read_custom();
     let mut dirty = false;
     for it in applies.iter().filter(|i| !i.deleted) {
         if it.kind == "app" {
+            if is_android_app_id(&it.id) {
+                continue;
+            }
             let mut e: Entry = serde_json::from_value(it.payload.clone())
                 .map_err(|e| format!("条目 {} 的数据无法解析：{}", it.id, e))?;
             e.custom = true;
@@ -763,6 +812,9 @@ fn apply_custom_changes(applies: &[SyncItem], deletes: &[String]) -> Result<(), 
             }
             dirty = true;
         } else if it.kind == "ignore" {
+            if is_android_ignore_id(&it.id) {
+                continue;
+            }
             let p: IgnorePayload = serde_json::from_value(it.payload.clone())
                 .map_err(|e| format!("条目 {} 的数据无法解析：{}", it.id, e))?;
             let id = p.id.trim().to_string();
@@ -773,6 +825,9 @@ fn apply_custom_changes(applies: &[SyncItem], deletes: &[String]) -> Result<(), 
         }
     }
     for id in deletes {
+        if id.starts_with("app:android:") || id.starts_with("ignore:android:") {
+            continue;
+        }
         if let Some(rest) = id.strip_prefix("app:") {
             let before = cf.entries.len();
             cf.entries.retain(|x| !(x.id == rest && x.auto));
@@ -800,6 +855,61 @@ fn apply_custom_changes(applies: &[SyncItem], deletes: &[String]) -> Result<(), 
     }
     if dirty {
         save_custom_file(&cf);
+    }
+    Ok(())
+}
+
+fn is_android_app_id(id: &str) -> bool {
+    id.starts_with("app:android:")
+}
+
+fn is_android_ignore_id(id: &str) -> bool {
+    id.starts_with("ignore:android:")
+}
+
+/// 本机软件（app / ignore）条目是否属于其它平台：同步时各平台只看自己的命名空间，
+/// 避免 Windows 与 Android 的本机应用数据互相覆盖或误删。
+fn is_foreign_app_item(id: &str, kind: &str) -> bool {
+    if kind != "app" && kind != "ignore" {
+        return false;
+    }
+    let android = is_android_app_id(id) || is_android_ignore_id(id);
+    if cfg!(target_os = "android") {
+        !android
+    } else {
+        android
+    }
+}
+
+fn apply_android_app_changes(applies: &[SyncItem], deletes: &[String]) -> Result<(), String> {
+    for it in applies.iter().filter(|i| !i.deleted) {
+        if it.kind == "app" {
+            let id = it.id.as_str();
+            if !is_android_app_id(id) {
+                continue;
+            }
+            let mut e: crate::android_apps::AndroidApp = serde_json::from_value(it.payload.clone())
+                .map_err(|err| format!("条目 {} 的数据无法解析：{}", it.id, err))?;
+            if e.package.trim().is_empty() {
+                if let Some(pkg) = id.strip_prefix("app:android:") {
+                    e.package = pkg.to_string();
+                }
+            }
+            if e.package.trim().is_empty() {
+                continue;
+            }
+            crate::android_apps::apply_remote(&e);
+        } else if it.kind == "ignore" {
+            if !is_android_ignore_id(&it.id) {
+                continue;
+            }
+            // Android 端暂不使用忽略名单，保留接口以兼容未来扩展
+        }
+    }
+    for id in deletes {
+        if let Some(rest) = id.strip_prefix("app:android:") {
+            crate::android_apps::apply_remote_delete(rest);
+        }
     }
     Ok(())
 }
@@ -2039,8 +2149,17 @@ pub fn sync_now(cfg: &SyncConfig) -> Result<SyncReport, String> {
         }
     }
 
-    // 2) 三方比较，生成同步计划
-    let plan = plan_sync(&local, &tstate, &remote, now);
+    // 2) 三方比较，生成同步计划（只处理当前平台的本机软件命名空间）
+    remote.retain(|id, re| !is_foreign_app_item(id, &re.item.kind));
+    let mut plan_state = tstate.clone();
+    plan_state
+        .items
+        .retain(|id, st| !is_foreign_app_item(id, &st.kind));
+    let local: BTreeMap<String, SyncItem> = local
+        .into_iter()
+        .filter(|(id, it)| !is_foreign_app_item(id, &it.kind))
+        .collect();
+    let plan = plan_sync(&local, &plan_state, &remote, now);
     let mut report = SyncReport {
         conflicts: plan.conflicts.len(),
         ..Default::default()
@@ -2579,6 +2698,18 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn platform_app_namespaces_are_isolated() {
+        // 非 Android（Windows）平台：Android 命名空间被视为其它平台，不参与本机计划
+        assert!(is_foreign_app_item("app:android:com.example.app", "app"));
+        assert!(is_foreign_app_item("ignore:android:com.example.app", "ignore"));
+        assert!(!is_foreign_app_item("app:auto-winget-id", "app"));
+        assert!(!is_foreign_app_item("ignore:some-id", "ignore"));
+        // 非本机软件类型不受平台隔离影响
+        assert!(!is_foreign_app_item("app:android:com.example.app", "komi"));
+        assert!(!is_foreign_app_item("komi:owner/repo", "komi"));
     }
 
     fn apply_plan_to_state(plan: &SyncPlan, state: &mut TargetState) {

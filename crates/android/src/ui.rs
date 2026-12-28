@@ -35,11 +35,12 @@ enum TaskResult {
     Failed(String),
 }
 
-/// 顶部工作区页签：对应桌面端「本机软件 / Komi Store / YunX 下载」——Android 端不包含本机软件
+/// 顶部工作区页签：对应桌面端「本机软件 / Komi Store / YunX 下载」
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MainTab {
-    Yunx,
+    Local,
     Komi,
+    Yunx,
 }
 
 /// Komi Store 侧栏子页签（发现 / 排行榜 / 已安装 / 收藏 / 星标 / 仓库）
@@ -217,6 +218,10 @@ pub struct ArmoryApp {
     last_share_poll: Option<std::time::Instant>,
     /// 当前主标签页
     tab: MainTab,
+    /// 本机软件页状态
+    local: crate::LocalUi,
+    /// 记录窗口焦点状态：从其它应用返回时重新扫描已安装应用
+    last_focused: bool,
     /// Komi 商店状态
     store: StoreState,
     /// 任务日志底部面板是否展开
@@ -237,6 +242,8 @@ impl ArmoryApp {
             pending_auto_parse,
             last_share_poll: None,
             tab: MainTab::Yunx,
+            local: crate::LocalUi::new(),
+            last_focused: true,
             store: StoreState::new(),
             jobs_open: false,
         }
@@ -752,6 +759,12 @@ impl eframe::App for ArmoryApp {
                 self.yunx.start_parse(ctx);
             }
         }
+        // 从系统卸载 / 应用信息等页面返回时重新扫描本机应用
+        let focused = ctx.input(|i| i.focused);
+        if focused && !self.last_focused && self.tab == MainTab::Local {
+            self.local.on_resume(ctx);
+        }
+        self.last_focused = focused;
         self.yunx.poll(ctx);
         self.poll_store(ctx);
 
@@ -830,9 +843,13 @@ impl eframe::App for ArmoryApp {
                         });
                     });
                     ui.add_space(2.0);
-                    // 工作区页签：对应桌面端顶栏「本机软件 / Komi Store / YunX 下载」（Android 端不含本机软件）
+                    // 工作区页签：对应桌面端顶栏「本机软件 / Komi Store / YunX 下载」
                     ui.horizontal(|ui| {
-                        for (tab, label) in [(MainTab::Komi, "Komi Store"), (MainTab::Yunx, "YunX 下载")] {
+                        for (tab, label) in [
+                            (MainTab::Local, "本机软件"),
+                            (MainTab::Komi, "Komi Store"),
+                            (MainTab::Yunx, "YunX 下载"),
+                        ] {
                             let sel = cur_tab == tab;
                             let b = egui::Button::new(
                                 RichText::new(label)
@@ -854,10 +871,10 @@ impl eframe::App for ArmoryApp {
                     });
                     ui.add_space(6.0);
 
-                    if cur_tab == MainTab::Yunx {
-                        self.yunx.page(ui, ctx, &mut yunx_actions);
-                    } else {
-                        store_page(ui, &mut self.store, &mut store_actions);
+                    match cur_tab {
+                        MainTab::Yunx => self.yunx.page(ui, ctx, &mut yunx_actions),
+                        MainTab::Local => self.local.page(ui, ctx),
+                        MainTab::Komi => store_page(ui, &mut self.store, &mut store_actions),
                     }
 
                     ui.add_space(16.0);
@@ -872,6 +889,9 @@ impl eframe::App for ArmoryApp {
                 // 切回商店时刷新本地数据（安装记录 / 收藏）
                 if t == MainTab::Komi {
                     self.store.komi_file = komi::load();
+                }
+                if t == MainTab::Local {
+                    self.local.on_resume(ctx);
                 }
             }
         }
