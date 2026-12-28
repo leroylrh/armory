@@ -33,12 +33,13 @@ enum TaskResult {
     Failed(String),
 }
 
-/// 顶部工作区页签：对应桌面端「本机软件 / Komi Store / YunX 下载」
+/// 顶部工作区页签：对应桌面端「本机软件 / Komi Store / YunX 下载」，另在底部追加「设置」
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MainTab {
     Local,
     Komi,
     Yunx,
+    Settings,
 }
 
 /// Komi Store 侧栏子页签（发现 / 排行榜 / 已安装 / 收藏 / 星标 / 仓库）
@@ -251,6 +252,8 @@ pub struct ArmoryApp {
     last_share_poll: Option<std::time::Instant>,
     /// 当前主标签页
     tab: MainTab,
+    /// 从设置页保存 / 取消 / 切走后返回的页签
+    settings_return: MainTab,
     /// 本机软件页状态
     local: crate::LocalUi,
     /// 记录窗口焦点状态：从其它应用返回时重新扫描已安装应用
@@ -280,6 +283,7 @@ impl ArmoryApp {
             pending_auto_parse,
             last_share_poll: None,
             tab: MainTab::Yunx,
+            settings_return: MainTab::Yunx,
             local: crate::LocalUi::new(),
             last_focused: true,
             store: StoreState::new(),
@@ -1034,42 +1038,6 @@ impl eframe::App for ArmoryApp {
             }
         }
 
-        // ---------- 设置页（全屏，样式与文案对齐桌面端设置弹窗） ----------
-        if self.settings.open {
-            let mut ev = crate::settings::SettingsEvent::None;
-            egui::CentralPanel::default()
-                .frame(egui::Frame::new().fill(BG()).inner_margin(Margin::same(0)))
-                .show(ctx, |ui| {
-                    ev = self.settings.page(ctx, ui);
-                });
-            match ev {
-                crate::settings::SettingsEvent::None => {}
-                crate::settings::SettingsEvent::Saved { github_token } => {
-                    let t = github_token.trim().to_string();
-                    let dir = util::appdata_dir();
-                    let _ = std::fs::create_dir_all(&dir);
-                    let legacy = dir.join(GITHUB_TOKEN_FILE);
-                    if t.is_empty() {
-                        let _ = std::fs::remove_file(legacy);
-                    } else {
-                        let _ = std::fs::write(legacy, &t);
-                    }
-                    if self.store.token != t {
-                        self.store.token = t;
-                        self.store.token_input.clear();
-                        self.store_reload(ctx);
-                    }
-                }
-                crate::settings::SettingsEvent::Rescan => self.local.rescan(ctx),
-                crate::settings::SettingsEvent::SyncNow => self.start_sync_task(ctx, false),
-                crate::settings::SettingsEvent::TestSync => self.start_sync_task(ctx, true),
-            }
-            if self.settings.sync_busy {
-                ctx.request_repaint_after(Duration::from_millis(200));
-            }
-            return;
-        }
-
         // 从系统卸载 / 应用信息等页面返回时重新扫描本机应用
         let focused = ctx.input(|i| i.focused);
         if focused && !self.last_focused && self.tab == MainTab::Local {
@@ -1082,11 +1050,12 @@ impl eframe::App for ArmoryApp {
         let mut want_cancel: Option<u64> = None;
         let mut want_remove: Option<u64> = None;
         let mut want_tab: Option<MainTab> = None;
+        let mut settings_ev = crate::settings::SettingsEvent::None;
         let mut store_actions: Vec<StoreAction> = Vec::new();
         let mut yunx_actions: Vec<crate::yunx::YunxAction> = Vec::new();
         let cur_tab = self.tab;
 
-        // ---------- 顶栏：固定标题栏（不随内容滚动，放置「藏器」+ 设置 / 任务日志） ----------
+        // ---------- 顶栏：固定标题栏（不随内容滚动，放置「藏器」+ 任务日志） ----------
         let status_top: i8 = if cfg!(target_os = "android") { 38 } else { 10 };
         egui::TopBottomPanel::top("armory_top")
             .frame(
@@ -1104,9 +1073,6 @@ impl eframe::App for ArmoryApp {
                     ui.add_space(2.0);
                     ui.label(RichText::new(format!("v{}", crate::VERSION)).size(12.0).color(MUTED()));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if small_btn(ui, "设置", 0) {
-                            self.settings.open();
-                        }
                         if !self.tasks.is_empty() {
                             let label = format!("任务日志 {}", self.tasks.len());
                             if small_btn(ui, &label, if self.jobs_open { 1 } else { 0 }) {
@@ -1147,13 +1113,14 @@ impl eframe::App for ArmoryApp {
                 );
                 ui.add_space(1.0);
                 let gap = 4.0;
-                let w = ((ui.available_width() - gap * 2.0) / 3.0).max(60.0);
+                let w = ((ui.available_width() - gap * 3.0) / 4.0).max(56.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = gap;
                     for (tab, label) in [
                         (MainTab::Local, "本机软件"),
                         (MainTab::Komi, "Komi Store"),
                         (MainTab::Yunx, "YunX 下载"),
+                        (MainTab::Settings, "设置"),
                     ] {
                         if bottom_nav_btn(ui, label, cur_tab == tab, w) && cur_tab != tab {
                             want_tab = Some(tab);
@@ -1196,15 +1163,24 @@ impl eframe::App for ArmoryApp {
 
         let jump_top = self.store.scroll_top;
         self.store.scroll_top = false;
+        let central_margin = if cur_tab == MainTab::Settings {
+            Margin::same(0)
+        } else {
+            Margin::symmetric(16, 0)
+        };
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(BG())
-                    .inner_margin(Margin::symmetric(16, 0)),
-            )
+            .frame(egui::Frame::new().fill(BG()).inner_margin(central_margin))
             .show(ctx, |ui| {
                 // 竖屏内容宽度锁定为面板宽度（避免横向内容把滚动区撑宽）
                 let page_w = ui.available_width().max(120.0);
+                // 设置页嵌在主壳内（顶部标题栏 + 底部大页签固定），自己持有滚动区与底部操作栏
+                if cur_tab == MainTab::Settings {
+                    ui.set_min_width(page_w);
+                    ui.set_max_width(page_w);
+                    ui.set_width(page_w);
+                    settings_ev = self.settings.page(ctx, ui);
+                    return;
+                }
                 // 本机软件页自己持有虚拟化列表滚动区，避免每次滚动重排 150+ 张卡片
                 if cur_tab == MainTab::Local {
                     ui.set_min_width(page_w);
@@ -1229,12 +1205,51 @@ impl eframe::App for ArmoryApp {
                         MainTab::Yunx => self.yunx.page(ui, ctx, &mut yunx_actions),
                         MainTab::Local => self.local.page(ui, ctx),
                         MainTab::Komi => store_page(ui, &mut self.store, &mut store_actions),
+                        MainTab::Settings => {}
                     }
                     ui.add_space(14.0);
                 });
             });
 
+        // ---------- 设置页事件 ----------
+        match settings_ev {
+            crate::settings::SettingsEvent::None => {}
+            crate::settings::SettingsEvent::Saved { github_token } => {
+                let t = github_token.trim().to_string();
+                let dir = util::appdata_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                let legacy = dir.join(GITHUB_TOKEN_FILE);
+                if t.is_empty() {
+                    let _ = std::fs::remove_file(legacy);
+                } else {
+                    let _ = std::fs::write(legacy, &t);
+                }
+                if self.store.token != t {
+                    self.store.token = t;
+                    self.store.token_input.clear();
+                    self.store_reload(ctx);
+                }
+            }
+            crate::settings::SettingsEvent::Rescan => self.local.rescan(ctx),
+            crate::settings::SettingsEvent::SyncNow => self.start_sync_task(ctx, false),
+            crate::settings::SettingsEvent::TestSync => self.start_sync_task(ctx, true),
+        }
+        if self.settings.sync_busy {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
+        if self.tab == MainTab::Settings && !self.settings.open && want_tab.is_none() {
+            want_tab = Some(self.settings_return);
+        }
+
         if let Some(t) = want_tab {
+            // 从设置页切走且未保存：按「取消」处理，避免残留未应用的主题与配置
+            if cur_tab == MainTab::Settings && t != MainTab::Settings && self.settings.open {
+                self.settings.cancel(ctx);
+            }
+            if t == MainTab::Settings && cur_tab != MainTab::Settings {
+                self.settings_return = cur_tab;
+                self.settings.open();
+            }
             if self.tab != t {
                 self.tab = t;
                 // 切回商店时刷新本地数据（安装记录 / 收藏）

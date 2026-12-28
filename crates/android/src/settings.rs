@@ -152,6 +152,14 @@ impl SettingsUi {
         self.notice.clear();
     }
 
+    /// 放弃未保存更改并恢复打开设置前的主题与配置
+    pub fn cancel(&mut self, ctx: &egui::Context) {
+        self.settings = self.backup.clone();
+        self.settings.dirty = false;
+        self.restore_theme(ctx);
+        self.open = false;
+    }
+
     fn restore_theme(&self, ctx: &egui::Context) {
         apply_theme(ctx, &self.settings);
     }
@@ -167,56 +175,6 @@ impl SettingsUi {
         let full_w = ui.available_width();
         ui.set_width(full_w);
         ui.spacing_mut().item_spacing.y = 0.0;
-
-        // ---------- 顶部标题栏 ----------
-        egui::Frame::new()
-            .fill(pal.sidebar)
-            .inner_margin(Margin {
-                left: 16,
-                right: 16,
-                top: if cfg!(target_os = "android") { 40 } else { 14 },
-                bottom: 10,
-            })
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    let (_, c1) = pal.chip[0];
-                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(34.0), egui::Sense::hover());
-                    ui.painter().rect_filled(rect, CornerRadius::same(7), pal.panel_hover);
-                    ui.painter().text(
-                        rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        "设",
-                        egui::FontId::new(15.0, FontFamily::Proportional),
-                        c1,
-                    );
-                    ui.add_space(2.0);
-                    ui.label(RichText::new("设置").size(20.0).strong().color(pal.text));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let close = ui.add(
-                            egui::Button::new(RichText::new("×").size(20.0).color(pal.muted))
-                                .fill(Color32::TRANSPARENT)
-                                .stroke(Stroke::NONE)
-                                .min_size(Vec2::splat(38.0)),
-                        );
-                        if close.clicked() {
-                            cancel_requested = true;
-                        }
-                        if self.settings.dirty {
-                            pill(ui, "有未保存的更改", pal.warn_bg, pal.warn);
-                        } else {
-                            pill(ui, "已同步", pal.ok_bg, pal.ok);
-                        }
-                    });
-                });
-            });
-        if pal.dark {
-            ui.painter().rect_filled(
-                egui::Rect::from_min_size(ui.cursor().min, Vec2::new(full_w, 1.0)),
-                0.0,
-                pal.border,
-            );
-        }
 
         // ---------- 页签导航（固定两列网格，顺序 / 图标 / 文案与桌面一致，留足间距避免挤压） ----------
         egui::Frame::new()
@@ -252,10 +210,7 @@ impl SettingsUi {
         ui.add_space(1.0);
 
         // ---------- 底部操作栏（先占位，确保始终可见） ----------
-        let mut bottom_h = 92.0;
-        if cfg!(target_os = "android") {
-            bottom_h += 18.0;
-        }
+        let bottom_h = 92.0;
         egui::TopBottomPanel::bottom("settings_bottom_bar")
             .exact_height(bottom_h)
             .frame(
@@ -292,9 +247,6 @@ impl SettingsUi {
                         save_requested = true;
                     }
                 });
-                if cfg!(target_os = "android") {
-                    ui.add_space(10.0);
-                }
             });
 
         // ---------- 内容区 ----------
@@ -325,8 +277,6 @@ impl SettingsUi {
                                 SettingsTab::Sync => self.tab_sync(ui, &pal, &mut event),
                             }
                             ui.add_space(18.0);
-                            // 底部手势条留白
-                            ui.add_space(if cfg!(target_os = "android") { 24.0 } else { 0.0 });
                         });
                     });
             });
@@ -345,10 +295,7 @@ impl SettingsUi {
                 self.open = false;
             }
         } else if cancel_requested {
-            self.settings = self.backup.clone();
-            self.settings.dirty = false;
-            self.restore_theme(ctx);
-            self.open = false;
+            self.cancel(ctx);
         }
 
         event
