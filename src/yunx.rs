@@ -371,6 +371,27 @@ impl PanAccount {
     }
 }
 
+/// 判断两个账号行是否指向同一平台的同一个账号。
+/// 除 Cookie 完全一致外，还按登录账号 / 昵称兜底，避免同一账号因各设备会话 Cookie 不同而在同步后重复。
+pub fn account_matches(a: &PanAccount, b: &PanAccount) -> bool {
+    let ca = a.cookie.replace(['\r', '\n'], " ").trim().to_string();
+    let cb = b.cookie.replace(['\r', '\n'], " ").trim().to_string();
+    if !ca.is_empty() && ca == cb {
+        return true;
+    }
+    let aa = a.account.trim().to_lowercase();
+    let ab = b.account.trim().to_lowercase();
+    if !aa.is_empty() && !ab.is_empty() {
+        return aa == ab;
+    }
+    let na = a.nickname.trim().to_lowercase();
+    let nb = b.nickname.trim().to_lowercase();
+    if !na.is_empty() && na == nb {
+        return true;
+    }
+    false
+}
+
 fn to_base36(mut n: u64) -> String {
     const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
     if n == 0 {
@@ -469,6 +490,8 @@ impl PanLogin {
         // 迁移完成后清掉旧版兼容字段（cookies / quark_cookie），否则它们会在退出账号后「复活」成幽灵已登录态
         self.cookies.clear();
         self.quark_cookie.clear();
+        // 收敛同一平台指向同一账号的重复行（例如同步后不同设备会话 Cookie 不同導致同一账号出现两条）
+        self.dedupe_accounts();
     }
 
     /// 平台全部账号（主账号排第一位）
@@ -527,8 +550,20 @@ impl PanLogin {
         let pid_pre = self.primary.get(key).cloned().unwrap_or_default();
         let list = self.accounts.entry(key.to_string()).or_default();
         if !cleaned.is_empty() {
-            if let Some(pos) = list.iter().position(|a| a.cookie == cleaned) {
+            let probe = PanAccount {
+                cookie: cleaned.clone(),
+                account: acct.clone(),
+                ..Default::default()
+            };
+            if let Some(pos) = list
+                .iter()
+                .position(|a| a.cookie == cleaned || account_matches(a, &probe))
+            {
                 let id = list[pos].id.clone();
+                // 同一账号重新登录 / 刷新会话：用新 Cookie 覆盖旧凭据，但保留备注与主账号位置
+                if list[pos].cookie != cleaned {
+                    list[pos].cookie = cleaned.clone();
+                }
                 list[pos].login_at = now;
                 if !via.is_empty() {
                     list[pos].via = via.to_string();
@@ -616,6 +651,74 @@ impl PanLogin {
         }
     }
 
+    /// 合并同一平台内指向同一账号的重复行（同步 / 登录后收敛），返回是否有改动。
+    /// 保留先出现的那一行（通常是主账号）的 id，Cookie 取登录时间较新的那份，空字段互相补齐。
+    pub fn dedupe_accounts(&mut self) -> bool {
+        let keys: Vec<String> = self.accounts.keys().cloned().collect();
+        let mut changed = false;
+        for key in keys {
+            let Some(list) = self.accounts.get(&key).cloned() else { continue };
+            let mut kept: Vec<PanAccount> = Vec::with_capacity(list.len());
+            let mut id_map: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+            for mut a in list {
+                a.cookie = a.cookie.replace(['\r', '\n'], " ").trim().to_string();
+                if a.cookie.is_empty() {
+                    changed = true;
+                    continue;
+                }
+                if let Some(ex) = kept.iter_mut().find(|x| account_matches(x, &a)) {
+                    if ex.cookie != a.cookie && a.login_at > ex.login_at {
+                        ex.cookie = a.cookie.clone();
+                        ex.login_at = a.login_at;
+                        if !a.via.is_empty() {
+                            ex.via = a.via.clone();
+                        }
+                    } else if ex.login_at == 0 && a.login_at > 0 {
+                        ex.login_at = a.login_at;
+                    }
+                    if ex.nickname.trim().is_empty() && !a.nickname.trim().is_empty() {
+                        ex.nickname = a.nickname.clone();
+                    }
+                    if ex.account.trim().is_empty() && !a.account.trim().is_empty() {
+                        ex.account = a.account.clone();
+                    }
+                    if ex.remark.trim().is_empty() && !a.remark.trim().is_empty() {
+                        ex.remark = a.remark.clone();
+                    }
+                    id_map.insert(a.id.clone(), ex.id.clone());
+                    changed = true;
+                } else {
+                    id_map.insert(a.id.clone(), a.id.clone());
+                    kept.push(a);
+                }
+            }
+            if kept.is_empty() {
+                self.accounts.remove(&key);
+                self.primary.remove(&key);
+                self.split_display.remove(&key);
+                changed = true;
+                continue;
+            }
+            if let Some(pid) = self.primary.get(&key).cloned() {
+                if !kept.iter().any(|a| a.id == pid) {
+                    let mapped = id_map.get(&pid).cloned().unwrap_or_default();
+                    let new_pid = if kept.iter().any(|a| a.id == mapped) {
+                        mapped
+                    } else {
+                        kept[0].id.clone()
+                    };
+                    self.primary.insert(key.clone(), new_pid);
+                    changed = true;
+                }
+            } else {
+                self.primary.insert(key.clone(), kept[0].id.clone());
+                changed = true;
+            }
+            self.accounts.insert(key, kept);
+        }
+        changed
+    }
+
     /// 设为主账号（列目录 / 转存 / 下载 / 解析改用该账号凭证）
     pub fn set_primary(&mut self, key: &str, id: &str) -> bool {
         let ok = self
@@ -673,13 +776,20 @@ impl PanLogin {
 
     /// 回填账号昵称 / 登录账号（校验接口返回后调用）
     pub fn update_meta(&mut self, key: &str, id: &str, nickname: &str, account: &str) {
+        let mut touched = false;
         if let Some(a) = self.accounts.get_mut(key).and_then(|l| l.iter_mut().find(|a| a.id == id)) {
-            if !nickname.trim().is_empty() {
+            if !nickname.trim().is_empty() && a.nickname != nickname.trim() {
                 a.nickname = nickname.trim().to_string();
+                touched = true;
             }
-            if !account.trim().is_empty() {
+            if !account.trim().is_empty() && a.account != account.trim() {
                 a.account = account.trim().to_string();
+                touched = true;
             }
+        }
+        // 校验回填登录账号 / 昵称后，如发现与同平台其它账号实际是同一账号，合并多余行
+        if touched && self.account_count(key) > 1 {
+            self.dedupe_accounts();
         }
     }
 
@@ -758,6 +868,7 @@ pub fn load_login() -> PanLogin {
 
 pub fn save_login(l: &PanLogin) {
     let mut saved = l.clone();
+    saved.dedupe_accounts();
     saved.sync_legacy();
     sync_memory_cookies(&saved);
     if let Ok(s) = serde_json::to_string_pretty(&saved) {
@@ -1634,6 +1745,46 @@ mod tests {
         l.clear("quark");
         assert!(!l.logged_in("quark"));
         assert_eq!(l.account_count("quark"), 0);
+    }
+
+    #[test]
+    fn same_account_with_different_session_cookie_is_merged() {
+        // 同一账号重新登录（Cookie 刷新）应覆盖原行，不应在「添加账号」时多出一行
+        let mut l = PanLogin::default();
+        let id1 = l.add_account("quark", "__pus=old", false, "web", "13800000000");
+        let id2 = l.add_account("quark", "__pus=new", true, "web", "13800000000");
+        assert_eq!(id1, id2);
+        assert_eq!(l.account_count("quark"), 1);
+        assert_eq!(l.get("quark"), "__pus=new");
+
+        // 旧数据里已存在的重复行（不同设备同步而来、Cookie 不同但账号相同）自动收敛
+        let mut raw = PanLogin::default();
+        raw.accounts.insert(
+            "quark".into(),
+            vec![
+                PanAccount {
+                    id: "quark".into(),
+                    cookie: "__pus=a".into(),
+                    account: "13800000000".into(),
+                    nickname: "阿罗".into(),
+                    login_at: 10,
+                    ..Default::default()
+                },
+                PanAccount {
+                    id: "quark-dup".into(),
+                    cookie: "__pus=b".into(),
+                    account: "13800000000".into(),
+                    login_at: 20,
+                    ..Default::default()
+                },
+            ],
+        );
+        raw.primary.insert("quark".into(), "quark-dup".into());
+        assert!(raw.dedupe_accounts());
+        assert_eq!(raw.account_count("quark"), 1);
+        assert_eq!(raw.primary_id("quark"), "quark", "被合并的主账号 id 应映射回保留行");
+        assert_eq!(raw.accounts_of("quark")[0].id, "quark");
+        assert_eq!(raw.get("quark"), "__pus=b", "合并后应取登录时间较新的 Cookie");
     }
 
     #[test]
