@@ -6,9 +6,13 @@ use eframe::egui::{self, Align, CornerRadius, Layout, Margin, RichText, Stroke};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::ui::{
-    btn_fit_width, btn_width, card, chip_flow, fmt_local_time, letter_chip, pill, small_btn, small_btn_w, BODY, BORDER,
-    CARD, MUTED, OK, OK_BG, TEXT, TRACK,
+    btn_width, chip_flow, compact_btn, compact_btn_width, fmt_local_time, letter_chip, measure_text, pill, small_btn,
+    BODY, BORDER, CARD, MUTED, OK, OK_BG, TEXT, TRACK,
 };
+
+/// 本机软件卡片固定高度（单行操作按钮）；列表按此高度虚拟滚动，只渲染可见的几张卡片
+const LOCAL_CARD_H: f32 = 160.0;
+const LOCAL_CARD_GAP: f32 = 8.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LocalTab {
@@ -363,10 +367,18 @@ impl LocalUi {
                 ui.label(RichText::new("换个分类或清空搜索词试试").size(12.5).color(MUTED()));
             });
         } else {
-            for e in &list {
-                self.card_ui(ui, ctx, e);
-                ui.add_space(8.0);
-            }
+            // 虚拟滚动：只布局/绘制视口内的卡片，150+ 应用滚动不再逐帧重排整列卡片
+            let row_h = LOCAL_CARD_H + LOCAL_CARD_GAP;
+            egui::ScrollArea::vertical()
+                .id_salt("local_apps_scroll")
+                .auto_shrink([false, false])
+                .show_rows(ui, row_h, list.len(), |ui, range| {
+                    for i in range {
+                        let e = &list[i];
+                        self.card_ui(ui, ctx, e);
+                        ui.add_space(LOCAL_CARD_GAP);
+                    }
+                });
         }
 
         self.edit_modal(ctx, width);
@@ -377,7 +389,7 @@ impl LocalUi {
         let pkg = e.package.clone();
         let name = e.name.clone();
         let mut act: Option<&'static str> = None;
-        card(ui, |ui| {
+        card_fixed(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             // 第一行：首字图标 + 名称 + 分类 + 状态
             ui.horizontal(|ui| {
@@ -417,37 +429,28 @@ impl LocalUi {
                 let _ = crate::copy_text(&e.package);
                 act = Some("copy");
             }
-            // 操作区：主操作固定一行，次级操作单独一行，宽度由实际字宽决定，不挤压不随机换行
-            ui.add_space(2.0);
+            // 操作区：所有按钮固定同一行（桌面端排布），按可用宽度自动收紧左右内边距，不折行
+            ui.add_space(3.0);
+            let mut buttons: Vec<(&'static str, u8, &'static str)> = Vec::new();
             if e.installed {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    for (label, kind) in [("打开", 1u8), ("应用信息", 0u8), ("卸载", 0u8)] {
-                        let w = crate::ui::btn_fit_width(ui, label, kind);
-                        if crate::ui::small_btn_w(ui, label, kind, w) {
-                            act = Some(if label == "打开" {
-                                "打开"
-                            } else if label == "应用信息" {
-                                "应用信息"
-                            } else {
-                                "卸载"
-                            });
-                        }
-                    }
-                });
+                buttons.push(("打开", 1, "打开"));
+                buttons.push(("应用信息", 0, "应用信息"));
+                buttons.push(("卸载", 0, "卸载"));
             }
+            buttons.push(("主页 ↗", 2, "主页 ↗"));
+            buttons.push(("GitHub ↗", 2, "GitHub ↗"));
+            buttons.push(("编辑", 2, "编辑"));
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                for label in ["主页 ↗", "GitHub ↗", "编辑"] {
-                    let w = crate::ui::btn_fit_width(ui, label, 2);
-                    if crate::ui::small_btn_w(ui, label, 2, w) {
-                        act = Some(if label == "主页 ↗" {
-                            "主页 ↗"
-                        } else if label == "GitHub ↗" {
-                            "GitHub ↗"
-                        } else {
-                            "编辑"
-                        });
+                let gap = 4.0;
+                ui.spacing_mut().item_spacing.x = gap;
+                let avail = ui.available_width();
+                let text_sum: f32 = buttons.iter().map(|(l, _, _)| measure_text(ui, l, 12.0)).sum();
+                let n = buttons.len() as f32;
+                let padx = ((avail - text_sum - gap * (n - 1.0)) / (2.0 * n)).clamp(3.0, 7.0).floor();
+                for (label, kind, action) in &buttons {
+                    let w = compact_btn_width(ui, label, padx);
+                    if compact_btn(ui, label, *kind, w, padx) {
+                        act = Some(*action);
                     }
                 }
             });
@@ -481,6 +484,20 @@ impl LocalUi {
             _ => {}
         }
     }
+}
+
+/// 固定高度卡片：供虚拟滚动使用（内部内容不超高、所有卡片高度一致）
+fn card_fixed(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    let frame = egui::Frame::new()
+        .fill(CARD())
+        .stroke(Stroke::new(1.0_f32, BORDER()))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::same(14));
+    frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.set_min_height(LOCAL_CARD_H - 28.0);
+        add(ui);
+    });
 }
 
 /// 包名条：单行左对齐 + 超宽省略号，点击复制完整包名；不再折成两行挤压在固定高度里

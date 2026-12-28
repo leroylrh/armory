@@ -1022,6 +1022,15 @@ impl eframe::App for ArmoryApp {
             .show(ctx, |ui| {
                 // 竖屏内容宽度锁定为面板宽度（避免横向内容把滚动区撑宽）
                 let page_w = ui.available_width().max(120.0);
+                // 本机软件页自己持有虚拟化列表滚动区，避免每次滚动重排 150+ 张卡片
+                if cur_tab == MainTab::Local {
+                    ui.set_min_width(page_w);
+                    ui.set_max_width(page_w);
+                    ui.set_width(page_w);
+                    ui.add_space(10.0);
+                    self.local.page(ui, ctx);
+                    return;
+                }
                 let mut sa = egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .id_salt("main_scroll");
@@ -1385,6 +1394,34 @@ pub(crate) fn small_btn_w(ui: &mut egui::Ui, label: &str, kind: u8, width: f32) 
 pub(crate) fn btn_fit_width(ui: &egui::Ui, label: &str, kind: u8) -> f32 {
     let padx = if kind == 2 { 8.0 } else { 10.0 };
     (measure_text(ui, label, 12.5) + padx * 2.0 + 2.0).ceil()
+}
+
+/// 紧凑按钮宽度（12pt 字号 + 自定义水平内边距；用于卡片六键同排）
+pub(crate) fn compact_btn_width(ui: &egui::Ui, label: &str, padx: f32) -> f32 {
+    (measure_text(ui, label, 12.0) + padx * 2.0 + 1.0).ceil()
+}
+
+/// 卡片操作区紧凑按钮：12pt 字号、32pt 高，与 compact_btn_width 配套，保证长按钮行同排不折行
+pub(crate) fn compact_btn(ui: &mut egui::Ui, label: &str, kind: u8, width: f32, padx: f32) -> bool {
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = Vec2::new(padx, 5.0);
+        let b = match kind {
+            1 => egui::Button::new(RichText::new(label).size(12.0).color(ACCENT_TEXT()).strong())
+                .fill(ACCENT())
+                .stroke(Stroke::NONE),
+            2 => egui::Button::new(RichText::new(label).size(12.0).color(BODY()))
+                .fill(Color32::TRANSPARENT)
+                .stroke(Stroke::NONE),
+            _ => egui::Button::new(RichText::new(label).size(12.0).color(TEXT()))
+                .fill(CARD())
+                .stroke(Stroke::new(1.0_f32, BORDER())),
+        }
+        .wrap_mode(egui::TextWrapMode::Extend)
+        .corner_radius(CornerRadius::same(6))
+        .min_size(Vec2::new(width, 32.0));
+        ui.add(b).clicked()
+    })
+    .inner
 }
 
 pub(crate) fn measure_text(ui: &egui::Ui, text: &str, size: f32) -> f32 {

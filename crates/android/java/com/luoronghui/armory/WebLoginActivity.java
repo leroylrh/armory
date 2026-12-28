@@ -2,12 +2,14 @@ package com.luoronghui.armory;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -37,6 +39,11 @@ public class WebLoginActivity extends Activity {
         }
     };
 
+    /** 桌面版 Chrome UA：网盘移动端网页会只显示「下载 App」而不给登录入口，必须用桌面 UA 打开官方网页版 */
+    private static final String DESKTOP_UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+    
     private static final String SCRIPT_123 =
         "(function(){try{return String(localStorage.getItem('authorToken')||'');}catch(e){return '';}})()";
 
@@ -71,16 +78,79 @@ public class WebLoginActivity extends Activity {
             s.setJavaScriptEnabled(true);
             s.setDomStorageEnabled(true);
             s.setDatabaseEnabled(true);
+            s.setJavaScriptCanOpenWindowsAutomatically(true);
+            // 关键：用桌面版 UA + 宽视口打开网页版登录页，避免移动站只提示去下载 App
+            s.setUserAgentString(DESKTOP_UA);
+            s.setUseWideViewPort(true);
+            s.setLoadWithOverviewMode(true);
+            s.setSupportZoom(true);
+            s.setBuiltInZoomControls(true);
+            s.setDisplayZoomControls(false);
             CookieManager cm = CookieManager.getInstance();
             cm.setAcceptCookie(true);
             cm.setAcceptThirdPartyCookies(web, true);
         } catch (Throwable t) {
             // ignore
         }
-        web.setWebViewClient(new WebViewClient());
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                return openExternally(request.getUrl());
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String pageUrl) {
+                super.onPageFinished(view, pageUrl);
+                // 页面脚本可能在 onPageFinished 之后才撑开宽度（如百度网盘首页），延迟多次复检并缩放适配
+                scheduleWidePageFit(view, 500);
+                scheduleWidePageFit(view, 1600);
+                scheduleWidePageFit(view, 3000);
+            }
+        });
         web.setWebChromeClient(new WebChromeClient());
         web.loadUrl(url == null ? "about:blank" : url);
         handler.postDelayed(probeTask, 1000);
+    }
+
+    /**
+     * 桌面网页版按 1200+ px 设计，手机 WebView 的布局视口可能只按 device-width 排版导致右侧被裁掉。
+     * 页面加载完后若内容比视口宽，则用 CSS zoom 自动缩放到整页可见（仍可双指缩放 / 点按操作）。
+     */
+    private void scheduleWidePageFit(final WebView view, long delayMs) {
+        if (view == null) return;
+        view.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (!running || web == null) return;
+                try {
+                    view.evaluateJavascript(
+                        "(function(){try{var d=document.documentElement;" +
+                        "var v=window.innerWidth;var w=d.scrollWidth;" +
+                        "if(w>v+8&&v>0){d.style.zoom=String(Math.max(0.2,v/w));}" +
+                        "return d.style.zoom;}catch(e){return '';}})()",
+                        null);
+                } catch (Throwable t) {
+                    // ignore
+                }
+            }
+        }, delayMs);
+    }
+
+    /** 非 http(s) 的唤起协议（支付宝 / 微信 / 网盘 App scheme 等）交给系统处理，其余继续留在 WebView 内 */
+    private boolean openExternally(Uri uri) {
+        if (uri == null) return false;
+        String scheme = uri.getScheme();
+        if (scheme == null) return false;
+        String s = scheme.toLowerCase();
+        if ("http".equals(s) || "https".equals(s) || "about".equals(s) || "data".equals(s) || "javascript".equals(s)) {
+            return false;
+        }
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, uri));
+        } catch (Throwable t) {
+            // 未安装对应 App 时忽略
+        }
+        return true;
     }
 
     @Override
