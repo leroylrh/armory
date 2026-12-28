@@ -640,6 +640,8 @@ pub struct App {
     drive_confirm_del: Vec<drive::Entry>,
     /// 网盘列表排序：0 名称升序 / 1 名称降序 / 2 大小降序 / 3 大小升序（文件夹始终在前）
     drive_sort: u8,
+    /// 网盘内搜索：按名称筛选当前目录的内容（不递归子目录）
+    drive_search: String,
     /// 是否处于「多选」模式（默认关闭：不显示复选框，避免一进网盘就像批量管理）
     drive_multi: bool,
     /// 移动弹窗：待移动条目（非空 = 弹窗打开）
@@ -1362,6 +1364,7 @@ impl App {
             drive_edit: None,
             drive_confirm_del: Vec::new(),
             drive_sort: 0,
+            drive_search: String::new(),
             drive_multi: false,
             drive_move_entries: Vec::new(),
             drive_move_trail: Vec::new(),
@@ -3372,6 +3375,7 @@ impl App {
         self.drive_confirm_del.clear();
         self.drive_creating = false;
         self.drive_multi = false;
+        self.drive_search.clear();
         self.drive_move_entries.clear();
         self.drive_share_open = false;
         self.drive_share_busy = false;
@@ -3387,6 +3391,7 @@ impl App {
         self.drive_edit = None;
         self.drive_confirm_del.clear();
         self.drive_multi = false;
+        self.drive_search.clear();
         self.yunx_state = YunxUi::Drive(DriveUi {
             platform: p,
             trail: Vec::new(),
@@ -3432,6 +3437,10 @@ impl App {
             YunxUi::Drive(d) => {
                 let p = d.platform;
                 let files = d.files.clone();
+                // 进入其它目录时清空搜索；同一目录刷新（F5 / 上传后）保留搜索词
+                if d.trail != trail {
+                    self.drive_search.clear();
+                }
                 self.yunx_state = YunxUi::Drive(DriveUi {
                     platform: p,
                     trail: trail.clone(),
@@ -9493,7 +9502,15 @@ impl App {
         let mut upload_pick = false;
         let mut upload_cancel = false;
         let mut upload_clear = false;
+        let mut clear_search = false;
         let multi = self.drive_multi;
+        let search_query = self.drive_search.trim().to_lowercase();
+        let search_active = !search_query.is_empty();
+        let visible_count = d
+            .files
+            .iter()
+            .filter(|f| !search_active || f.name.to_lowercase().contains(&search_query))
+            .count();
         ui.spacing_mut().item_spacing.y = 8.0;
         // 顶部（路径导航 / 批量操作 / 新建与删除确认）固定在滚动区外，不随文件列表滚动
         settings_card(ui, &pal, |ui| {
@@ -9506,7 +9523,11 @@ impl App {
                     if self.drive_multi && !d.selected.is_empty() {
                         pill(ui, &format!("已选 {} 项", d.selected.len()), pal.accent_bg, pal.accent);
                     }
-                    ui.label(reg(format!("共 {} 项", d.files.len()), 12.0, pal.muted));
+                    if search_active {
+                        ui.label(reg(format!("匹配 {} / 共 {} 项", visible_count, d.files.len()), 12.0, pal.accent));
+                    } else {
+                        ui.label(reg(format!("共 {} 项", d.files.len()), 12.0, pal.muted));
+                    }
                 });
             });
             // 面包屑 + 目录操作
@@ -9602,9 +9623,19 @@ impl App {
                 upload_cancel = c;
                 upload_clear = cl;
             }
-            let sel_all: Vec<drive::Entry> = d.files.iter().filter(|f| d.selected.contains(&f.id)).cloned().collect();
+            let visible_entries: Vec<drive::Entry> = d
+                .files
+                .iter()
+                .filter(|f| !search_active || f.name.to_lowercase().contains(&search_query))
+                .cloned()
+                .collect();
+            let sel_all: Vec<drive::Entry> = visible_entries
+                .iter()
+                .filter(|f| d.selected.contains(&f.id))
+                .cloned()
+                .collect();
             let sel_dirs_n = sel_all.iter().filter(|f| f.is_dir).count();
-            let all_selected = !d.files.is_empty() && d.selected.len() >= d.files.len();
+            let all_selected = !visible_entries.is_empty() && sel_all.len() >= visible_entries.len();
             let (sort_lbl, sort_tip) = match self.drive_sort {
                 1 => ("排序：名称 ↓", "当前按名称 Z→A，点击切换排序方式"),
                 2 => ("排序：大小 ↓", "当前按大小从大到小，点击切换排序方式"),
@@ -9635,7 +9666,7 @@ impl App {
                     {
                         multi_off = true;
                     }
-                    let all_lbl = if all_selected { "取消全选".to_string() } else { format!("全选（{}）", d.files.len()) };
+                    let all_lbl = if all_selected { "取消全选".to_string() } else { format!("全选（{}）", visible_entries.len()) };
                     if button(ui, &pal, &all_lbl, Btn::Ghost).on_hover_text("全选 / 取消全选（Ctrl+A）").clicked() {
                         toggle_all = true;
                     }
@@ -9678,6 +9709,31 @@ impl App {
                     }
                 });
             });
+            // 当前页搜索：仅在当前目录内按名称筛选（不递归子目录）
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.label(reg("搜索当前页", 12.0, pal.muted));
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.drive_search)
+                        .hint_text(hint("输入文件名或文件夹名筛选当前目录…", &pal))
+                        .desired_width(260.0),
+                );
+                if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    self.drive_search.clear();
+                }
+                if !self.drive_search.is_empty() && button_w(ui, &pal, "清除", Btn::Ghost, 52.0).clicked() {
+                    self.drive_search.clear();
+                }
+                let cur_q = self.drive_search.trim().to_lowercase();
+                if !cur_q.is_empty() {
+                    let matched = d
+                        .files
+                        .iter()
+                        .filter(|f| f.name.to_lowercase().contains(&cur_q))
+                        .count();
+                    pill(ui, &format!("匹配 {} / 共 {} 项", matched, d.files.len()), pal.accent_bg, pal.accent);
+                }
+            });
             if !d.error.is_empty() {
                 egui::Frame::new()
                     .fill(pal.danger_bg)
@@ -9719,7 +9775,15 @@ impl App {
                     }
                     sa.show(ui, |ui| {
                         // 文件夹始终在前；同类按当前排序方式（名称 A→Z / Z→A，大小大到小 / 小到大）
-                        let mut files = d.files.clone();
+                        // 当前页搜索：按名称过滤当前目录内容
+                        let q_now = self.drive_search.trim().to_lowercase();
+                        let search_now = !q_now.is_empty();
+                        let mut files: Vec<drive::Entry> = d
+                            .files
+                            .iter()
+                            .filter(|f| !search_now || f.name.to_lowercase().contains(&q_now))
+                            .cloned()
+                            .collect();
                         match self.drive_sort {
                             1 => files.sort_by(|a, b| {
                                 b.is_dir.cmp(&a.is_dir).then_with(|| b.name.to_lowercase().cmp(&a.name.to_lowercase()))
@@ -9737,6 +9801,16 @@ impl App {
                                     ui.label(reg("正在读取目录…", 13.5, pal.muted));
                                 } else if !d.error.is_empty() {
                                     ui.label(bold("目录读取失败", 14.0, pal.text2));
+                                } else if search_now && !d.files.is_empty() {
+                                    ui.label(reg(
+                                        format!("没有匹配「{}」的文件或文件夹", shorten(self.drive_search.trim(), 24)),
+                                        13.5,
+                                        pal.muted,
+                                    ));
+                                    ui.add_space(8.0);
+                                    if button(ui, &pal, "清除搜索", Btn::Soft).clicked() {
+                                        clear_search = true;
+                                    }
                                 } else {
                                     ui.label(reg("目录为空", 13.5, pal.muted));
                                 }
@@ -9998,7 +10072,13 @@ impl App {
                 toggle_all = true;
             }
             if del && is_multi && self.drive_confirm_del.is_empty() {
-                let sel: Vec<drive::Entry> = d.files.iter().filter(|f| d.selected.contains(&f.id)).cloned().collect();
+                let q = self.drive_search.trim().to_lowercase();
+                let sel: Vec<drive::Entry> = d
+                    .files
+                    .iter()
+                    .filter(|f| d.selected.contains(&f.id) && (q.is_empty() || f.name.to_lowercase().contains(&q)))
+                    .cloned()
+                    .collect();
                 if !sel.is_empty() {
                     self.drive_confirm_del = sel;
                 }
@@ -10034,7 +10114,13 @@ impl App {
             self.drive_move_open(ctx, vec![e]);
         }
         if move_selected {
-            let sel: Vec<drive::Entry> = d.files.iter().filter(|f| d.selected.contains(&f.id)).cloned().collect();
+            let q = self.drive_search.trim().to_lowercase();
+            let sel: Vec<drive::Entry> = d
+                .files
+                .iter()
+                .filter(|f| d.selected.contains(&f.id) && (q.is_empty() || f.name.to_lowercase().contains(&q)))
+                .cloned()
+                .collect();
             self.drive_move_open(ctx, sel);
         }
         if let Some(e) = share_entry {
@@ -10058,13 +10144,28 @@ impl App {
             }
         }
         if toggle_all {
+            let q = self.drive_search.trim().to_lowercase();
             if let YunxUi::Drive(cur) = &mut self.yunx_state {
-                if cur.selected.len() == cur.files.len() {
-                    cur.selected.clear();
+                let ids: Vec<String> = cur
+                    .files
+                    .iter()
+                    .filter(|f| q.is_empty() || f.name.to_lowercase().contains(&q))
+                    .map(|f| f.id.clone())
+                    .collect();
+                let all_sel = !ids.is_empty() && ids.iter().all(|id| cur.selected.contains(id));
+                if all_sel {
+                    for id in &ids {
+                        cur.selected.remove(id);
+                    }
                 } else {
-                    cur.selected = cur.files.iter().map(|f| f.id.clone()).collect();
+                    for id in ids {
+                        cur.selected.insert(id);
+                    }
                 }
             }
+        }
+        if clear_search {
+            self.drive_search.clear();
         }
         if start_create {
             self.drive_creating = true;
