@@ -54,7 +54,7 @@ const VIDEO_LOGO_BILIBILI: &[u8] = include_bytes!("../assets/video_logo_bilibili
 const VIDEO_LOGO_XHS: &[u8] = include_bytes!("../assets/video_logo_xhs.rgba");
 const VIDEO_LOGO_PIXIV: &[u8] = include_bytes!("../assets/video_logo_pixiv.rgba");
 const CATALOG_JSON: &str = include_str!("../assets/catalog.json");
-pub const VERSION: &str = "1.22.1";
+pub const VERSION: &str = "1.23.0";
 /// 自动检测更新的间隔（秒）：启动约 2 秒后首次检查，之后每 6 小时
 const AUTO_UPDATE_CHECK_SECS: u64 = 6 * 3600;
 /// 自动同步间隔（秒）：启动约 5 秒后首次同步，之后每 10 分钟检查一次远端变更
