@@ -128,7 +128,7 @@ pub fn detect(text: &str) -> Parsed {
         Platform::Lanzou
     } else if host.contains("pan.baidu.com") || host.contains("yun.baidu.com") {
         Platform::Baidu
-    } else if host.contains("115.com") {
+    } else if host.contains("115.com") || host.contains("115cdn.com") {
         Platform::Pan115
     } else if host.contains("123pan") || host.contains("123865") || host.contains("123684") || host.contains("123912") {
         Platform::Pan123

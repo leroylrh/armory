@@ -109,7 +109,13 @@ pub fn is_drive_platform(p: Platform) -> bool {
 pub fn supports_share(p: Platform) -> bool {
     matches!(
         p,
-        Platform::Quark | Platform::Uc | Platform::Pan123 | Platform::Baidu | Platform::Pan115 | Platform::Xunlei
+        Platform::Quark
+            | Platform::Uc
+            | Platform::Pan123
+            | Platform::Baidu
+            | Platform::Pan115
+            | Platform::Xunlei
+            | Platform::Aliyun
     )
 }
 
@@ -3241,6 +3247,164 @@ fn ali_move(agent: &ureq::Agent, raw: &str, entries: &[Entry], dest: &str) -> Re
         }
     }
     Ok(())
+}
+
+fn ali_share_canary() -> String {
+    "client=web,app=share,version=v2.3.1".to_string()
+}
+
+/// 解析阿里云盘分享链接：获取 share_token 并列出根目录
+fn ali_share_parse(agent: &ureq::Agent, parsed: &yunx::Parsed) -> Result<(ShareCtx, Vec<Entry>), String> {
+    let sid_re = regex::Regex::new(r"/s/([A-Za-z0-9]+)").unwrap();
+    let share_id = sid_re.captures(&parsed.url).map(|c| c[1].to_string()).unwrap_or_default();
+    if share_id.is_empty() {
+        return Err("不是有效的阿里云盘分享链接（缺少 /s/<id>）".into());
+    }
+    let passcode = parsed.passcode.trim().to_string();
+    let h = vec![
+        hdr("User-Agent", UA_WIN),
+        hdr("Content-Type", "application/json"),
+        hdr("Origin", "https://www.alipan.com"),
+        hdr("Referer", "https://www.alipan.com/"),
+        hdr("X-Canary", &ali_share_canary()),
+    ];
+    let body = if passcode.is_empty() {
+        json!({ "share_id": share_id }).to_string()
+    } else {
+        json!({ "share_id": share_id, "share_pwd": passcode }).to_string()
+    };
+    let (st, txt) = http_raw_any(agent, "POST", "https://api.alipan.com/v2/share_link/get_share_token", &h, Some(&body))?;
+    let v: Value = serde_json::from_str(&txt).unwrap_or(Value::Null);
+    let token = val_str(&v, &["share_token"]);
+    if st >= 400 || token.is_empty() {
+        let msg = val_str(&v, &["message", "error_description", "code"]);
+        return Err(format!(
+            "阿里云盘分享令牌获取失败：{}",
+            if msg.is_empty() { txt.chars().take(120).collect::<String>() } else { msg }
+        ));
+    }
+    let mut ctx = ShareCtx {
+        platform: Platform::Aliyun,
+        url: parsed.url.clone(),
+        pwd_id: share_id,
+        passcode,
+        stoken: token,
+        extra: String::new(),
+    };
+    let files = ali_share_list(agent, &mut ctx, "root")?;
+    Ok((ctx, files))
+}
+
+fn ali_share_list(agent: &ureq::Agent, ctx: &mut ShareCtx, dir: &str) -> Result<Vec<Entry>, String> {
+    let parent = if dir.trim().is_empty() { "root" } else { dir.trim() };
+    let h = vec![
+        hdr("User-Agent", UA_WIN),
+        hdr("Content-Type", "application/json"),
+        hdr("Origin", "https://www.alipan.com"),
+        hdr("Referer", "https://www.alipan.com/"),
+        hdr("X-Canary", &ali_share_canary()),
+        hdr("x-share-token", &ctx.stoken),
+    ];
+    let mut out = Vec::new();
+    let mut marker = String::new();
+    for _ in 0..100 {
+        let mut body = json!({
+            "image_thumbnail_process": "image/resize,w_160/format,jpeg",
+            "image_url_process": "image/resize,w_1920/format,jpeg",
+            "limit": 200,
+            "order_by": "name",
+            "order_direction": "ASC",
+            "parent_file_id": parent,
+            "share_id": ctx.pwd_id,
+            "video_thumbnail_process": "video/snapshot,t_1000,f_jpg,ar_auto,w_300",
+        });
+        if !marker.is_empty() {
+            body["marker"] = json!(marker);
+        }
+        let (st, txt) = http_raw_any(agent, "POST", "https://api.alipan.com/adrive/v3/file/list", &h, Some(&body.to_string()))?;
+        let v: Value = serde_json::from_str(&txt).unwrap_or(Value::Null);
+        let code = val_str(&v, &["code"]);
+        if st >= 400 || !code.is_empty() {
+            let msg = val_str(&v, &["message", "error_description"]);
+            return Err(format!(
+                "阿里云盘分享目录读取失败：{}",
+                if !msg.is_empty() { msg } else if !code.is_empty() { code } else { txt.chars().take(120).collect::<String>() }
+            ));
+        }
+        let items = v.get("items").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+        for it in &items {
+            let id = val_str(it, &["file_id", "fileId"]);
+            if id.is_empty() {
+                continue;
+            }
+            let is_dir = matches!(val_str(it, &["type", "file_type"]).as_str(), "folder" | "dir");
+            let mtime = entry_mtime(it, &["updated_at", "updatedAt", "created_at", "createdAt"]);
+            if ctx.extra.is_empty() {
+                let did = val_str(it, &["drive_id", "driveId"]);
+                if !did.is_empty() {
+                    ctx.extra = did;
+                }
+            }
+            out.push(Entry {
+                id: id.clone(),
+                parent: parent.to_string(),
+                name: val_str(it, &["name"]),
+                size: it.get("size").and_then(|x| x.as_u64()).unwrap_or(0),
+                is_dir,
+                token: id,
+                mtime,
+            });
+        }
+        let next = val_str(&v, &["next_marker", "nextMarker"]);
+        if next.is_empty() || next == marker || items.is_empty() {
+            break;
+        }
+        marker = next;
+    }
+    Ok(out)
+}
+
+fn ali_share_dl(agent: &ureq::Agent, ctx: &ShareCtx, e: &Entry) -> Result<DlSpec, String> {
+    let raw = cookie_of(Platform::Aliyun);
+    if raw.trim().is_empty() {
+        return Err("下载阿里云盘分享文件需先在「账号」页登录阿里云盘".into());
+    }
+    let c = ali_refresh(agent, &raw)?;
+    let drive_id = if ctx.extra.is_empty() { c.drive_id.clone() } else { ctx.extra.clone() };
+    let h = vec![
+        hdr("User-Agent", UA_WIN),
+        hdr("Content-Type", "application/json"),
+        hdr("Origin", "https://www.alipan.com"),
+        hdr("Referer", "https://www.alipan.com/"),
+        hdr("X-Canary", &ali_share_canary()),
+        hdr("Authorization", &format!("Bearer {}", c.access)),
+        hdr("x-share-token", &ctx.stoken),
+    ];
+    let body = json!({
+        "drive_id": drive_id,
+        "file_id": e.id,
+        "expire_sec": 14400,
+        "share_id": ctx.pwd_id,
+    })
+    .to_string();
+    let (st, txt) = http_raw_any(agent, "POST", "https://api.alipan.com/v2/file/get_share_link_download_url", &h, Some(&body))?;
+    let v: Value = serde_json::from_str(&txt).unwrap_or(Value::Null);
+    let url = val_str(&v, &["download_url", "downloadUrl", "url"]);
+    if st >= 400 || url.is_empty() {
+        let msg = val_str(&v, &["message", "error_description", "code"]);
+        return Err(format!(
+            "阿里云盘分享文件取直链失败：{}",
+            if msg.is_empty() { txt.chars().take(120).collect::<String>() } else { msg }
+        ));
+    }
+    Ok(DlSpec {
+        url,
+        headers: vec![hdr("User-Agent", UA_WIN), hdr("Referer", "https://www.alipan.com/")],
+    })
+}
+
+fn ali_share_save(_ctx: &ShareCtx, _entries: &[Entry], _to_dir: &str) -> Result<(), String> {
+    Err("阿里云盘分享转存暂未接入，可直接下载或登录后手动转存".into())
 }
 
 fn ali_account_info(agent: &ureq::Agent, cred: &str) -> AccountInfo {
@@ -6424,6 +6588,7 @@ pub fn share_parse(p: Platform, text: &str) -> Result<(ShareCtx, Vec<Entry>), St
         Platform::Baidu => baidu_share_parse(&agent, &parsed),
         Platform::Pan115 => p115_share_parse(&agent, &parsed),
         Platform::Xunlei => xl_share_parse(&agent, &parsed),
+        Platform::Aliyun => ali_share_parse(&agent, &parsed),
         Platform::Pan139 => Err("移动云盘分享解析暂未接入（个人网盘浏览/下载/编辑已支持）".into()),
         Platform::Lanzou => Err("蓝奏云分享解析暂未接入（个人网盘浏览/编辑已支持）".into()),
         other => Err(format!("{} 分享解析暂未接入", other.label())),
@@ -6442,6 +6607,7 @@ pub fn share_list(ctx: &mut ShareCtx, dir: &str) -> Result<Vec<Entry>, String> {
             p115_share_list(&agent, ctx, dir, &cookie)
         }
         Platform::Xunlei => xl_share_list(&agent, ctx, dir),
+        Platform::Aliyun => ali_share_list(&agent, ctx, dir),
         other => Err(format!("{} 分享目录浏览暂未接入", other.label())),
     }
 }
@@ -6455,6 +6621,7 @@ pub fn share_download(ctx: &ShareCtx, e: &Entry) -> Result<DlSpec, String> {
         Platform::Baidu => baidu_share_dl(&agent, ctx, e),
         Platform::Pan115 => p115_share_dl(&agent, ctx, e),
         Platform::Xunlei => xl_share_dl(&agent, ctx, e),
+        Platform::Aliyun => ali_share_dl(&agent, ctx, e),
         other => Err(format!("{} 分享下载暂未接入", other.label())),
     }
 }
@@ -6471,6 +6638,7 @@ pub fn share_save(ctx: &ShareCtx, entries: &[Entry], to_dir: &str) -> Result<(),
         Platform::Baidu => baidu_share_save(&agent, ctx, entries, to_dir),
         Platform::Pan115 => p115_share_save(&agent, ctx, entries, to_dir),
         Platform::Xunlei => xl_share_save(&agent, ctx, entries, to_dir),
+        Platform::Aliyun => ali_share_save(ctx, entries, to_dir),
         other => Err(format!("{} 转存暂未接入", other.label())),
     }
 }
