@@ -105,7 +105,7 @@ pub fn is_drive_platform(p: Platform) -> bool {
     !key_of(p).is_empty()
 }
 
-/// 该平台是否支持解析分享链接
+/// 该平台是否支持解析分享链接（WebDAV 无公开分享概念）
 pub fn supports_share(p: Platform) -> bool {
     matches!(
         p,
@@ -116,6 +116,11 @@ pub fn supports_share(p: Platform) -> bool {
             | Platform::Pan115
             | Platform::Xunlei
             | Platform::Aliyun
+            | Platform::Pan139
+            | Platform::Lanzou
+            | Platform::Tianyi
+            | Platform::Chengtong
+            | Platform::Guangya
     )
 }
 
@@ -6589,9 +6594,12 @@ pub fn share_parse(p: Platform, text: &str) -> Result<(ShareCtx, Vec<Entry>), St
         Platform::Pan115 => p115_share_parse(&agent, &parsed),
         Platform::Xunlei => xl_share_parse(&agent, &parsed),
         Platform::Aliyun => ali_share_parse(&agent, &parsed),
-        Platform::Pan139 => Err("移动云盘分享解析暂未接入（个人网盘浏览/下载/编辑已支持）".into()),
-        Platform::Lanzou => Err("蓝奏云分享解析暂未接入（个人网盘浏览/编辑已支持）".into()),
-        other => Err(format!("{} 分享解析暂未接入", other.label())),
+        Platform::Pan139 => c139_share_parse(&agent, &parsed),
+        Platform::Lanzou => lz_share_parse(&agent, &parsed),
+        Platform::Guangya => gy_share_parse(&agent, &parsed),
+        Platform::Tianyi => ty_share_parse(&agent, &parsed),
+        Platform::Chengtong => ct_share_parse(&agent, &parsed),
+        other => Err(format!("{} 分享解析暂未接入（WebDAV 无公开分享链接）", other.label())),
     }
 }
 
@@ -6608,6 +6616,11 @@ pub fn share_list(ctx: &mut ShareCtx, dir: &str) -> Result<Vec<Entry>, String> {
         }
         Platform::Xunlei => xl_share_list(&agent, ctx, dir),
         Platform::Aliyun => ali_share_list(&agent, ctx, dir),
+        Platform::Pan139 => c139_share_list(&agent, ctx, dir),
+        Platform::Lanzou => lz_share_list(&agent, ctx, dir),
+        Platform::Guangya => gy_share_list(&agent, ctx, dir),
+        Platform::Tianyi => ty_share_list(&agent, ctx, dir),
+        Platform::Chengtong => ct_share_list(&agent, ctx, dir),
         other => Err(format!("{} 分享目录浏览暂未接入", other.label())),
     }
 }
@@ -6622,6 +6635,11 @@ pub fn share_download(ctx: &ShareCtx, e: &Entry) -> Result<DlSpec, String> {
         Platform::Pan115 => p115_share_dl(&agent, ctx, e),
         Platform::Xunlei => xl_share_dl(&agent, ctx, e),
         Platform::Aliyun => ali_share_dl(&agent, ctx, e),
+        Platform::Pan139 => c139_share_dl(&agent, ctx, e),
+        Platform::Lanzou => lz_share_dl(&agent, ctx, e),
+        Platform::Guangya => gy_share_dl(&agent, ctx, e),
+        Platform::Tianyi => ty_share_dl(&agent, ctx, e),
+        Platform::Chengtong => ct_share_dl(&agent, ctx, e),
         other => Err(format!("{} 分享下载暂未接入", other.label())),
     }
 }
@@ -6643,6 +6661,942 @@ pub fn share_save(ctx: &ShareCtx, entries: &[Entry], to_dir: &str) -> Result<(),
     }
 }
 
+
+// ----------------------------------------------------------------------------
+// 剩余平台分享解析：移动云盘 139 / 蓝奏云 / 光鸭云盘 / 天翼云盘 / 城通网盘
+// ----------------------------------------------------------------------------
+use aes::Aes128;
+use cbc::cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
+use ring::rand::SecureRandom;
+
+fn origin_of(url: &str) -> String {
+    if let Some((scheme, rest)) = url.split_once("://") {
+        let host = rest.split('/').next().unwrap_or("");
+        if !host.is_empty() {
+            return format!("{}://{}", scheme, host);
+        }
+    }
+    String::new()
+}
+
+fn last_path_seg(url: &str) -> String {
+    let clean = url.split(&['?', '#'][..]).next().unwrap_or(url);
+    clean.trim_end_matches('/').rsplit('/').next().unwrap_or("").to_string()
+}
+
+fn compact14_time(s: &str) -> i64 {
+    let t = s.trim();
+    if t.len() >= 14 && t.as_bytes()[..14].iter().all(|c| c.is_ascii_digit()) {
+        let y = t[0..4].parse::<i64>().unwrap_or(0);
+        let mo = t[4..6].parse::<i64>().unwrap_or(0);
+        let d = t[6..8].parse::<i64>().unwrap_or(0);
+        let h = t[8..10].parse::<i64>().unwrap_or(0);
+        let mi = t[10..12].parse::<i64>().unwrap_or(0);
+        let se = t[12..14].parse::<i64>().unwrap_or(0);
+        if y >= 1970 && (1..=12).contains(&mo) && (1..=31).contains(&d) {
+            return days_from_civil(y, mo, d) * 86400 + h * 3600 + mi * 60 + se - 8 * 3600;
+        }
+    }
+    parse_time_str(t)
+}
+
+// -------------------------- 移动云盘 139 分享（AES-128-CBC） --------------------------
+const C139_SHARE_BASE: &str = "https://share-kd-njs.yun.139.com";
+
+fn yun139_share_encrypt(plain: &[u8]) -> Result<String, String> {
+    let key = b"PVGDwmcvfs1uV3d1";
+    let mut iv = [0u8; 16];
+    ring::rand::SystemRandom::new()
+        .fill(&mut iv)
+        .map_err(|_| "移动云盘分享：生成随机 IV 失败".to_string())?;
+    let mut buf = plain.to_vec();
+    let n = buf.len();
+    buf.resize(n + 16, 0);
+    let key_arr = aes::cipher::generic_array::GenericArray::clone_from_slice(key);
+    let iv_arr = aes::cipher::generic_array::GenericArray::clone_from_slice(&iv);
+    let ct = cbc::Encryptor::<Aes128>::new(&key_arr, &iv_arr)
+        .encrypt_padded_mut::<Pkcs7>(&mut buf, n)
+        .map_err(|_| "移动云盘分享：加密失败".to_string())?;
+    let mut out = iv.to_vec();
+    out.extend_from_slice(ct);
+    Ok(b64_encode(&out))
+}
+
+fn yun139_share_decrypt(b64: &str) -> Result<Vec<u8>, String> {
+    let key = b"PVGDwmcvfs1uV3d1";
+    let raw = b64_decode(b64.trim()).ok_or_else(|| "移动云盘分享：响应不是有效 Base64".to_string())?;
+    if raw.len() < 32 {
+        return Err("移动云盘分享：响应数据过短".into());
+    }
+    let iv_arr = aes::cipher::generic_array::GenericArray::clone_from_slice(&raw[..16]);
+    let key_arr = aes::cipher::generic_array::GenericArray::clone_from_slice(key);
+    let mut buf = raw[16..].to_vec();
+    let n = cbc::Decryptor::<Aes128>::new(&key_arr, &iv_arr)
+        .decrypt_padded_mut::<Pkcs7>(&mut buf)
+        .map_err(|_| "移动云盘分享：响应解密失败（可能登录态无效或接口有变）".to_string())?
+        .len();
+    buf.truncate(n);
+    Ok(buf)
+}
+
+fn c139_share_link_id(url: &str) -> String {
+    let pats = [
+        r"(?i)#/w/(?:group/)?i/([A-Za-z0-9_-]{4,})",
+        r"(?i)#/m/i\?([A-Za-z0-9_-]{4,})",
+        r"(?i)/w/i/([A-Za-z0-9_-]{4,})",
+        r"(?i)[?&](?:linkID|linkId|id)=([A-Za-z0-9_-]{4,})",
+    ];
+    for pat in pats {
+        if let Ok(re) = regex::Regex::new(pat) {
+            if let Some(c) = re.captures(url) {
+                return c[1].split(&['?', '#', '&', '/'][..]).next().unwrap_or("").to_string();
+            }
+        }
+    }
+    let seg = last_path_seg(url);
+    seg.split('@').next().unwrap_or("").to_string()
+}
+
+fn c139_share_post(agent: &ureq::Agent, path: &str, payload: &Value, cookie: &str) -> Result<Value, String> {
+    let raw_auth = c139_auth(cookie);
+    if raw_auth.is_empty() {
+        return Err("移动云盘分享解析需要登录：请到「账号」页登录移动云盘账号后重试".into());
+    }
+    let auth = if raw_auth.to_lowercase().starts_with("basic ") {
+        raw_auth.clone()
+    } else {
+        format!("Basic {}", raw_auth)
+    };
+    let body = yun139_share_encrypt(payload.to_string().as_bytes())?;
+    let h = vec![
+        hdr("User-Agent", "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"),
+        hdr("Accept", "application/json, text/plain, */*"),
+        hdr("Content-Type", "application/json;charset=UTF-8"),
+        hdr("Authorization", &auth),
+        hdr("X-Deviceinfo", "||9|12.27.0|firefox|140.0|12b780037221ab547c682223327dc9cd||linux unknow|1920X526|zh-CN|||"),
+        hdr("hcy-cool-flag", "1"),
+        hdr("CMS-DEVICE", "default"),
+        hdr("x-m4c-caller", "PC"),
+        hdr("X-Yun-Api-Version", "v1"),
+        hdr("Origin", "https://yun.139.com"),
+        hdr("Referer", "https://yun.139.com/"),
+    ];
+    let (st, txt) = http_raw_any(agent, "POST", &format!("{}{}", C139_SHARE_BASE, path), &h, Some(&body))?;
+    if st != 200 {
+        return Err(format!("移动云盘分享请求失败（HTTP {}）：{}", st, txt.chars().take(120).collect::<String>()));
+    }
+    let plain = yun139_share_decrypt(&txt)?;
+    if plain.starts_with(&[0x1f, 0x8b]) {
+        return Err("移动云盘分享响应为压缩格式，暂无法解压".into());
+    }
+    let v: Value = serde_json::from_slice(&plain)
+        .map_err(|_| format!("移动云盘分享响应异常：{}", String::from_utf8_lossy(&plain).chars().take(120).collect::<String>()))?;
+    let code = val_str(&v, &["code"]);
+    let ok = v.get("success").and_then(|x| x.as_bool()).unwrap_or(true);
+    if !ok || (!code.is_empty() && code != "0000" && code != "0" && code != "200") {
+        let msg = val_str(&v, &["message", "msg", "desc"]);
+        return Err(format!("移动云盘分享失败：{}{}", if msg.is_empty() { "请求被拒绝" } else { &msg }, if code.is_empty() { String::new() } else { format!("（code={}）", code) }));
+    }
+    Ok(v)
+}
+
+fn c139_share_list_dir(agent: &ureq::Agent, ctx: &ShareCtx, dir: &str) -> Result<Vec<Entry>, String> {
+    let cookie = cookie_of(Platform::Pan139);
+    let auth = c139_auth(&cookie);
+    let account = c139_account_of(&auth);
+    let pca = if dir.is_empty() { "root" } else { dir };
+    let mut req = json!({
+        "getOutLinkInfoReq": {
+            "account": account,
+            "linkID": ctx.pwd_id,
+            "pCaID": pca,
+        }
+    });
+    if !ctx.passcode.is_empty() {
+        req["getOutLinkInfoReq"]["passwd"] = json!(ctx.passcode);
+        req["getOutLinkInfoReq"]["pwd"] = json!(ctx.passcode);
+    }
+    let v = c139_share_post(agent, "/yun-share/richlifeApp/devapp/IOutLink/getOutLinkInfoV6", &req, &cookie)?;
+    let data = v.get("data").cloned().unwrap_or(Value::Null);
+    let mut out = Vec::new();
+    for it in data.get("caLst").and_then(|x| x.as_array()).into_iter().flatten() {
+        let id = val_str(it, &["caID", "caId", "id"]);
+        if id.is_empty() {
+            continue;
+        }
+        out.push(Entry {
+            id,
+            parent: pca.to_string(),
+            name: val_str(it, &["caName", "name"]),
+            size: 0,
+            is_dir: true,
+            token: String::new(),
+            mtime: compact14_time(&val_str(it, &["udTime", "updateTime", "utime"])),
+        });
+    }
+    for it in data.get("coLst").and_then(|x| x.as_array()).into_iter().flatten() {
+        let id = val_str(it, &["coID", "coId", "id"]);
+        if id.is_empty() {
+            continue;
+        }
+        out.push(Entry {
+            id,
+            parent: pca.to_string(),
+            name: val_str(it, &["coName", "name"]),
+            size: val_u64(it, &["coSize", "size"]),
+            is_dir: false,
+            token: String::new(),
+            mtime: compact14_time(&val_str(it, &["udTime", "updateTime", "utime"])),
+        });
+    }
+    Ok(out)
+}
+
+fn c139_share_parse(agent: &ureq::Agent, parsed: &yunx::Parsed) -> Result<(ShareCtx, Vec<Entry>), String> {
+    let link_id = c139_share_link_id(&parsed.url);
+    if link_id.is_empty() {
+        return Err("未识别到移动云盘分享 ID，请粘贴完整分享链接".into());
+    }
+    let mut ctx = ShareCtx {
+        platform: Platform::Pan139,
+        url: parsed.url.clone(),
+        pwd_id: link_id,
+        passcode: parsed.passcode.clone(),
+        stoken: String::new(),
+        extra: String::new(),
+    };
+    let list = c139_share_list_dir(agent, &ctx, "")?;
+    ctx.stoken = "ok".into();
+    Ok((ctx, list))
+}
+
+fn c139_share_list(agent: &ureq::Agent, ctx: &mut ShareCtx, dir: &str) -> Result<Vec<Entry>, String> {
+    c139_share_list_dir(agent, ctx, dir)
+}
+
+fn c139_share_dl(agent: &ureq::Agent, ctx: &ShareCtx, e: &Entry) -> Result<DlSpec, String> {
+    let cookie = cookie_of(Platform::Pan139);
+    let auth = c139_auth(&cookie);
+    let account = c139_account_of(&auth);
+    let req = json!({
+        "getContentInfoFromOutLinkReq": {
+            "contentId": e.id,
+            "linkID": ctx.pwd_id,
+            "account": account,
+        }
+    });
+    let v = c139_share_post(agent, "/yun-share/richlifeApp/devapp/IOutLink/getContentInfoFromOutLink", &req, &cookie)?;
+    let info = v.pointer("/data/contentInfo").cloned().unwrap_or(Value::Null);
+    let url = val_str(&info, &["cdnDownLoadUrl", "downloadURL", "downloadUrl", "presentURL"]);
+    if url.is_empty() {
+        return Err("移动云盘分享未返回下载链接".into());
+    }
+    Ok(DlSpec {
+        url,
+        headers: vec![
+            hdr("User-Agent", UA_WIN),
+            hdr("Referer", "https://yun.139.com/"),
+            hdr("Cookie", &cookie),
+        ],
+    })
+}
+
+// -------------------------- 蓝奏云分享 --------------------------
+fn lz_html_comment_clean(html: &str) -> String {
+    let re = regex::Regex::new(r"(?s)<!--.*?-->|//[^\r\n]*|/\*.*?\*/").unwrap();
+    re.replace_all(html, "").to_string()
+}
+
+fn lz_share_get(agent: &ureq::Agent, url: &str, referer: &str) -> Result<String, String> {
+    let mut headers = vec![hdr("User-Agent", LZ_WEB_UA), hdr("Referer", referer), hdr("Accept", "text/html,application/xhtml+xml")];
+    let (_, mut txt) = http_raw_any(agent, "GET", url, &headers, None)?;
+    if let Ok(re) = regex::Regex::new(r"arg1='([0-9A-Fa-f]{40})'") {
+        if let Some(c) = re.captures(&txt) {
+            let ck = lz_acw_sc_v2(&c[1]);
+            if !ck.is_empty() {
+                headers.push(hdr("Cookie", &format!("acw_sc__v2={}", ck)));
+                let (_, t2) = http_raw_any(agent, "GET", url, &headers, None)?;
+                txt = t2;
+            }
+        }
+    }
+    Ok(lz_html_comment_clean(&txt))
+}
+
+fn lz_html_json_map(html: &str) -> Result<std::collections::HashMap<String, String>, String> {
+    let start_re = regex::Regex::new(r"(?s)data\s*:\s*\{").unwrap();
+    let m = start_re.find(html).ok_or_else(|| "蓝奏云页面未找到 data 参数".to_string())?;
+    let bytes = html.as_bytes();
+    let mut i = m.end() - 1;
+    let mut depth = 0i32;
+    let mut end = None;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = Some(i + 1);
+                    break;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let end = end.ok_or_else(|| "蓝奏云页面 data 参数不完整".to_string())?;
+    let body = &html[m.end()..end - 1];
+    let kv = regex::Regex::new(r#"'([^']+)'\s*:\s*(?:'([^']*)'|"([^"]*)"|([^,}\s]+))"#).unwrap();
+    let mut map = std::collections::HashMap::new();
+    for cap in kv.captures_iter(body) {
+        let k = cap[1].to_string();
+        let raw_val = cap.get(2).or_else(|| cap.get(3)).or_else(|| cap.get(4)).map(|x| x.as_str().to_string()).unwrap_or_default();
+        if cap.get(2).is_some() || cap.get(3).is_some() {
+            map.insert(k, raw_val);
+        } else if raw_val.chars().all(|c| c.is_ascii_digit()) {
+            map.insert(k, raw_val);
+        } else {
+            let var_re = regex::Regex::new(&format!(r#"(?s)var\s+{}\s*=\s*(?:'([^']*)'|"([^"]*)"|([^;\s]+))\s*;"#, regex::escape(&raw_val))).unwrap();
+            let mut got = String::new();
+            for c in var_re.captures_iter(html) {
+                for idx in [1usize, 2, 3] {
+                    if let Some(x) = c.get(idx) {
+                        if !x.as_str().is_empty() {
+                            got = x.as_str().to_string();
+                        }
+                    }
+                }
+            }
+            map.insert(k, got);
+        }
+    }
+    Ok(map)
+}
+
+fn lz_find_js_fn(html: &str, name: &str) -> Option<String> {
+    let re = regex::Regex::new(&format!(r"(?is)function\s+{}[^{{]*\{{", regex::escape(name))).ok()?;
+    let m = re.find(html)?;
+    let bytes = html.as_bytes();
+    let mut depth = 0i32;
+    let mut i = m.end() - 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(html[m.start()..=i].to_string());
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn lz_ajax_url(data: &str, base: &str) -> String {
+    let re = regex::Regex::new(r#"(?i)((?:https?://[^'"\x60\s]+)?/ajax(?:m|files?)\.php\?(?:[^'"\x60\s#]*&)?file=(\d+)\b(?:&[^'"\x60\s#]*)?)"#).unwrap();
+    if let Some(c) = re.captures(data) {
+        let p = &c[1];
+        if p.to_lowercase().starts_with("http") {
+            return p.to_string();
+        }
+        return format!("{}{}", base.trim_end_matches('/'), p);
+    }
+    let id_re = regex::Regex::new(r#"(?i)\b(?:f_id|fid)\s*=\s*['"]?(\d+)['"]?\s*;"#).unwrap();
+    if let Some(c) = id_re.captures(data) {
+        return format!("{}/ajaxm.php?file={}", base.trim_end_matches('/'), &c[1]);
+    }
+    format!("{}/ajaxm.php", base.trim_end_matches('/'))
+}
+
+fn lz_form_from_map(map: &std::collections::HashMap<String, String>) -> String {
+    map.iter().map(|(k, v)| format!("{}={}", enc(k), enc(v))).collect::<Vec<_>>().join("&")
+}
+
+fn lz_share_file_link(agent: &ureq::Agent, base: &str, share_id: &str, pwd: &str, page: &str) -> Result<(String, String), String> {
+    let mut param;
+    let ajax_src;
+    if page.contains("pwdload") || page.contains("passwddiv") {
+        let f = lz_find_js_fn(page, "down_p").ok_or_else(|| "蓝奏云分享需要提取码，但未找到密码校验逻辑".to_string())?;
+        param = lz_html_json_map(&f)?;
+        param.insert("p".into(), pwd.to_string());
+        ajax_src = f;
+    } else {
+        let iframe_re = regex::Regex::new(r#"(?is)<iframe[^>]*src=["']([^"']+)["']"#).unwrap();
+        let src = iframe_re.captures(page).map(|c| c[1].to_string()).ok_or_else(|| "蓝奏云文件页未找到下载框架".to_string())?;
+        let iframe_url = if src.to_lowercase().starts_with("http") { src } else { format!("{}/{}", base.trim_end_matches('/'), src.trim_start_matches('/')) };
+        let next = lz_share_get(agent, &iframe_url, &format!("{}/{}", base, share_id))?;
+        param = lz_html_json_map(&next)?;
+        ajax_src = next;
+    }
+    let ajax = lz_ajax_url(&ajax_src, base);
+    let form = lz_form_from_map(&param);
+    let referer = format!("{}/{}", base.trim_end_matches('/'), share_id);
+    let headers = vec![
+        hdr("User-Agent", LZ_WEB_UA),
+        hdr("Referer", &referer),
+        hdr("Origin", base),
+        hdr("Accept", "application/json, text/javascript, */*; q=0.01"),
+        hdr("X-Requested-With", "XMLHttpRequest"),
+        hdr("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8"),
+    ];
+    let (st, txt) = http_raw_any(agent, "POST", &ajax, &headers, Some(&form))?;
+    if st != 200 {
+        return Err(format!("蓝奏云下载参数请求失败（HTTP {}）", st));
+    }
+    let v: Value = serde_json::from_str(&txt).map_err(|_| "蓝奏云下载参数返回异常".to_string())?;
+    let zt = v.get("zt").and_then(|x| x.as_i64()).unwrap_or(1);
+    let dom = val_str(&v, &["dom"]);
+    let rel = val_str(&v, &["url"]);
+    if zt != 1 || dom.is_empty() || rel.is_empty() {
+        let msg = val_str(&v, &["inf", "msg"]);
+        return Err(format!("蓝奏云解析失败：{}", if msg.is_empty() { "提取码错误或分享已失效".into() } else { msg }));
+    }
+    let name = val_str(&v, &["inf"]);
+    let url = if rel.to_lowercase().starts_with("http") {
+        rel
+    } else {
+        format!("{}/file/{}", dom.trim_end_matches('/'), rel.trim_start_matches('/'))
+    };
+    Ok((name, url))
+}
+
+fn lz_parse_size(s: &str) -> u64 {
+    let re = regex::Regex::new(r"(?i)([0-9.]+)\s*([bkmg]*)").unwrap();
+    let Some(c) = re.captures(s) else { return 0 };
+    let n: f64 = c[1].parse().unwrap_or(0.0);
+    match c[2].to_lowercase().as_str() {
+        "k" | "kb" => (n * 1024.0) as u64,
+        "m" | "mb" => (n * 1024.0 * 1024.0) as u64,
+        "g" | "gb" => (n * 1024.0 * 1024.0 * 1024.0) as u64,
+        _ => n as u64,
+    }
+}
+
+fn lz_parse_mtime(s: &str) -> i64 {
+    let t = s.trim();
+    if let Ok(n) = t.parse::<i64>() {
+        return norm_unix_ts(n);
+    }
+    let now = now_secs() as i64;
+    let re = regex::Regex::new(r"(\d+)\s*(秒|分钟|小时|天)前").unwrap();
+    if let Some(c) = re.captures(t) {
+        let n: i64 = c[1].parse().unwrap_or(0);
+        return match &c[2] {
+            "秒" => now - n,
+            "分钟" => now - n * 60,
+            "小时" => now - n * 3600,
+            "天" => now - n * 86400,
+            _ => now,
+        };
+    }
+    if t.contains("昨天") { return now - 86400; }
+    if t.contains("前天") { return now - 2 * 86400; }
+    parse_time_str(t)
+}
+
+fn lz_share_page_entries(agent: &ureq::Agent, base: &str, share_id: &str, pwd: &str) -> Result<Vec<Entry>, String> {
+    let url = format!("{}/{}", base.trim_end_matches('/'), share_id);
+    let page = lz_share_get(agent, &url, base)?;
+    if page.contains("取消分享") || page.contains("文件不存在") {
+        return Err("蓝奏云分享已取消或文件不存在".into());
+    }
+    let is_file = page.contains("class=\"fileinfo\"") || page.contains("id=\"file\"") || page.contains("文件描述");
+    if is_file {
+        let title_re = regex::Regex::new(r"(?is)<title>(.+?)\s*-\s*蓝奏云</title>").unwrap();
+        let name_re = regex::Regex::new(r#"(?is)<title>(.+?)\s*-\s*蓝奏云</title>|id="filenajax">(.+?)</div>|var\s+filename\s*=\s*['"](.+?)['"]"#).unwrap();
+        let mut name = name_re.captures(&page).and_then(|c| c.get(1).or_else(|| c.get(2)).or_else(|| c.get(3)).map(|m| m.as_str().to_string())).unwrap_or_default();
+        if name.is_empty() {
+            name = title_re.captures(&page).map(|c| c[1].to_string()).unwrap_or_else(|| share_id.to_string());
+        }
+        let name = name.replace("&amp;", "&").trim().to_string();
+        let size_re = regex::Regex::new(r"(?i)大小\W*([0-9.]+\s*[bkmg]+)").unwrap();
+        let size_s = size_re.captures(&page).map(|c| c[1].to_string()).unwrap_or_default();
+        let size = lz_parse_size(&size_s);
+        let time_re = regex::Regex::new(r"\d+\s*[秒天分小][钟时]?前|[昨前]天|\d{4}-\d{2}-\d{2}").unwrap();
+        let mtime = time_re.find(&page).map(|m| lz_parse_mtime(m.as_str())).unwrap_or(0);
+        return Ok(vec![Entry {
+            id: share_id.to_string(),
+            parent: String::new(),
+            name,
+            size,
+            is_dir: false,
+            token: String::new(),
+            mtime,
+        }]);
+    }
+    // 文件夹页
+    let mut out = Vec::new();
+    let folder_re = regex::Regex::new(r#"(?i)(?:folderlink|mbxfolder).+href="/(.+?)"(?:.+filename")?>(.+?)<"#).unwrap();
+    for c in folder_re.captures_iter(&page) {
+        let id = c[1].trim_matches('/').to_string();
+        if id.is_empty() { continue; }
+        out.push(Entry {
+            id,
+            parent: String::new(),
+            name: c[2].trim().to_string(),
+            size: 0,
+            is_dir: true,
+            token: "folder".into(),
+            mtime: 0,
+        });
+    }
+    let mut form = lz_html_json_map(&page).unwrap_or_default();
+    form.insert("pwd".into(), pwd.to_string());
+    let headers = vec![
+        hdr("User-Agent", LZ_WEB_UA),
+        hdr("Referer", &url),
+        hdr("Origin", base),
+        hdr("Accept", "application/json, text/javascript, */*; q=0.01"),
+        hdr("X-Requested-With", "XMLHttpRequest"),
+        hdr("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8"),
+    ];
+    for pg in 1..=60 {
+        form.insert("pg".into(), pg.to_string());
+        let body = lz_form_from_map(&form);
+        let (st, txt) = http_raw_any(agent, "POST", &format!("{}/filemoreajax.php", base.trim_end_matches('/')), &headers, Some(&body))?;
+        if st != 200 {
+            break;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(&txt) else { break };
+        let arr = v.get("text").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+        if arr.is_empty() {
+            if pg == 1 {
+                if let Some(msg) = v.get("inf").and_then(|x| x.as_str()) {
+                    if !msg.is_empty() && out.is_empty() {
+                        return Err(format!("蓝奏云分享解析失败：{}", msg));
+                    }
+                }
+            }
+            break;
+        }
+        for it in &arr {
+            let id = val_str(it, &["id"]);
+            if id.is_empty() { continue; }
+            out.push(Entry {
+                id,
+                parent: share_id.to_string(),
+                name: val_str(it, &["name_all", "name"]),
+                size: lz_parse_size(&val_str(it, &["size"])),
+                is_dir: false,
+                token: String::new(),
+                mtime: lz_parse_mtime(&val_str(it, &["time"])),
+            });
+        }
+    }
+    Ok(out)
+}
+
+fn lz_share_parse(agent: &ureq::Agent, parsed: &yunx::Parsed) -> Result<(ShareCtx, Vec<Entry>), String> {
+    let base = origin_of(&parsed.url);
+    if base.is_empty() {
+        return Err("蓝奏云链接格式无效".into());
+    }
+    let mut seg = last_path_seg(&parsed.url);
+    if let Some(x) = parsed.url.split("/s/").nth(1) {
+        seg = x.split(&['?', '#', '/'][..]).next().unwrap_or("").to_string();
+    }
+    if seg.is_empty() {
+        return Err("未识别到蓝奏云分享 ID".into());
+    }
+    let list = lz_share_page_entries(agent, &base, &seg, &parsed.passcode)?;
+    let ctx = ShareCtx {
+        platform: Platform::Lanzou,
+        url: parsed.url.clone(),
+        pwd_id: seg,
+        passcode: parsed.passcode.clone(),
+        stoken: base,
+        extra: String::new(),
+    };
+    Ok((ctx, list))
+}
+
+fn lz_share_list(agent: &ureq::Agent, ctx: &mut ShareCtx, dir: &str) -> Result<Vec<Entry>, String> {
+    let id = if dir.is_empty() { ctx.pwd_id.clone() } else { dir.to_string() };
+    let mut list = lz_share_page_entries(agent, &ctx.stoken, &id, &ctx.passcode)?;
+    for e in &mut list {
+        if e.parent.is_empty() {
+            e.parent = id.clone();
+        }
+    }
+    Ok(list)
+}
+
+fn lz_share_dl(agent: &ureq::Agent, ctx: &ShareCtx, e: &Entry) -> Result<DlSpec, String> {
+    let base = ctx.stoken.clone();
+    let url = format!("{}/{}", base.trim_end_matches('/'), e.id);
+    let page = lz_share_get(agent, &url, &base)?;
+    if page.contains("取消分享") || page.contains("文件不存在") {
+        return Err("蓝奏云分享已取消或文件不存在".into());
+    }
+    let (_, dl) = lz_share_file_link(agent, &base, &e.id, &ctx.passcode, &page)?;
+    Ok(DlSpec {
+        url: dl,
+        headers: vec![hdr("User-Agent", LZ_WEB_UA), hdr("Referer", &url)],
+    })
+}
+
+// -------------------------- 光鸭云盘分享 --------------------------
+fn gy_share_post(agent: &ureq::Agent, path: &str, body: &Value) -> Result<Value, String> {
+    let cookie = cookie_of(Platform::Guangya);
+    let cred = gy_parse(&cookie);
+    let h = gy_account_headers(&cred, false);
+    let url = format!("https://api.guangyapan.com{}", path);
+    let (st, txt) = http_raw_any(agent, "POST", &url, &h, Some(&body.to_string()))?;
+    if st != 200 {
+        return Err(format!("光鸭云盘请求失败（HTTP {}）：{}", st, txt.chars().take(140).collect::<String>()));
+    }
+    let v: Value = serde_json::from_str(&txt).map_err(|_| format!("光鸭云盘返回异常：{}", txt.chars().take(140).collect::<String>()))?;
+    let code = v.get("code").and_then(|x| x.as_i64()).unwrap_or(0);
+    if code != 0 && code != 200 {
+        let msg = val_str(&v, &["msg", "message", "error"]);
+        return Err(format!("光鸭云盘分享失败：{}{}", if msg.is_empty() { "请求被拒绝" } else { &msg }, format!("（code={}）", code)));
+    }
+    Ok(v)
+}
+
+fn gy_share_id(url: &str) -> String {
+    if let Ok(re) = regex::Regex::new(r"(?i)[?&](?:shareId|share_id)=([A-Za-z0-9_-]+)") {
+        if let Some(c) = re.captures(url) {
+            return c[1].to_string();
+        }
+    }
+    last_path_seg(url)
+}
+
+fn gy_share_parse(agent: &ureq::Agent, parsed: &yunx::Parsed) -> Result<(ShareCtx, Vec<Entry>), String> {
+    let share_id = gy_share_id(&parsed.url);
+    if share_id.is_empty() {
+        return Err("未识别到光鸭云盘分享 ID，请粘贴完整分享链接".into());
+    }
+    let summary = gy_share_post(agent, "/userres/v1/get_share_summary", &json!({"shareId": share_id.as_str()}))?;
+    let need_code = summary.pointer("/data/needCode").and_then(|x| x.as_bool()).unwrap_or(false);
+    if need_code && parsed.passcode.is_empty() {
+        return Err("该光鸭云盘分享需要提取码，请把提取码一起粘贴".into());
+    }
+    let mut body = json!({"shareId": share_id.as_str()});
+    if need_code || !parsed.passcode.is_empty() {
+        body["code"] = json!(parsed.passcode.as_str());
+    }
+    let tok_v = gy_share_post(agent, "/userres/v1/get_share_access_token", &body)
+        .map_err(|e| if e.contains("209") || e.contains("verifying") { "光鸭云盘分享审核中，暂时无法解析".to_string() } else { e })?;
+    let token = tok_v.pointer("/data/accessToken").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    if token.is_empty() {
+        return Err("光鸭云盘分享未返回访问令牌（提取码错误或分享已失效）".into());
+    }
+    let mut ctx = ShareCtx {
+        platform: Platform::Guangya,
+        url: parsed.url.clone(),
+        pwd_id: share_id,
+        passcode: parsed.passcode.clone(),
+        stoken: token,
+        extra: String::new(),
+    };
+    let list = gy_share_list(agent, &mut ctx, "")?;
+    Ok((ctx, list))
+}
+
+fn gy_share_list(agent: &ureq::Agent, ctx: &mut ShareCtx, dir: &str) -> Result<Vec<Entry>, String> {
+    let mut out = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..40 {
+        let mut body = json!({
+            "pageSize": 100,
+            "accessToken": ctx.stoken,
+            "orderBy": 0,
+            "sortType": 0,
+            "parentId": dir,
+        });
+        if let Some(c) = &cursor {
+            body["cursor"] = json!(c);
+        }
+        let v = gy_share_post(agent, "/userres/v1/get_share_page_files_list", &body)?;
+        let data = v.get("data").cloned().unwrap_or(Value::Null);
+        let arr = data.get("list").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+        if arr.is_empty() { break; }
+        for it in &arr {
+            let id = val_str(it, &["fileId", "file_id", "id"]);
+            if id.is_empty() || !seen.insert(id.clone()) { continue; }
+            let is_dir = it.get("resType").and_then(|x| x.as_i64()).unwrap_or(0) == 2
+                || it.get("isDir").and_then(|x| x.as_bool()).unwrap_or(false)
+                || it.get("isFolder").and_then(|x| x.as_bool()).unwrap_or(false);
+            out.push(Entry {
+                id,
+                parent: dir.to_string(),
+                name: val_str(it, &["fileName", "file_name", "name"]),
+                size: val_u64(it, &["fileSize", "file_size", "size"]),
+                is_dir,
+                token: String::new(),
+                mtime: entry_mtime(it, &["utime", "updateTime", "updatedAt", "mtime", "ctime", "createTime"]),
+            });
+        }
+        let more = data.get("hasMore").and_then(|x| x.as_bool()).unwrap_or(false);
+        let next = val_str(&data, &["cursor", "nextCursor"]);
+        if !more || next.is_empty() {
+            break;
+        }
+        if cursor.as_deref() == Some(next.as_str()) {
+            break;
+        }
+        cursor = Some(next);
+    }
+    Ok(out)
+}
+
+fn gy_share_dl(agent: &ureq::Agent, ctx: &ShareCtx, e: &Entry) -> Result<DlSpec, String> {
+    let mut body = json!({"fileId": e.id, "accessToken": ctx.stoken});
+    if !ctx.pwd_id.is_empty() {
+        body["shareId"] = json!(ctx.pwd_id);
+        body["orderId"] = json!("");
+    }
+    let v = gy_share_post(agent, "/userres/v1/get_share_download_url", &body)?;
+    let data = v.get("data").cloned().unwrap_or(Value::Null);
+    let url = val_str(&data, &["downloadUrl", "download_url", "url"]);
+    if url.is_empty() {
+        return Err("光鸭云盘分享未返回下载链接（可能需要登录或分享限制下载）".into());
+    }
+    Ok(DlSpec {
+        url,
+        headers: vec![
+            hdr("User-Agent", UA_WIN),
+            hdr("Referer", "https://www.guangyapan.com/"),
+            hdr("Origin", "https://www.guangyapan.com"),
+        ],
+    })
+}
+
+// -------------------------- 天翼云盘分享 --------------------------
+fn ty_share_id(url: &str) -> String {
+    if let Some(x) = url.split("/t/").nth(1) {
+        let seg = x.split(&['?', '#', '/'][..]).next().unwrap_or("");
+        if !seg.is_empty() {
+            return seg.to_string();
+        }
+    }
+    if let Ok(re) = regex::Regex::new(r"(?i)[?&](?:code|shareId|share_id)=([A-Za-z0-9_-]+)") {
+        if let Some(c) = re.captures(url) {
+            return c[1].to_string();
+        }
+    }
+    last_path_seg(url)
+}
+
+fn ty_share_api(agent: &ureq::Agent, url: &str, ctx_url: &str, cookie: &str) -> Result<Value, String> {
+    let mut h = vec![
+        hdr("User-Agent", UA_WIN),
+        hdr("Accept", "application/json, text/plain, */*"),
+        hdr("Referer", ctx_url),
+        hdr("Origin", "https://cloud.189.cn"),
+    ];
+    if !cookie.is_empty() {
+        h.push(hdr("Cookie", cookie));
+    }
+    let (st, txt) = http_raw_any(agent, "GET", url, &h, None)?;
+    if st != 200 {
+        return Err(format!("天翼云盘分享请求失败（HTTP {}）：{}", st, txt.chars().take(120).collect::<String>()));
+    }
+    let v: Value = serde_json::from_str(&txt).map_err(|_| format!("天翼云盘返回异常：{}", txt.chars().take(120).collect::<String>()))?;
+    if let Some(code) = v.get("errorCode").or_else(|| v.get("code")).and_then(|x| x.as_i64()) {
+        if code != 0 && code != 200 {
+            let msg = val_str(&v, &["errorMessage", "res_message", "message", "msg"]);
+            return Err(format!("天翼云盘分享失败：{}{}", if msg.is_empty() { "请求被拒绝" } else { &msg }, format!("（code={}）", code)));
+        }
+    }
+    Ok(v)
+}
+
+fn ty_share_list_dir(agent: &ureq::Agent, ctx: &ShareCtx, dir: &str) -> Result<Vec<Entry>, String> {
+    let cookie = cookie_of(Platform::Tianyi);
+    let mut url = format!(
+        "https://cloud.189.cn/api/portal/share/listShareFile.action?shareId={}&pageNum=1&pageSize=200&orderBy=name&desc=false",
+        enc(&ctx.pwd_id)
+    );
+    if !dir.is_empty() {
+        url.push_str(&format!("&fileId={}", enc(dir)));
+    }
+    if !ctx.passcode.is_empty() {
+        url.push_str(&format!("&accessCode={}", enc(&ctx.passcode)));
+    }
+    let v = ty_share_api(agent, &url, &ctx.url, &cookie)?;
+    let root = v.get("fileListAO").or_else(|| v.get("data")).unwrap_or(&v);
+    let folders = root.get("folderList").or_else(|| root.get("dirList")).and_then(|x| x.as_array()).cloned().unwrap_or_default();
+    let files = root.get("fileList").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+    if folders.is_empty() && files.is_empty() {
+        if let Some(msg) = v.get("res_message").or_else(|| v.get("errorMessage")).and_then(|x| x.as_str()) {
+            if !msg.is_empty() {
+                return Err(format!("天翼云盘分享解析失败：{}", msg));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for it in &folders {
+        let id = val_str(it, &["id", "fileId", "folderId"]);
+        if id.is_empty() { continue; }
+        out.push(Entry {
+            id,
+            parent: dir.to_string(),
+            name: val_str(it, &["name", "fileName", "folderName"]),
+            size: 0,
+            is_dir: true,
+            token: String::new(),
+            mtime: entry_mtime(it, &["lastOpTime", "modifyDate", "updateDate", "createDate"]),
+        });
+    }
+    for it in &files {
+        let id = val_str(it, &["id", "fileId"]);
+        if id.is_empty() { continue; }
+        out.push(Entry {
+            id,
+            parent: dir.to_string(),
+            name: val_str(it, &["name", "fileName"]),
+            size: val_u64(it, &["size", "fileSize"]),
+            is_dir: false,
+            token: String::new(),
+            mtime: entry_mtime(it, &["lastOpTime", "modifyDate", "updateDate", "createDate"]),
+        });
+    }
+    Ok(out)
+}
+
+fn ty_share_parse(agent: &ureq::Agent, parsed: &yunx::Parsed) -> Result<(ShareCtx, Vec<Entry>), String> {
+    let id = ty_share_id(&parsed.url);
+    if id.is_empty() {
+        return Err("未识别到天翼云盘分享 ID".into());
+    }
+    let ctx = ShareCtx {
+        platform: Platform::Tianyi,
+        url: parsed.url.clone(),
+        pwd_id: id,
+        passcode: parsed.passcode.clone(),
+        stoken: String::new(),
+        extra: String::new(),
+    };
+    let list = ty_share_list_dir(agent, &ctx, "")?;
+    Ok((ctx, list))
+}
+
+fn ty_share_list(agent: &ureq::Agent, ctx: &mut ShareCtx, dir: &str) -> Result<Vec<Entry>, String> {
+    ty_share_list_dir(agent, ctx, dir)
+}
+
+fn ty_share_dl(agent: &ureq::Agent, ctx: &ShareCtx, e: &Entry) -> Result<DlSpec, String> {
+    let cookie = cookie_of(Platform::Tianyi);
+    let mut q = format!("shareId={}&fileId={}", enc(&ctx.pwd_id), enc(&e.id));
+    if !ctx.passcode.is_empty() {
+        q.push_str(&format!("&accessCode={}", enc(&ctx.passcode)));
+    }
+    for path in [
+        "/api/portal/share/getShareFileDownloadUrl.action",
+        "/api/portal/share/downloadShareFile.action",
+        "/api/portal/share/getFileDownloadUrl.action",
+    ] {
+        let url = format!("https://cloud.189.cn{}{}", path, format!("?{}", q));
+        if let Ok(v) = ty_share_api(agent, &url, &ctx.url, &cookie) {
+            let data = v.get("data").unwrap_or(&v);
+            let dl = val_str(data, &["fileDownloadUrl", "downloadUrl", "url"])
+                .or_empty_then(|| val_str(&v, &["fileDownloadUrl", "downloadUrl", "url"]));
+            if !dl.is_empty() {
+                return Ok(DlSpec {
+                    url: dl,
+                    headers: vec![
+                        hdr("User-Agent", UA_WIN),
+                        hdr("Referer", &ctx.url),
+                        hdr("Cookie", &cookie),
+                    ],
+                });
+            }
+        }
+    }
+    Err("天翼云盘分享未返回下载链接（请确认已登录天翼云盘账号，或该分享限制下载）".into())
+}
+
+trait EmptyThen {
+    fn or_empty_then<F: FnOnce() -> String>(self, f: F) -> String;
+}
+impl EmptyThen for String {
+    fn or_empty_then<F: FnOnce() -> String>(self, f: F) -> String {
+        if self.is_empty() { f() } else { self }
+    }
+}
+
+// -------------------------- 城通网盘分享（网页元信息） --------------------------
+fn ct_share_scrape(agent: &ureq::Agent, url: &str) -> Result<(String, u64, String, String), String> {
+    let h = vec![
+        hdr("User-Agent", UA_WIN),
+        hdr("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"),
+        hdr("Referer", "https://www.ctfile.com/"),
+    ];
+    let (st, html) = http_raw_any(agent, "GET", url, &h, None)?;
+    if st >= 400 {
+        return Err(format!("城通网盘分享页请求失败（HTTP {}）", st));
+    }
+    if html.contains("文件不存在") || html.contains("已取消") || html.contains("分享已过期") {
+        return Err("城通网盘分享不存在、已取消或已过期".into());
+    }
+    let text = |pat: &str| -> String {
+        regex::Regex::new(pat).ok().and_then(|re| re.captures(&html)).map(|c| c[1].trim().to_string()).unwrap_or_default()
+    };
+    let mut name = text(r#"(?is)(?:file_name|fileName|filename)\s*[:=]\s*['"]([^'"]+)['"]"#);
+    if name.is_empty() {
+        name = text(r"(?is)<title>([^<]+)</title>").split(" - ").next().unwrap_or("").trim().to_string();
+    }
+    if name.is_empty() {
+        name = last_path_seg(url);
+    }
+    let size_s = text(r#"(?is)(?:file_size|fileSize|size_str|size)\s*[:=]\s*['"]?([0-9.]+\s*[BKMG]?B?)"#);
+    let size = lz_parse_size(&size_s);
+    let mut dl = text(r#"(?is)(?:down_?url|downloadUrl|download_url|file_url|fileUrl)\s*[:=]\s*['"](https?:[^'"]+)['"]"#);
+    if dl.is_empty() {
+        dl = text(r#"(?is)(?:var|let|const)\s+(?:downurl|downUrl|url)\s*=\s*['"](https?://[^'"]+)['"]"#);
+    }
+    Ok((name, size, dl, html))
+}
+
+fn ct_share_parse(agent: &ureq::Agent, parsed: &yunx::Parsed) -> Result<(ShareCtx, Vec<Entry>), String> {
+    let (name, size, _, _) = ct_share_scrape(agent, &parsed.url)?;
+    let ctx = ShareCtx {
+        platform: Platform::Chengtong,
+        url: parsed.url.clone(),
+        pwd_id: last_path_seg(&parsed.url),
+        passcode: parsed.passcode.clone(),
+        stoken: String::new(),
+        extra: String::new(),
+    };
+    if name.is_empty() {
+        return Err("城通网盘分享页未识别到文件信息（新版页面可能启用了人机校验）".into());
+    }
+    let entry = Entry {
+        id: ctx.pwd_id.clone(),
+        parent: String::new(),
+        name,
+        size,
+        is_dir: false,
+        token: String::new(),
+        mtime: 0,
+    };
+    Ok((ctx, vec![entry]))
+}
+
+fn ct_share_list(_agent: &ureq::Agent, ctx: &mut ShareCtx, _dir: &str) -> Result<Vec<Entry>, String> {
+    Err(format!("城通网盘分享目录浏览暂未接入（分享 {} 为单文件页面）", ctx.pwd_id))
+}
+
+fn ct_share_dl(agent: &ureq::Agent, ctx: &ShareCtx, _e: &Entry) -> Result<DlSpec, String> {
+    let (_, _, dl, _) = ct_share_scrape(agent, &ctx.url)?;
+    if dl.is_empty() {
+        return Err("城通网盘分享页未找到直接下载地址（可能需要打开网页完成人机校验）".into());
+    }
+    Ok(DlSpec {
+        url: dl,
+        headers: vec![
+            hdr("User-Agent", UA_WIN),
+            hdr("Referer", &ctx.url),
+        ],
+    })
+}
 
 // ----------------------------------------------------------------------------
 // 账号信息（昵称 / 登录账号 / 空间容量 / 有效性）与账号密码登录

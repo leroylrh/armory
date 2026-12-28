@@ -99,7 +99,7 @@ pub fn detect(text: &str) -> Parsed {
 
     // 提取码：优先 URL 的 ?pwd=，其次正文 提取码/密码/pwd
     let mut passcode = String::new();
-    if let Ok(re) = regex::Regex::new(r"(?i)[?&]pwd=([A-Za-z0-9]{2,12})") {
+    if let Ok(re) = regex::Regex::new(r"(?i)[?&](?:pwd|p)=([A-Za-z0-9]{2,12})") {
         if let Some(c) = re.captures(&url) {
             passcode = c[1].to_string();
         }

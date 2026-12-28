@@ -24,6 +24,9 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 # 同步 / 导出加密：AES-256-GCM + PBKDF2-HMAC-SHA256 + 系统随机数（ring 已作为 ureq 的传递依赖在锁文件中）
 ring = "0.17"
 base64 = "0.22"
+# 移动云盘分享接口：AES-128-CBC / PKCS7
+aes = "0.8"
+cbc = "0.1"
 
 [target.'cfg(windows)'.dependencies]
 # 文件夹选择框（IFileOpenDialog）+ 云盘「网页登录」窗口所需的 Win32 窗口 API

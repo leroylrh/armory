@@ -3129,14 +3129,13 @@ impl App {
                         let _ = tx.send(DriveMsg::ShareParsed { platform, url, res });
                         ui.request_repaint();
                     });
-                } else if matches!(other, yunx::Platform::Pan139 | yunx::Platform::Lanzou) {
-                    self.yunx_state = YunxUi::Error(format!(
-                        "{}分享解析暂未接入；请到「账号」页网页登录后点「进入网盘」浏览、下载和编辑自己的文件。",
-                        other.label()
-                    ));
+                } else if matches!(other, yunx::Platform::Webdav) {
+                    self.yunx_state = YunxUi::Error(
+                        "WebDAV 没有公开分享链接；请在「账号」页填服务器地址、账号和密码后点「进入网盘」。".into(),
+                    );
                 } else {
                     self.yunx_state = YunxUi::Error(format!(
-                        "{}：暂未内嵌解析（支持直链 / GitHub，以及夸克、UC、123 云盘、百度、115、迅雷、阿里云盘分享）。可复制链接到浏览器或对应客户端下载。",
+                        "{}：暂未内嵌解析（支持直链 / GitHub，以及夸克、UC、123、百度、115、迅雷、阿里、移动139、天翼、蓝奏、光鸭、城通分享）。",
                         other.label()
                     ));
                 }
