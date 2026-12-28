@@ -268,6 +268,19 @@ pub struct ArmoryApp {
     sync_rx: Option<Receiver<(bool, Result<String, String>)>>,
     /// 根页面首次按返回键的时间（2 秒内再次返回退出应用）
     last_root_back: Option<std::time::Instant>,
+    /// 系统安全区像素 (left, top, right, bottom)：状态栏 / 导航栏 / 刘海 / 输入法
+    insets_px: [f32; 4],
+    ime_px: f32,
+    last_insets_poll: Option<std::time::Instant>,
+    /// 已应用的系统字体缩放（随系统设置变化）
+    last_font_scale: f32,
+    /// 本次进程是否已经弹过通知权限申请
+    asked_notification: bool,
+    /// 等待「安装未知应用」授权后自动继续的 Komi 下载：(文件名, 下载地址, 安装记录)
+    pending_install: Option<(String, String, (String, String, String))>,
+    last_notif_poll: Option<std::time::Instant>,
+    notif_active: bool,
+    notif_was_running: bool,
 }
 
 impl ArmoryApp {
@@ -278,6 +291,9 @@ impl ArmoryApp {
         crate::settings::apply_theme(ctx, &settings);
         let initial = crate::take_shared_text();
         let pending_auto_parse = initial.is_some();
+        // 跟随系统字体缩放（Android sp 层级，限制在 1.0–1.3 以保证窄屏仍可用）
+        let font_scale = crate::system_font_scale().clamp(1.0, 1.3);
+        ctx.set_zoom_factor(font_scale);
         Self {
             yunx: crate::yunx::YunxUi::new(initial),
             tasks: Vec::new(),
@@ -293,6 +309,15 @@ impl ArmoryApp {
             settings: crate::settings::SettingsUi::new(settings),
             sync_rx: None,
             last_root_back: None,
+            insets_px: [0.0; 4],
+            ime_px: 0.0,
+            last_insets_poll: None,
+            last_font_scale: font_scale,
+            asked_notification: false,
+            pending_install: None,
+            last_notif_poll: None,
+            notif_active: false,
+            notif_was_running: false,
         }
     }
 
@@ -356,6 +381,72 @@ impl ArmoryApp {
         self.yunx.set_input(text);
     }
 
+    /// 跟随系统字体缩放（系统设置修改字号后返回应用即时生效）
+    fn refresh_font_scale(&mut self, ctx: &egui::Context) {
+        let fs = crate::system_font_scale().clamp(1.0, 1.3);
+        if (fs - self.last_font_scale).abs() > 0.01 {
+            self.last_font_scale = fs;
+            ctx.set_zoom_factor(fs);
+        }
+    }
+
+    /// 刷新下载通知：进行中显示进度条，任务清空时清理通知；完成 / 失败由下载线程通知（后台也能收到）
+    fn poll_notifications(&mut self) {
+        if self.tasks.is_empty() {
+            if self.notif_active || self.notif_was_running {
+                crate::cancel_download_notification();
+                self.notif_active = false;
+                self.notif_was_running = false;
+            }
+            return;
+        }
+        let running: Vec<&DownloadTask> = self.tasks.iter().filter(|t| t.is_running()).collect();
+        if running.is_empty() {
+            if self.notif_was_running {
+                // 任务从运行变为结束：仅当全部是用户取消（没有完成/失败通知）时清掉进度通知
+                let has_final = self.tasks.iter().any(|t| match &*t.result.lock().unwrap() {
+                    TaskResult::Done { .. } => true,
+                    TaskResult::Failed(e) => !(e.contains("取消")),
+                    TaskResult::Running => false,
+                });
+                if !has_final {
+                    crate::cancel_download_notification();
+                    self.notif_active = false;
+                }
+            }
+            self.notif_was_running = false;
+            return;
+        }
+        let mut sum = 0.0f32;
+        let mut cnt = 0.0f32;
+        for t in &running {
+            let total = t.prog.total.load(Ordering::Relaxed);
+            let done = t.prog.done.load(Ordering::Relaxed);
+            if total > 0 {
+                sum += (done as f64 / total as f64) as f32;
+                cnt += 1.0;
+            }
+        }
+        let pct = if cnt > 0.0 { ((sum / cnt) * 100.0).round().clamp(0.0, 100.0) as i32 } else { 0 };
+        let (title, text) = if running.len() == 1 {
+            let t = running[0];
+            let total = t.prog.total.load(Ordering::Relaxed);
+            let done = t.prog.done.load(Ordering::Relaxed);
+            let name = shorten_chars(&t.label, 20);
+            let detail = if total > 0 {
+                format!("{} / {} · {}%", util::fmt_bytes(done), util::fmt_bytes(total), pct)
+            } else {
+                "准备下载…".to_string()
+            };
+            (format!("正在下载：{}", name), detail)
+        } else {
+            (format!("正在下载 {} 个任务", running.len()), format!("总进度 {}%", pct))
+        };
+        crate::notify_download(&title, &text, Some(pct), true);
+        self.notif_active = true;
+        self.notif_was_running = true;
+    }
+
     /// 统一的后台下载任务：持 WakeLock → 下载 → 发布到系统「下载」目录（成功后删除应用目录副本）→ 释放 WakeLock；
     /// `record = Some((full_name, 仓库名, 版本))` 表示 APK 安装任务：下载完成后调起系统安装器，并写入「已安装」记录
     fn spawn_download<F>(
@@ -370,6 +461,13 @@ impl ArmoryApp {
     {
         if self.tasks.iter().any(|t| t.dest == dest && t.is_running()) {
             return;
+        }
+        // 首次下载时按需申请 Android 13+ 通知权限（拒绝也不影响下载，只是不发通知）
+        if !self.asked_notification {
+            self.asked_notification = true;
+            if crate::notification_permission_applicable() && !crate::has_notification_permission() {
+                crate::request_notification_permission();
+            }
         }
         // 新下载开始后自动展开任务日志，方便看到进度
         self.jobs_open = true;
@@ -436,6 +534,23 @@ impl ArmoryApp {
             if keep_awake {
                 crate::wakelock_release();
             }
+            // 完成 / 失败通知：由下载线程直接发出，应用退到后台也能收到
+            match &outcome {
+                TaskResult::Done { saved, install } => {
+                    let text = match saved {
+                        Ok(label) => match install {
+                            Some(Err(e)) => format!("{} · 安装未完成：{}", label, shorten_chars(e, 40)),
+                            _ => format!("已保存到「下载」：{}", shorten_chars(label, 56)),
+                        },
+                        Err(e) => format!("下载完成但保存失败：{}", shorten_chars(e, 42)),
+                    };
+                    crate::notify_download("下载完成", &text, None, false);
+                }
+                TaskResult::Failed(e) if !e.contains("取消") => {
+                    crate::notify_download("下载失败", &shorten_chars(e, 64), None, false);
+                }
+                _ => {}
+            }
             *result.lock().unwrap() = outcome;
         });
     }
@@ -449,6 +564,14 @@ impl ArmoryApp {
         url: String,
         meta: Option<(String, String, String)>,
     ) {
+        // 下载并安装 APK 前先确认「安装未知应用」权限；未授权则跳转系统授权页，返回后自动继续下载
+        if meta.is_some() && !crate::has_install_permission() {
+            crate::request_install_permission();
+            self.pending_install = Some((name, url, meta.unwrap()));
+            self.store.notice = "请允许「藏器」安装应用，授权返回后自动开始下载".into();
+            ctx.request_repaint();
+            return;
+        }
         let dir = util::download_root().join("Store");
         if let Err(e) = std::fs::create_dir_all(&dir) {
             self.store.notice = format!("无法创建下载目录：{}", e);
@@ -1090,22 +1213,47 @@ impl eframe::App for ArmoryApp {
                 self.yunx.start_parse(ctx);
             }
         }
+        // 系统安全区（状态栏 / 导航栏 / 刘海 / 输入法）每 400ms 刷新；适配三键导航、手势导航与横屏刘海
+        if self.last_insets_poll.map_or(true, |t| now.duration_since(t) >= Duration::from_millis(400)) {
+            self.last_insets_poll = Some(now);
+            let (l, t, r, b) = crate::system_insets_px();
+            self.insets_px = [l, t, r, b];
+            self.ime_px = crate::ime_bottom_px();
+            self.refresh_font_scale(ctx);
+        }
         self.poll_sync_task(ctx);
         // 跟随系统：从系统设置返回 / 系统深浅色变化后重新解析主题
-        let focused_now = ctx.input(|i| i.focused);
-        if focused_now && !self.last_focused && self.settings.settings.theme == "system" {
-            let want_dark = crate::system_is_dark();
-            if want_dark != crate::theme::current().dark {
-                crate::settings::apply_theme(ctx, &self.settings.settings);
+        let focused = ctx.input(|i| i.focused);
+        if focused && !self.last_focused {
+            // 立即刷新安全区与字体缩放，并处理「安装未知应用」授权返回后的自动续传
+            let (l, t, r, b) = crate::system_insets_px();
+            self.insets_px = [l, t, r, b];
+            self.ime_px = crate::ime_bottom_px();
+            self.refresh_font_scale(ctx);
+            if self.settings.settings.theme == "system" {
+                let want_dark = crate::system_is_dark();
+                if want_dark != crate::theme::current().dark {
+                    crate::settings::apply_theme(ctx, &self.settings.settings);
+                }
+            }
+            if let Some((name, url, meta)) = self.pending_install.take() {
+                if crate::has_install_permission() {
+                    self.store.notice.clear();
+                    self.start_asset_download(ctx, name, url, Some(meta));
+                } else {
+                    self.store.notice = "尚未允许「藏器」安装应用，请授权后再点下载".into();
+                }
             }
         }
-
         // 从系统卸载 / 应用信息等页面返回时重新扫描本机应用
-        let focused = ctx.input(|i| i.focused);
         if focused && !self.last_focused && self.tab == MainTab::Local {
             self.local.on_resume(ctx);
         }
         self.last_focused = focused;
+        if self.last_notif_poll.map_or(true, |t| now.duration_since(t) >= Duration::from_millis(500)) {
+            self.last_notif_poll = Some(now);
+            self.poll_notifications();
+        }
         self.yunx.poll(ctx);
         self.poll_store(ctx);
         if crate::take_back_pressed() {
@@ -1120,23 +1268,40 @@ impl eframe::App for ArmoryApp {
         let mut yunx_actions: Vec<crate::yunx::YunxAction> = Vec::new();
         let cur_tab = self.tab;
 
+        // ---------- 自适应尺寸：安全区（px → pt）+ 宽屏（横屏 / 平板 / 折叠屏）判断 ----------
+        let ppp = ctx.pixels_per_point().max(0.5);
+        let safe_l = self.insets_px[0] / ppp;
+        let safe_t = self.insets_px[1] / ppp;
+        let safe_r = self.insets_px[2] / ppp;
+        let safe_b = self.insets_px[3] / ppp;
+        let ime = self.ime_px / ppp;
+        let ime_open = cfg!(target_os = "android") && ime > 60.0;
+        let screen_w = ctx.screen_rect().width();
+        // Material 3 窗口宽度分档：≥600dp 使用左侧导航栏（Navigation Rail），否则底部大页签
+        let wide = screen_w >= 600.0;
+        let rail_total = safe_l + 92.0;
+        let extra = if wide {
+            ((screen_w - rail_total - safe_r - 800.0) / 2.0).max(0.0)
+        } else {
+            0.0
+        };
+        let margin_i8 = |v: f32| v.round().clamp(0.0, 120.0) as i8;
+
         // ---------- 顶栏：固定标题栏（不随内容滚动，放置「藏器」+ 任务日志） ----------
-        let status_top: i8 = if cfg!(target_os = "android") { 38 } else { 10 };
+        let status_top = if cfg!(target_os = "android") { safe_t + 4.0 } else { 10.0 };
         egui::TopBottomPanel::top("armory_top")
-            .frame(
-                egui::Frame::new().fill(SIDEBAR()).inner_margin(Margin {
-                    left: 16,
-                    right: 16,
-                    top: status_top,
-                    bottom: 8,
-                }),
-            )
+            .frame(egui::Frame::new().fill(SIDEBAR()).inner_margin(Margin {
+                left: margin_i8(16.0 + safe_l),
+                right: margin_i8(16.0 + safe_r),
+                top: margin_i8(status_top),
+                bottom: 6,
+            }))
             .show(ctx, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("藏器").size(21.0).strong().color(TEXT()));
+                    ui.label(RichText::new("藏器").size(20.0).strong().color(TEXT()));
                     ui.add_space(2.0);
-                    ui.label(RichText::new(format!("v{}", crate::VERSION)).size(12.0).color(MUTED()));
+                    ui.label(RichText::new(format!("v{}", crate::VERSION)).size(11.5).color(MUTED()));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if !self.tasks.is_empty() {
                             let label = format!("任务日志 {}", self.tasks.len());
@@ -1147,7 +1312,7 @@ impl eframe::App for ArmoryApp {
                     });
                 });
                 // 底部分隔线
-                let y = ui.cursor().min.y + 7.0;
+                let y = ui.cursor().min.y + 6.0;
                 let x0 = ui.max_rect().left();
                 let x1 = ui.max_rect().right();
                 ui.painter().line_segment(
@@ -1156,52 +1321,95 @@ impl eframe::App for ArmoryApp {
                 );
             });
 
-        // ---------- 底部大页签导航（固定底栏，不随内容滚动；对应桌面端工作区页签） ----------
-        egui::TopBottomPanel::bottom("armory_bottom_nav")
-            .frame(
-                egui::Frame::new().fill(SIDEBAR()).inner_margin(Margin {
-                    left: 8,
-                    right: 8,
+        // 输入法弹出（边到边窗口下由界面自行预留键盘区域）：底部占位并把页面/内容整体抬到键盘上方，隐藏底部大页签
+        if ime_open {
+            egui::TopBottomPanel::bottom("armory_ime_spacer")
+                .exact_height(ime.clamp(0.0, 520.0))
+                .frame(egui::Frame::new().fill(BG()))
+                .show(ctx, |_ui| {});
+        }
+
+        // ---------- 导航：窄屏固定底部大页签；宽屏改为左侧导航栏，避免底部占高 ----------
+        let nav_items = [
+            (MainTab::Local, "本机软件"),
+            (MainTab::Komi, "Komi Store"),
+            (MainTab::Yunx, "YunX 下载"),
+            (MainTab::Settings, "设置"),
+        ];
+        if !wide {
+            if !ime_open {
+            egui::TopBottomPanel::bottom("armory_bottom_nav")
+                .frame(egui::Frame::new().fill(SIDEBAR()).inner_margin(Margin {
+                    left: margin_i8(8.0 + safe_l),
+                    right: margin_i8(8.0 + safe_r),
                     top: 0,
-                    bottom: if cfg!(target_os = "android") { 24 } else { 8 },
-                }),
-            )
-            .show(ctx, |ui| {
-                ui.set_width(ui.available_width());
-                // 顶部分隔线
-                let y = ui.cursor().min.y;
-                let x0 = ui.max_rect().left();
-                let x1 = ui.max_rect().right();
-                ui.painter().line_segment(
-                    [egui::pos2(x0, y), egui::pos2(x1, y)],
-                    Stroke::new(1.0_f32, BORDER()),
-                );
-                ui.add_space(1.0);
-                let gap = 4.0;
-                let w = ((ui.available_width() - gap * 3.0) / 4.0).max(56.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-                    for (tab, label) in [
-                        (MainTab::Local, "本机软件"),
-                        (MainTab::Komi, "Komi Store"),
-                        (MainTab::Yunx, "YunX 下载"),
-                        (MainTab::Settings, "设置"),
-                    ] {
-                        if bottom_nav_btn(ui, label, cur_tab == tab, w) && cur_tab != tab {
+                    bottom: if cfg!(target_os = "android") { margin_i8(safe_b + 2.0) } else { 8 },
+                }))
+                .show(ctx, |ui| {
+                    ui.set_width(ui.available_width());
+                    // 顶部分隔线
+                    let y = ui.cursor().min.y;
+                    let x0 = ui.max_rect().left();
+                    let x1 = ui.max_rect().right();
+                    ui.painter().line_segment(
+                        [egui::pos2(x0, y), egui::pos2(x1, y)],
+                        Stroke::new(1.0_f32, BORDER()),
+                    );
+                    ui.add_space(1.0);
+                    let gap = 4.0;
+                    let w = ((ui.available_width() - gap * 3.0) / 4.0).max(56.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for (tab, label) in nav_items {
+                            if bottom_nav_btn(ui, label, cur_tab == tab, w) && cur_tab != tab {
+                                want_tab = Some(tab);
+                            }
+                        }
+                    });
+                });
+            }
+        } else {
+            egui::SidePanel::left("armory_nav_rail")
+                .exact_width(rail_total)
+                .resizable(false)
+                .frame(egui::Frame::new().fill(SIDEBAR()).inner_margin(Margin {
+                    left: margin_i8(safe_l + 6.0),
+                    right: 6,
+                    top: 8,
+                    bottom: if cfg!(target_os = "android") && !ime_open { margin_i8(safe_b + 8.0) } else { 8 },
+                }))
+                .show(ctx, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    for (tab, label) in nav_items {
+                        if nav_rail_btn(ui, label, cur_tab == tab) && cur_tab != tab {
                             want_tab = Some(tab);
                         }
                     }
+                    ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("v{}", crate::VERSION))
+                                .size(10.5)
+                                .color(MUTED()),
+                        );
+                    });
                 });
-            });
+        }
 
-        // 任务日志底部面板（对应桌面端顶栏「任务日志」抽屉，固定在底部大页签上方）
+        // 任务日志底部面板（对应桌面端顶栏「任务日志」抽屉，固定在导航栏上方 / 内容区底部）
         if self.jobs_open && !self.tasks.is_empty() {
+            let jobs_bottom = if wide && cfg!(target_os = "android") { safe_b + 4.0 } else { 0.0 };
             egui::TopBottomPanel::bottom("jobs_panel")
                 .frame(
                     egui::Frame::new()
                         .fill(SIDEBAR())
                         .stroke(Stroke::new(1.0_f32, BORDER()))
-                        .inner_margin(Margin::symmetric(16, 10)),
+                        .inner_margin(Margin {
+                            left: 16,
+                            right: 16,
+                            top: 10,
+                            bottom: margin_i8(10.0 + jobs_bottom),
+                        }),
                 )
                 .show(ctx, |ui| {
                     ui.set_width(ui.available_width());
@@ -1220,23 +1428,34 @@ impl eframe::App for ArmoryApp {
                         .show(ui, |ui| {
                             task_list_ui(ui, &self.tasks, &mut want_cancel, &mut want_remove);
                         });
-                    if cfg!(target_os = "android") {
-                        ui.add_space(12.0);
+                    if cfg!(target_os = "android") && !wide {
+                        ui.add_space(4.0);
                     }
                 });
         }
 
         let jump_top = self.store.scroll_top;
         self.store.scroll_top = false;
+        let bottom_pad = if wide && cfg!(target_os = "android") { safe_b + 4.0 } else { 0.0 };
         let central_margin = if cur_tab == MainTab::Settings {
-            Margin::same(0)
+            Margin {
+                left: margin_i8(safe_l + extra),
+                right: margin_i8(safe_r + extra),
+                top: 0,
+                bottom: margin_i8(bottom_pad),
+            }
         } else {
-            Margin::symmetric(16, 0)
+            Margin {
+                left: margin_i8(safe_l + extra + 16.0),
+                right: margin_i8(safe_r + extra + 16.0),
+                top: 0,
+                bottom: margin_i8(bottom_pad),
+            }
         };
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(BG()).inner_margin(central_margin))
             .show(ctx, |ui| {
-                // 竖屏内容宽度锁定为面板宽度（避免横向内容把滚动区撑宽）
+                // 内容宽度锁定为面板宽度（宽屏已由居中边距限制最大 800dp，避免横屏超长行）
                 let page_w = ui.available_width().max(120.0);
                 // 设置页嵌在主壳内（顶部标题栏 + 底部大页签固定），自己持有滚动区与底部操作栏
                 if cur_tab == MainTab::Settings {
@@ -1388,15 +1607,15 @@ fn install_style(ctx: &egui::Context) {
 
 /// 底部大页签项：整宽可点，选中项加粗 + 黑色短下划线
 fn bottom_nav_btn(ui: &mut egui::Ui, title: &str, selected: bool, width: f32) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 52.0), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 48.0), egui::Sense::click());
     let p = ui.painter();
     if selected {
-        p.rect_filled(rect.shrink2(Vec2::new(4.0, 4.0)), CornerRadius::same(8), ACCENT_BG());
+        p.rect_filled(rect.shrink2(Vec2::new(4.0, 3.0)), CornerRadius::same(8), ACCENT_BG());
     } else if resp.hovered() {
-        p.rect_filled(rect.shrink2(Vec2::new(4.0, 4.0)), CornerRadius::same(8), TRACK());
+        p.rect_filled(rect.shrink2(Vec2::new(4.0, 3.0)), CornerRadius::same(8), TRACK());
     }
     let color = if selected { TEXT() } else { BODY() };
-    let font = egui::FontId::proportional(14.5);
+    let font = egui::FontId::proportional(14.0);
     let text_w = ui.fonts(|f| f.layout_no_wrap(title.to_string(), font.clone(), color).size().x);
     p.text(
         rect.center() - Vec2::new(0.0, 2.0),
@@ -1408,12 +1627,84 @@ fn bottom_nav_btn(ui: &mut egui::Ui, title: &str, selected: bool, width: f32) ->
     if selected {
         let line_w = (text_w.min(width - 28.0)).max(20.0);
         let line = egui::Rect::from_min_size(
-            egui::pos2(rect.center().x - line_w / 2.0, rect.bottom() - 11.0),
+            egui::pos2(rect.center().x - line_w / 2.0, rect.bottom() - 10.0),
             Vec2::new(line_w, 2.5),
         );
         p.rect_filled(line, CornerRadius::same(1), ACCENT());
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// 宽屏左侧导航栏项（Material Navigation Rail）：整项可点，选中项浅底 + 左侧短竖条
+fn nav_rail_btn(ui: &mut egui::Ui, title: &str, selected: bool) -> bool {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 48.0), egui::Sense::click());
+    let p = ui.painter();
+    if selected {
+        p.rect_filled(rect, CornerRadius::same(10), ACCENT_BG());
+    } else if resp.hovered() {
+        p.rect_filled(rect, CornerRadius::same(10), TRACK());
+    }
+    let color = if selected { TEXT() } else { BODY() };
+    let font = egui::FontId::proportional(12.5);
+    // 长英文名允许按词折成两行（Komi Store），其它单行居中
+    let galley = ui.fonts(|f| {
+        f.layout(
+            title.to_string(),
+            font,
+            color,
+            (w - 8.0).max(30.0),
+        )
+    });
+    let pos = rect.center() - galley.size() / 2.0;
+    p.galley(pos, galley, color);
+    if selected {
+        let bar = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + 6.0, rect.center().y - 10.0),
+            Vec2::new(2.5, 20.0),
+        );
+        p.rect_filled(bar, CornerRadius::same(2), ACCENT());
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// 横向可滚动 chip 行（参考原版 Android FilterChip 横滑）：返回被点击项索引
+pub(crate) fn chip_scroll_row(ui: &mut egui::Ui, items: &[(String, bool)], id: &str) -> Option<usize> {
+    let mut clicked = None;
+    egui::ScrollArea::horizontal()
+        .id_salt(id)
+        .auto_shrink([false, true])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for (i, (title, selected)) in items.iter().enumerate() {
+                    if chip_btn(ui, title, *selected) {
+                        clicked = Some(i);
+                    }
+                }
+            });
+        });
+    clicked
+}
+
+/// 模态弹窗半透明遮罩：拦截背景点击并压暗，返回遮罩本身是否被点击（点击空白关闭）
+pub(crate) fn modal_backdrop(ctx: &egui::Context, id: &str, on_top_of_window: bool) -> bool {
+    let rect = ctx.screen_rect();
+    let order = if on_top_of_window { egui::Order::Foreground } else { egui::Order::Middle };
+    let mut clicked = false;
+    egui::Area::new(egui::Id::new(id))
+        .order(order)
+        .fixed_pos(rect.min)
+        .show(ctx, |ui| {
+            let (r, resp) = ui.allocate_exact_size(rect.size(), egui::Sense::click());
+            let alpha = if crate::theme::current().dark { 150 } else { 80 };
+            ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha(alpha));
+            if resp.clicked() {
+                clicked = true;
+            }
+        });
+    clicked
 }
 
 pub(crate) fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
@@ -2127,14 +2418,14 @@ fn store_page(ui: &mut egui::Ui, st: &mut StoreState, actions: &mut Vec<StoreAct
             .fill(CARD())
             .stroke(Stroke::new(1.0_f32, BORDER()))
             .corner_radius(CornerRadius::same(8))
-            .inner_margin(Margin::symmetric(10, 8))
+            .inner_margin(Margin::symmetric(10, 5))
             .show(ui, |ui| {
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut st.query)
                         .frame(false)
-                        .hint_text(RichText::new("搜索 GitHub 仓库，回车确认…").size(13.0).color(MUTED()))
+                        .hint_text(RichText::new("搜索 GitHub 仓库，回车确认…").size(12.5).color(MUTED()))
                         .desired_width(edit_w)
-                        .font(egui::FontId::new(13.0, FontFamily::Proportional)),
+                        .font(egui::FontId::new(12.5, FontFamily::Proportional)),
                 );
                 if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     // 搜索走「发现」流（在 已安装 / 收藏 / 排行榜 页签里回车同样跳到发现）
@@ -2145,7 +2436,7 @@ fn store_page(ui: &mut egui::Ui, st: &mut StoreState, actions: &mut Vec<StoreAct
             actions.push(StoreAction::Reload);
         }
     });
-    ui.add_space(6.0);
+    ui.add_space(4.0);
 
     // 页面标题（对应桌面端顶栏标题「Komi Store · xxx」）
     let title = match st.tab {
@@ -2181,52 +2472,13 @@ fn store_page(ui: &mut egui::Ui, st: &mut StoreState, actions: &mut Vec<StoreAct
             }
         }
     };
-    ui.label(RichText::new(title).size(15.0).strong().color(TEXT()));
-    ui.add_space(4.0);
+    ui.label(RichText::new(title).size(14.0).strong().color(TEXT()));
+    ui.add_space(3.0);
 
-    // 侧栏分组（竖屏下改为横向 chip 排布，顺序与文案不变）：发现 / 排行榜 → 平台 → 分类 → 我的
+    // 紧凑筛选区（参考原版 Android FilterChip 横滑）：
+    // 页签 + 我的合并为一行；平台 / 分类各一行横滑，去掉重复的分组标题与折行
     let avail = ui.available_width();
-    {
-        let items = vec![
-            ("发现".to_string(), st.tab == StoreTab::Discover),
-            ("排行榜".to_string(), st.tab == StoreTab::Rank),
-        ];
-        if let Some(i) = chip_flow(ui, &items, avail) {
-            actions.push(StoreAction::SetTab(if i == 0 {
-                StoreTab::Discover
-            } else {
-                StoreTab::Rank
-            }));
-        }
-    }
-    group_label(ui, "平台");
-    {
-        let items: Vec<(String, bool)> = komi::FeedPlatform::ALL
-            .iter()
-            .map(|p| (p.label().to_string(), st.platform == *p))
-            .collect();
-        if let Some(i) = chip_flow(ui, &items, avail) {
-            let p = komi::FeedPlatform::ALL[i];
-            if p != st.platform {
-                actions.push(StoreAction::SetPlatform(p));
-            }
-        }
-    }
-    // 排行榜按榜单口径拉取、不吃分类，所以展示排行榜时隐藏「分类」分区；切回发现（或已安装 / 收藏）时重新显示
-    if st.tab != StoreTab::Rank {
-        group_label(ui, "分类");
-        let items: Vec<(String, bool)> = komi::FeedCategory::ALL
-            .iter()
-            .map(|c| (c.label().to_string(), st.category == *c))
-            .collect();
-        if let Some(i) = chip_flow(ui, &items, avail) {
-            let c = komi::FeedCategory::ALL[i];
-            if c != st.category {
-                actions.push(StoreAction::SetCategory(c));
-            }
-        }
-    }
-    group_label(ui, "我的");
+    let _ = avail;
     {
         let inst_n = st.komi_file.installed.len();
         let fav_n = st.komi_file.favorites.len();
@@ -2240,7 +2492,7 @@ fn store_page(ui: &mut egui::Ui, st: &mut StoreState, actions: &mut Vec<StoreAct
                 String::new()
             }
         };
-        let label = |name: &str, trail: &str| {
+        let trail_label = |name: &str, trail: &str| {
             if trail.is_empty() {
                 name.to_string()
             } else {
@@ -2248,31 +2500,61 @@ fn store_page(ui: &mut egui::Ui, st: &mut StoreState, actions: &mut Vec<StoreAct
             }
         };
         let items = vec![
-            (label("已安装", &inst_n.to_string()), st.tab == StoreTab::Installed),
-            (label("收藏", &fav_n.to_string()), st.tab == StoreTab::Favorites),
-            (label("星标", &gh_trail(StoreTab::Starred)), st.tab == StoreTab::Starred),
-            (label("仓库", &gh_trail(StoreTab::Repos)), st.tab == StoreTab::Repos),
+            ("发现".to_string(), st.tab == StoreTab::Discover),
+            ("排行榜".to_string(), st.tab == StoreTab::Rank),
+            (trail_label("已安装", &inst_n.to_string()), st.tab == StoreTab::Installed),
+            (trail_label("收藏", &fav_n.to_string()), st.tab == StoreTab::Favorites),
+            (trail_label("星标", &gh_trail(StoreTab::Starred)), st.tab == StoreTab::Starred),
+            (trail_label("仓库", &gh_trail(StoreTab::Repos)), st.tab == StoreTab::Repos),
         ];
-        if let Some(i) = chip_flow(ui, &items, avail) {
-            let t = [
-                StoreTab::Installed,
-                StoreTab::Favorites,
-                StoreTab::Starred,
-                StoreTab::Repos,
-            ][i];
-            actions.push(StoreAction::SetTab(t));
+        let tabs = [
+            StoreTab::Discover,
+            StoreTab::Rank,
+            StoreTab::Installed,
+            StoreTab::Favorites,
+            StoreTab::Starred,
+            StoreTab::Repos,
+        ];
+        if let Some(i) = chip_scroll_row(ui, &items, "store_tabs") {
+            actions.push(StoreAction::SetTab(tabs[i]));
+        }
+        // 已登录时提供「更换令牌」入口（未登录的填写入口在各 GitHub 列表页内）
+        if !st.token.trim().is_empty() {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                pill(ui, "已登录", OK_BG(), OK());
+                if small_btn(ui, "更换令牌", 2) {
+                    st.show_token = true;
+                }
+            });
         }
     }
-    // 已登录时提供「更换令牌」入口（未登录的填写入口在各 GitHub 列表页内）
-    if !st.token.trim().is_empty() {
-        ui.horizontal_wrapped(|ui| {
-            pill(ui, "已登录", OK_BG(), OK());
-            if small_btn(ui, "更换令牌", 2) {
-                st.show_token = true;
+    {
+        let items: Vec<(String, bool)> = komi::FeedPlatform::ALL
+            .iter()
+            .map(|p| (p.label().to_string(), st.platform == *p))
+            .collect();
+        if let Some(i) = chip_scroll_row(ui, &items, "store_platform") {
+            let p = komi::FeedPlatform::ALL[i];
+            if p != st.platform {
+                actions.push(StoreAction::SetPlatform(p));
             }
-        });
+        }
     }
-    ui.add_space(6.0);
+    // 排行榜按榜单口径拉取、不吃分类，所以展示排行榜时隐藏「分类」分区；切回发现（或已安装 / 收藏）时重新显示
+    if st.tab != StoreTab::Rank {
+        let items: Vec<(String, bool)> = komi::FeedCategory::ALL
+            .iter()
+            .map(|c| (c.label().to_string(), st.category == *c))
+            .collect();
+        if let Some(i) = chip_scroll_row(ui, &items, "store_category") {
+            let c = komi::FeedCategory::ALL[i];
+            if c != st.category {
+                actions.push(StoreAction::SetCategory(c));
+            }
+        }
+    }
+    ui.add_space(4.0);
 
     let komi_file = st.komi_file.clone();
     match st.tab {
@@ -2758,16 +3040,19 @@ fn store_detail_page(
                     .unwrap_or_else(|| "全部".into())
             };
         }
-        ui.horizontal_wrapped(|ui| {
-            if chip_btn(ui, &format!("全部 {}", total), sel == "全部") {
-                sel = "全部".into();
-            }
-            for (p, c) in &counts {
-                if chip_btn(ui, &format!("{} {}", p, c), sel == *p) {
-                    sel = (*p).to_string();
-                }
-            }
-        });
+        // 平台筛选：横向滑动 chip 行，避免换行或撑宽整个详情页
+        let mut plat_items: Vec<(String, bool)> = Vec::with_capacity(counts.len() + 1);
+        plat_items.push((format!("全部 {}", total), sel == "全部"));
+        for (p, c) in &counts {
+            plat_items.push((format!("{} {}", p, c), sel == *p));
+        }
+        if let Some(idx) = chip_scroll_row(ui, &plat_items, "detail_platforms") {
+            sel = if idx == 0 {
+                "全部".into()
+            } else {
+                counts.get(idx - 1).map(|(p, _)| (*p).to_string()).unwrap_or_else(|| "全部".into())
+            };
+        }
         d.plat = sel.clone();
         ui.add_space(4.0);
         let sel = d.plat.clone();

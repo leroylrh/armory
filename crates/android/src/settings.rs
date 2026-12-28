@@ -8,6 +8,7 @@ use armory_core::util;
 use eframe::egui::{self, Align, Color32, CornerRadius, FontFamily, Layout, Margin, RichText, Stroke, Vec2};
 use std::path::PathBuf;
 use std::sync::{OnceLock, RwLock};
+use std::time::{Duration, Instant};
 
 use crate::theme::*;
 
@@ -130,6 +131,12 @@ pub struct SettingsUi {
     pub sync_last: String,
     pub sync_busy: bool,
     pub notice: String,
+    /// 系统权限状态缓存（Android 端下载设置页展示；约 500ms 刷新一次）
+    perm_install_ok: bool,
+    perm_notif_applicable: bool,
+    perm_notif_ok: bool,
+    perm_battery_ok: bool,
+    perm_checked_at: Option<Instant>,
 }
 
 impl SettingsUi {
@@ -142,6 +149,23 @@ impl SettingsUi {
             sync_last: String::new(),
             sync_busy: false,
             notice: String::new(),
+            perm_install_ok: true,
+            perm_notif_applicable: false,
+            perm_notif_ok: true,
+            perm_battery_ok: true,
+            perm_checked_at: None,
+        }
+    }
+
+    /// 刷新系统权限状态（安装未知应用 / 通知 / 电池优化）
+    fn refresh_permissions(&mut self) {
+        let now = Instant::now();
+        if self.perm_checked_at.map_or(true, |t| now.duration_since(t) >= Duration::from_millis(500)) {
+            self.perm_checked_at = Some(now);
+            self.perm_install_ok = crate::has_install_permission();
+            self.perm_notif_applicable = crate::notification_permission_applicable();
+            self.perm_notif_ok = crate::has_notification_permission();
+            self.perm_battery_ok = crate::is_ignoring_battery_optimizations();
         }
     }
 
@@ -176,10 +200,10 @@ impl SettingsUi {
         ui.set_width(full_w);
         ui.spacing_mut().item_spacing.y = 0.0;
 
-        // ---------- 页签导航（固定两列网格，顺序 / 图标 / 文案与桌面一致，留足间距避免挤压） ----------
+        // ---------- 页签导航（紧凑网格：默认 3 列 × 2 行；窄屏 / 大字体自动降为 2 列，避免文字挤压） ----------
         egui::Frame::new()
             .fill(pal.sidebar)
-            .inner_margin(Margin::symmetric(14, 8))
+            .inner_margin(Margin::symmetric(14, 6))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let tabs: [(SettingsTab, &str, &str); 6] = [
@@ -190,18 +214,23 @@ impl SettingsUi {
                     (SettingsTab::Rescan, "扫", "本机扫描"),
                     (SettingsTab::Sync, "同", "同步与备份"),
                 ];
-                let gap = 8.0;
-                let col_w = ((ui.available_width() - gap) / 2.0).max(90.0);
-                for row in tabs.chunks(2) {
+                let gap = 6.0;
+                let avail = ui.available_width();
+                let cols: usize = if avail >= 330.0 { 3 } else { 2 };
+                let col_w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).max(84.0);
+                let rows: Vec<&[(SettingsTab, &str, &str)]> = tabs.chunks(cols).collect();
+                for (ri, row) in rows.iter().enumerate() {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = gap;
-                        for (tab, icon, title) in row {
+                        for (tab, icon, title) in *row {
                             if settings_tab_chip(ui, &pal, self.tab == *tab, icon, title, col_w) {
                                 self.tab = *tab;
                             }
                         }
                     });
-                    ui.add_space(6.0);
+                    if ri + 1 < rows.len() {
+                        ui.add_space(5.0);
+                    }
                 }
             });
         // 分隔线
@@ -209,10 +238,10 @@ impl SettingsUi {
         ui.painter().rect_filled(sep_rect, 0.0, pal.border);
         ui.add_space(1.0);
 
-        // ---------- 底部操作栏（先占位，确保始终可见） ----------
-        let bottom_h = 92.0;
+        // ---------- 底部操作栏（单行紧凑：左侧同步状态，右侧取消 / 应用 / 保存，始终可见） ----------
+        let bar_h = 56.0;
         egui::TopBottomPanel::bottom("settings_bottom_bar")
-            .exact_height(bottom_h)
+            .exact_height(bar_h)
             .frame(
                 egui::Frame::new()
                     .fill(pal.panel_hover)
@@ -221,31 +250,40 @@ impl SettingsUi {
             )
             .show_inside(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 8.0;
                 ui.horizontal(|ui| {
-                    if self.settings.dirty {
-                        pill(ui, "有未保存的更改", pal.warn_bg, pal.warn);
-                    } else {
-                        pill(ui, "已同步", pal.ok_bg, pal.ok);
-                    }
-                    if !self.notice.is_empty() {
-                        ui.label(RichText::new(&self.notice).size(11.5).color(pal.text2));
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    let w = ((ui.available_width() - 16.0) / 3.0).max(70.0);
-                    if action_btn(ui, &pal, "取消", 2, w).clicked() {
-                        cancel_requested = true;
-                    }
-                    let can_apply = self.settings.dirty;
-                    let apply_resp = ui.add_enabled_ui(can_apply, |ui| action_btn(ui, &pal, "应用", 1, w)).inner;
-                    if apply_resp.clicked() {
-                        apply_requested = true;
-                    }
-                    if action_btn(ui, &pal, "保存", 0, w).clicked() {
-                        save_requested = true;
-                    }
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if action_btn(ui, &pal, "保存", 0, 62.0).clicked() {
+                            save_requested = true;
+                        }
+                        let can_apply = self.settings.dirty;
+                        let apply_resp =
+                            ui.add_enabled_ui(can_apply, |ui| action_btn(ui, &pal, "应用", 1, 58.0)).inner;
+                        if apply_resp.clicked() {
+                            apply_requested = true;
+                        }
+                        if action_btn(ui, &pal, "取消", 2, 54.0).clicked() {
+                            cancel_requested = true;
+                        }
+                        // 剩余左侧空间：同步状态 pill + 保存提示（过长自动截断）
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if self.settings.dirty {
+                                pill(ui, "未保存", pal.warn_bg, pal.warn);
+                            } else {
+                                pill(ui, "已同步", pal.ok_bg, pal.ok);
+                            }
+                            if !self.notice.is_empty() {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&self.notice).size(11.0).color(pal.text2),
+                                    )
+                                    .truncate(),
+                                );
+                            }
+                        });
+                    });
                 });
             });
 
@@ -260,14 +298,14 @@ impl SettingsUi {
             .id_salt("settings_body")
             .auto_shrink([false, false])
             .show(&mut body_ui, |ui| {
-                ui.add_space(12.0);
+                ui.add_space(9.0);
                 egui::Frame::new()
                     .inner_margin(Margin::symmetric(16, 0))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.vertical(|ui| {
                             ui.set_width(ui.available_width());
-                            ui.spacing_mut().item_spacing.y = 9.0;
+                            ui.spacing_mut().item_spacing.y = 7.0;
                             match self.tab {
                                 SettingsTab::Appearance => self.tab_appearance(ctx, ui, &pal),
                                 SettingsTab::Download => self.tab_download(ui, &pal),
@@ -276,7 +314,7 @@ impl SettingsUi {
                                 SettingsTab::Rescan => self.tab_rescan(ui, &pal, &mut event),
                                 SettingsTab::Sync => self.tab_sync(ui, &pal, &mut event),
                             }
-                            ui.add_space(18.0);
+                            ui.add_space(12.0);
                         });
                     });
             });
@@ -308,13 +346,13 @@ impl SettingsUi {
             ui.spacing_mut().item_spacing.x = 8.0;
             let w = ((ui.available_width() - 16.0) / 3.0).max(92.0);
             let modes: [(&str, &str, &str, Option<Palette>); 3] = [
-                ("light", "简洁白", "浅色 · 纯黑白 + 琥珀", Some(crate::theme::light())),
-                ("dark", "简洁黑", "深色 · 纯黑白 + 琥珀", Some(crate::theme::dark())),
-                ("system", "跟随系统", "随 Android 自动切换", None),
+                ("light", "简洁白", "浅色黑白灰阶", Some(crate::theme::light())),
+                ("dark", "简洁黑", "深色黑白灰阶", Some(crate::theme::dark())),
+                ("system", "跟随系统", "跟随 Android 切换", None),
             ];
             for (mode, title, sub, tp) in modes {
                 let selected = self.settings.theme == mode;
-                if theme_card(ui, pal, w, 132.0, title, sub, tp.as_ref(), selected) && !selected {
+                if theme_card(ui, pal, w, 122.0, title, sub, tp.as_ref(), selected) && !selected {
                     self.settings.theme = mode.to_string();
                     self.settings.dirty = true;
                     apply_theme(ctx, &self.settings);
@@ -348,6 +386,73 @@ impl SettingsUi {
                     .color(pal.muted),
             );
         });
+
+        // 系统权限（Android）：按需引导，不阻塞首次启动；状态每 500ms 刷新，授权返回即更新
+        if cfg!(target_os = "android") {
+            self.refresh_permissions();
+            if !(self.perm_install_ok && self.perm_notif_ok && self.perm_battery_ok) {
+                ui.ctx().request_repaint_after(Duration::from_millis(700));
+            }
+            let install_ok = self.perm_install_ok;
+            let notif_applicable = self.perm_notif_applicable;
+            let notif_ok = self.perm_notif_ok;
+            let battery_ok = self.perm_battery_ok;
+            let mut req_install = false;
+            let mut req_notif = false;
+            let mut req_battery = false;
+            section_title(ui, pal, "系统权限");
+            settings_card(ui, pal, |ui| {
+                if perm_row(
+                    ui,
+                    pal,
+                    "安装未知应用",
+                    "下载 APK 后由系统安装器安装",
+                    install_ok,
+                    "已允许",
+                    "去开启",
+                ) {
+                    req_install = true;
+                }
+                if notif_applicable {
+                    divider(ui, pal);
+                    if perm_row(
+                        ui,
+                        pal,
+                        "通知",
+                        "后台下载进度与完成提醒",
+                        notif_ok,
+                        "已开启",
+                        "去开启",
+                    ) {
+                        req_notif = true;
+                    }
+                }
+                divider(ui, pal);
+                if perm_row(
+                    ui,
+                    pal,
+                    "电池优化",
+                    "关闭优化后长时间后台下载更稳定",
+                    battery_ok,
+                    "已放行",
+                    "去设置",
+                ) {
+                    req_battery = true;
+                }
+            });
+            if req_install {
+                crate::request_install_permission();
+                self.perm_checked_at = None;
+            }
+            if req_notif {
+                crate::request_notification_permission();
+                self.perm_checked_at = None;
+            }
+            if req_battery {
+                crate::request_ignore_battery_optimizations();
+                self.perm_checked_at = None;
+            }
+        }
 
         section_title(ui, pal, "任务与线程");
         settings_card(ui, pal, |ui| {
@@ -772,6 +877,53 @@ fn setting_row_w(
     changed
 }
 
+/// 系统权限行：左侧标题 + 说明，右侧状态 pill（已授权）或主按钮（未授权去开启）
+fn perm_row(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    title: &str,
+    desc: &str,
+    ok: bool,
+    ok_label: &str,
+    btn_label: &str,
+) -> bool {
+    ui.horizontal(|ui| {
+        let right_w = 76.0;
+        let text_w = (ui.available_width() - right_w - 8.0).max(110.0);
+        ui.allocate_ui_with_layout(
+            Vec2::new(text_w, 0.0),
+            Layout::top_down(Align::Min),
+            |ui| {
+                ui.set_width(text_w);
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.label(RichText::new(title).size(13.5).strong().color(pal.text));
+                if !desc.is_empty() {
+                    ui.label(RichText::new(desc).size(10.5).color(pal.muted));
+                }
+            },
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ok {
+                // 固定尺寸状态徽标（不随父布局拉伸，保持与右侧按钮同高）
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(58.0, 22.0), egui::Sense::hover());
+                ui.painter().rect_filled(rect, CornerRadius::same(11), pal.ok_bg);
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    ok_label,
+                    egui::FontId::new(11.0, FontFamily::Proportional),
+                    pal.ok,
+                );
+                false
+            } else {
+                action_btn(ui, pal, btn_label, 0, 68.0).clicked()
+            }
+        })
+        .inner
+    })
+    .inner
+}
+
 fn toggle_switch(ui: &mut egui::Ui, pal: &Palette, on: &mut bool) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(46.0, 26.0), egui::Sense::click());
     let clicked = resp.clicked();
@@ -897,10 +1049,10 @@ fn settings_tab_chip(
     title: &str,
     width: f32,
 ) -> bool {
-    let icon_sz = 24.0;
-    let gap = 8.0;
-    let pad = 10.0;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 38.0), egui::Sense::click());
+    let icon_sz = 22.0;
+    let gap = 6.0;
+    let pad = 8.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 36.0), egui::Sense::click());
     let p = ui.painter();
     if selected {
         p.rect_filled(rect, CornerRadius::same(8), pal.panel);
@@ -934,7 +1086,7 @@ fn settings_tab_chip(
         egui::pos2(rect.left() + pad + icon_sz + gap, rect.center().y),
         egui::Align2::LEFT_CENTER,
         title,
-        egui::FontId::new(13.0, FontFamily::Proportional),
+        egui::FontId::new(12.3, FontFamily::Proportional),
         if selected { pal.text } else { pal.text2 },
     );
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
@@ -1001,9 +1153,10 @@ fn theme_card(
     };
     p.rect_stroke(rect, r, stroke, egui::StrokeKind::Inside);
 
+    let preview_h = if h <= 126.0 { 52.0 } else { 58.0 };
     let prev = egui::Rect::from_min_size(
         rect.min + Vec2::new(8.0, 8.0),
-        Vec2::new((w - 16.0).max(40.0), 58.0),
+        Vec2::new((w - 16.0).max(40.0), preview_h),
     );
     match preview {
         Some(tp) => draw_mini_window(p, prev, CornerRadius::same(6), tp),
@@ -1033,14 +1186,14 @@ fn theme_card(
         }
     }
     p.text(
-        egui::pos2(rect.left() + 9.0, prev.bottom() + 8.0),
+        egui::pos2(rect.left() + 9.0, prev.bottom() + 6.0),
         egui::Align2::LEFT_TOP,
         title,
-        egui::FontId::new(12.5, FontFamily::Proportional),
+        egui::FontId::new(12.0, FontFamily::Proportional),
         if selected { pal.text } else { pal.text2 },
     );
     // 副标题：按卡片宽度折成两行，避免窄屏溢出
-    let sub_font = egui::FontId::new(9.5, FontFamily::Proportional);
+    let sub_font = egui::FontId::new(9.0, FontFamily::Proportional);
     let avail = (w - 16.0).max(40.0);
     let galley = ui.fonts(|f| {
         f.layout(
@@ -1051,7 +1204,7 @@ fn theme_card(
         )
     });
     p.galley(
-        egui::pos2(rect.left() + 8.0, prev.bottom() + 26.0),
+        egui::pos2(rect.left() + 8.0, prev.bottom() + 22.0),
         galley,
         pal.muted,
     );

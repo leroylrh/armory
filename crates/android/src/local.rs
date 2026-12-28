@@ -2,16 +2,16 @@
 //! 主页 ↗ / GitHub ↗ / 编辑链接，并按平台命名空间参与同步。
 
 use armory_core::android_apps::{self, AndroidApp, AndroidAppsFile};
-use eframe::egui::{self, Align, CornerRadius, Layout, Margin, RichText, Stroke};
+use eframe::egui::{self, Align, CornerRadius, Layout, Margin, RichText, Stroke, Vec2};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::ui::{
-    btn_width, chip_flow, compact_btn, compact_btn_width, fmt_local_time, letter_chip, measure_text, pill, small_btn,
-    BODY, BORDER, CARD, MUTED, OK, OK_BG, TEXT, TRACK,
+    btn_width, chip_flow, chip_scroll_row, compact_btn, compact_btn_width, fmt_local_time, letter_chip, measure_text,
+    pill, small_btn, BODY, BORDER, CARD, MUTED, OK, OK_BG, TEXT, TRACK,
 };
 
 /// 本机软件卡片固定高度（单行操作按钮）；列表按此高度虚拟滚动，只渲染可见的几张卡片
-const LOCAL_CARD_H: f32 = 160.0;
+const LOCAL_CARD_H: f32 = 116.0;
 const LOCAL_CARD_GAP: f32 = 8.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -145,63 +145,68 @@ impl LocalUi {
         let Some((pkg, name)) = self.editing.clone() else { return };
         let mut save = false;
         let mut cancel = false;
+        let backdrop = crate::ui::modal_backdrop(ctx, "local_edit_backdrop", false);
         let frame = egui::Frame::new()
             .fill(CARD())
             .stroke(Stroke::new(1.0_f32, BORDER()))
             .corner_radius(CornerRadius::same(12))
-            .inner_margin(Margin::same(16));
+            .inner_margin(Margin::same(14));
         egui::Window::new("编辑链接")
+            .order(egui::Order::Foreground)
             .collapsible(false)
             .resizable(false)
             .title_bar(false)
-            .anchor(egui::Align2::CENTER_TOP, [0.0, 70.0])
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .frame(frame)
             .show(ctx, |ui| {
-                ui.set_width((width.min(430.0) - 32.0).max(200.0));
-                ui.horizontal_wrapped(|ui| {
-                    letter_chip(ui, &name, 36.0);
-                    ui.label(RichText::new(name.as_str()).size(16.0).strong().color(TEXT()));
-                    if small_btn(ui, "×", 2) {
-                        cancel = true;
-                    }
+                ui.set_width((width.min(430.0) - 28.0).max(180.0));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    letter_chip(ui, &name, 32.0);
+                    ui.add(
+                        egui::Label::new(RichText::new(name.as_str()).size(15.5).strong().color(TEXT())).truncate(),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if small_btn(ui, "×", 2) {
+                            cancel = true;
+                        }
+                    });
                 });
+                ui.add_space(3.0);
+                ui.add(egui::Label::new(RichText::new(pkg.as_str()).size(10.5).color(MUTED())).truncate());
                 ui.add_space(4.0);
-                ui.label(RichText::new(pkg.as_str()).size(11.0).color(MUTED()));
-                ui.add_space(6.0);
                 egui::Frame::new()
                     .fill(TRACK())
                     .corner_radius(CornerRadius::same(8))
-                    .inner_margin(Margin::same(12))
+                    .inner_margin(Margin::same(10))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.label(RichText::new("主页").size(12.0).color(BODY()));
+                        ui.label(RichText::new("主页").size(11.5).color(BODY()));
                         ui.add(
                             egui::TextEdit::singleline(&mut self.edit_home)
-                                .hint_text(RichText::new("https://…（留空使用应用商店页面）").size(12.5).color(MUTED()))
+                                .hint_text(RichText::new("https://…（留空使用应用商店页面）").size(12.0).color(MUTED()))
                                 .desired_width(f32::INFINITY),
                         );
                         ui.add_space(2.0);
-                        ui.label(RichText::new("GitHub").size(12.0).color(BODY()));
+                        ui.label(RichText::new("GitHub").size(11.5).color(BODY()));
                         ui.add(
                             egui::TextEdit::singleline(&mut self.edit_gh)
-                                .hint_text(RichText::new("https://github.com/owner/repo").size(12.5).color(MUTED()))
+                                .hint_text(RichText::new("https://github.com/owner/repo").size(12.0).color(MUTED()))
                                 .desired_width(f32::INFINITY),
                         );
                     });
                 ui.add_space(8.0);
-                let btns: [(&str, u8); 2] = [("保存", 1), ("取消", 2)];
-                let widths: Vec<f32> = btns.iter().map(|(t, _)| btn_width(ui, t)).collect();
-                crate::ui::flow_row(ui, ui.available_width(), &widths, 8.0, |ui, i| {
-                    if small_btn(ui, btns[i].0, btns[i].1) {
-                        if i == 0 {
-                            save = true;
-                        } else {
-                            cancel = true;
-                        }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if small_btn(ui, "保存", 1) {
+                        save = true;
+                    }
+                    if small_btn(ui, "取消", 2) {
+                        cancel = true;
                     }
                 });
             });
-        if cancel {
+        if cancel || backdrop {
             self.editing = None;
         }
         if save {
@@ -216,20 +221,22 @@ impl LocalUi {
         let Some((pkg, name)) = self.uninstall.clone() else { return };
         let mut confirm = false;
         let mut cancel = false;
+        let backdrop = crate::ui::modal_backdrop(ctx, "local_uninstall_backdrop", false);
         let frame = egui::Frame::new()
             .fill(CARD())
             .stroke(Stroke::new(1.0_f32, BORDER()))
             .corner_radius(CornerRadius::same(12))
             .inner_margin(Margin::same(16));
         egui::Window::new("卸载应用")
+            .order(egui::Order::Foreground)
             .collapsible(false)
             .resizable(false)
             .title_bar(false)
-            .anchor(egui::Align2::CENTER_TOP, [0.0, 70.0])
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .frame(frame)
             .show(ctx, |ui| {
-                ui.set_width((width.min(430.0) - 32.0).max(200.0));
-                ui.label(RichText::new(format!("确定卸载「{}」吗？", name)).size(15.5).strong().color(TEXT()));
+                ui.set_width((width.min(430.0) - 32.0).max(180.0));
+                ui.label(RichText::new(format!("确定卸载「{}」吗？", name)).size(15.0).strong().color(TEXT()));
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new("将打开系统卸载确认窗口，由系统完成卸载。")
@@ -237,19 +244,17 @@ impl LocalUi {
                         .color(MUTED()),
                 );
                 ui.add_space(10.0);
-                let btns: [(&str, u8); 2] = [("卸载", 0), ("取消", 2)];
-                let widths: Vec<f32> = btns.iter().map(|(t, _)| btn_width(ui, t)).collect();
-                crate::ui::flow_row(ui, ui.available_width(), &widths, 8.0, |ui, i| {
-                    if small_btn(ui, btns[i].0, btns[i].1) {
-                        if i == 0 {
-                            confirm = true;
-                        } else {
-                            cancel = true;
-                        }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if small_btn(ui, "卸载", 0) {
+                        confirm = true;
+                    }
+                    if small_btn(ui, "取消", 2) {
+                        cancel = true;
                     }
                 });
             });
-        if cancel {
+        if cancel || backdrop {
             self.uninstall = None;
         }
         if confirm {
@@ -288,43 +293,47 @@ impl LocalUi {
             .fill(CARD())
             .stroke(Stroke::new(1.0_f32, BORDER()))
             .corner_radius(CornerRadius::same(8))
-            .inner_margin(Margin::symmetric(10, 7))
+            .inner_margin(Margin::symmetric(10, 4))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.add(
                     egui::TextEdit::singleline(&mut self.query)
                         .frame(false)
-                        .hint_text(RichText::new("搜索软件 / 包名 / 描述…").size(13.0).color(MUTED()))
+                        .hint_text(RichText::new("搜索软件 / 包名").size(12.5).color(MUTED()))
                         .desired_width(f32::INFINITY),
                 );
             });
 
-        // 概览
+        // 单行横滑筛选（状态 + 分类合并，参考 Android FilterChip 横滑，减少纵向占用）
         ui.add_space(4.0);
-        ui.label(RichText::new("概览").size(11.5).color(MUTED()));
-        let chips = vec![
-            (format!("全部软件 {}", total), self.tab == LocalTab::All && self.cat.is_none()),
-            (format!("已安装 {}", installed), self.tab == LocalTab::Installed && self.cat.is_none()),
-            (
-                format!("待安装（可选） {}", missing),
-                self.tab == LocalTab::Missing && self.cat.is_none(),
-            ),
-        ];
-        if let Some(i) = chip_flow(ui, &chips, width) {
-            self.tab = [LocalTab::All, LocalTab::Installed, LocalTab::Missing][i];
-            self.cat = None;
-        }
-        ui.add_space(4.0);
-        ui.label(RichText::new("分类").size(11.5).color(MUTED()));
         let user_n = self.file.entries.iter().filter(|e| !e.system).count();
         let sys_n = self.file.entries.iter().filter(|e| e.system).count();
-        let cats = vec![
+        let chips = vec![
+            (format!("全部 {}", total), self.tab == LocalTab::All && self.cat.is_none()),
+            (format!("已安装 {}", installed), self.tab == LocalTab::Installed && self.cat.is_none()),
+            (
+                format!("待安装(可选) {}", missing),
+                self.tab == LocalTab::Missing && self.cat.is_none(),
+            ),
             (format!("用户应用 {}", user_n), self.tab == LocalTab::All && self.cat == Some(false)),
             (format!("系统应用 {}", sys_n), self.tab == LocalTab::All && self.cat == Some(true)),
         ];
-        if let Some(i) = chip_flow(ui, &cats, width) {
-            self.tab = LocalTab::All;
-            self.cat = Some(i == 1);
+        let _ = width;
+        if let Some(i) = chip_scroll_row(ui, &chips, "local_filters") {
+            match i {
+                0..=2 => {
+                    self.tab = [LocalTab::All, LocalTab::Installed, LocalTab::Missing][i];
+                    self.cat = None;
+                }
+                3 => {
+                    self.tab = LocalTab::All;
+                    self.cat = Some(false);
+                }
+                _ => {
+                    self.tab = LocalTab::All;
+                    self.cat = Some(true);
+                }
+            }
         }
 
         // 提示条
@@ -405,20 +414,34 @@ impl LocalUi {
         let name = e.name.clone();
         let mut act: Option<&'static str> = None;
         card_fixed(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
-            // 第一行：首字图标 + 名称 + 分类 + 状态
+            ui.spacing_mut().item_spacing.y = 3.0;
+            // 紧凑头部：首字图标 + 名称 / 元信息（分类与版本合并一行）+ 状态
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                letter_chip(ui, &e.name, 32.0);
+                letter_chip(ui, &e.name, 30.0);
+                let kind = if e.system { "系统应用" } else { "用户应用" };
+                let meta = if e.installed {
+                    let v = if e.version.trim().is_empty() { "—" } else { e.version.trim() };
+                    format!("{} · v{}", kind, v)
+                } else {
+                    format!("{} · 未安装", kind)
+                };
                 ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.add(
-                        egui::Label::new(RichText::new(&e.name).size(16.0).strong().color(TEXT())).truncate(),
-                    );
-                    ui.label(
-                        RichText::new(if e.system { "系统应用" } else { "用户应用" })
-                            .size(11.0)
-                            .color(MUTED()),
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let right_reserve = 54.0;
+                    let text_w = (ui.available_width() - right_reserve).max(70.0);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(text_w, 0.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_width(text_w);
+                            ui.add(
+                                egui::Label::new(RichText::new(&e.name).size(15.0).strong().color(TEXT())).truncate(),
+                            );
+                            ui.add(
+                                egui::Label::new(RichText::new(meta).size(10.5).color(MUTED())).truncate(),
+                            );
+                        },
                     );
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -429,23 +452,13 @@ impl LocalUi {
                     }
                 });
             });
-            // 元信息
-            let meta = if e.installed {
-                format!(
-                    "本机 v{} · 自动发现",
-                    if e.version.trim().is_empty() { "—" } else { e.version.trim() }
-                )
-            } else {
-                "未安装 · 来自其它设备的同步记录".to_string()
-            };
-            ui.add(egui::Label::new(RichText::new(meta).size(11.5).color(MUTED())).truncate());
             // 标识行：包名（单行省略，点击复制完整包名）
             if package_chip(ui, &e.package) {
                 let _ = crate::copy_text(&e.package);
                 act = Some("copy");
             }
             // 操作区：所有按钮固定同一行（桌面端排布），按可用宽度自动收紧左右内边距，不折行
-            ui.add_space(3.0);
+            ui.add_space(2.0);
             let mut buttons: Vec<(&'static str, u8, &'static str)> = Vec::new();
             if e.installed {
                 buttons.push(("打开", 1, "打开"));
@@ -507,37 +520,44 @@ fn card_fixed(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
         .fill(CARD())
         .stroke(Stroke::new(1.0_f32, BORDER()))
         .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::same(14));
+        .inner_margin(Margin::same(10));
     frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.set_min_height(LOCAL_CARD_H - 28.0);
+        ui.set_min_height(LOCAL_CARD_H - 20.0);
         add(ui);
     });
 }
 
-/// 包名条：单行左对齐 + 超宽省略号，点击复制完整包名；不再折成两行挤压在固定高度里
+/// 包名条：单行左对齐 + 超宽省略号 + 右侧「复制」提示，点击复制完整包名
 fn package_chip(ui: &mut egui::Ui, pkg: &str) -> bool {
     let w = ui.available_width().max(80.0);
-    let (rect, resp) = ui.allocate_exact_size(egui::Vec2::new(w, 28.0), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::Vec2::new(w, 24.0), egui::Sense::click());
     let bg = if resp.hovered() { crate::theme::CARD() } else { TRACK() };
     let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(7), bg);
+    p.rect_filled(rect, CornerRadius::same(6), bg);
     p.rect_stroke(
         rect,
-        CornerRadius::same(7),
+        CornerRadius::same(6),
         Stroke::new(1.0_f32, BORDER()),
         egui::StrokeKind::Inside,
     );
-    let text = format!("package: {}", pkg);
-    let font = egui::FontId::proportional(11.5);
-    let max_w = (rect.width() - 18.0).max(20.0);
-    let fitted = fit_single_line(ui, &text, &font, max_w);
+    let font = egui::FontId::proportional(11.0);
+    let hint_w = 26.0;
+    let max_w = (rect.width() - 18.0 - hint_w).max(20.0);
+    let fitted = fit_single_line(ui, pkg, &font, max_w);
     p.text(
         egui::pos2(rect.left() + 9.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
         fitted,
         font,
         BODY(),
+    );
+    p.text(
+        egui::pos2(rect.right() - 8.0, rect.center().y),
+        egui::Align2::RIGHT_CENTER,
+        "复制",
+        egui::FontId::proportional(9.5),
+        MUTED(),
     );
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }

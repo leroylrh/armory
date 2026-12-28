@@ -104,6 +104,221 @@ public class MainActivity extends android.app.NativeActivity {
         });
     }
 
+    // ------------------------------------------------------------------
+    // 屏幕适配：系统栏 / 刘海 / 输入法安全区与系统字体缩放
+    // ------------------------------------------------------------------
+
+    /** 返回系统安全区（px）：left,top,right,bottom（Android 10–11 回退兼容接口） */
+    public String getSystemInsetsCsv() {
+        try {
+            int l = 0, t = 0, r = 0, b = 0;
+            android.view.WindowInsets wi = getWindow().getDecorView().getRootWindowInsets();
+            if (wi != null) {
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    // 输入法由 adjustResize 缩小窗口处理，这里只取系统栏与刘海；若再叠加 ime 底部内边距会把底栏顶到键盘后面
+                    android.graphics.Insets ins = wi.getInsets(
+                            android.view.WindowInsets.Type.systemBars()
+                                    | android.view.WindowInsets.Type.displayCutout());
+                    l = ins.left;
+                    t = ins.top;
+                    r = ins.right;
+                    b = ins.bottom;
+                } else {
+                    l = wi.getSystemWindowInsetLeft();
+                    t = wi.getSystemWindowInsetTop();
+                    r = wi.getSystemWindowInsetRight();
+                    b = wi.getSystemWindowInsetBottom();
+                }
+            }
+            if (t <= 0) {
+                int id = getResources().getIdentifier("status_bar_height", "dimen", "android");
+                if (id > 0) t = getResources().getDimensionPixelSize(id);
+            }
+            if (t <= 0) t = Math.round(24.0f * getResources().getDisplayMetrics().density);
+            if (b <= 0) {
+                int id = getResources().getIdentifier("navigation_bar_height", "dimen", "android");
+                if (id > 0) b = getResources().getDimensionPixelSize(id);
+            }
+            return l + "," + t + "," + r + "," + b;
+        } catch (Throwable e) {
+            int d = Math.round(24.0f * getResources().getDisplayMetrics().density);
+            return "0," + d + ",0," + d;
+        }
+    }
+
+    /** 输入法底部占用高度（px）；边到边窗口下由界面自己预留键盘空间，0 表示键盘未弹出 */
+    public int getImeBottomPx() {
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                android.view.WindowInsets wi = getWindow().getDecorView().getRootWindowInsets();
+                if (wi != null) {
+                    return wi.getInsets(android.view.WindowInsets.Type.ime()).bottom;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0;
+    }
+
+    /** 系统字体缩放比例（1.0 为默认） */
+    public float getFontScale() {
+        try {
+            return getResources().getConfiguration().fontScale;
+        } catch (Throwable t) {
+            return 1.0f;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 权限：安装未知应用 / 通知 / 电池优化
+    // ------------------------------------------------------------------
+
+    public boolean hasInstallPermission() {
+        try {
+            return getPackageManager().canRequestPackageInstalls();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    public void requestInstallPermission() {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Intent it = new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:" + getPackageName()));
+                    it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(it);
+                } catch (Throwable e) {
+                    try {
+                        startActivity(new Intent(android.provider.Settings.ACTION_SECURITY_SETTINGS));
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        });
+    }
+
+    public boolean notificationPermissionApplicable() {
+        return android.os.Build.VERSION.SDK_INT >= 33;
+    }
+
+    public boolean hasNotificationPermission() {
+        try {
+            if (android.os.Build.VERSION.SDK_INT < 33) return true;
+            return checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                    == PackageManager.PERMISSION_GRANTED;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    public void requestNotificationPermission() {
+        if (android.os.Build.VERSION.SDK_INT < 33 || hasNotificationPermission()) return;
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1001);
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    public boolean isIgnoringBatteryOptimizations() {
+        try {
+            android.os.PowerManager pm = (android.os.PowerManager) getSystemService("power");
+            return pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    public void requestIgnoreBatteryOptimizations() {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Intent it = new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                            Uri.parse("package:" + getPackageName()));
+                    it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(it);
+                } catch (Throwable e) {
+                    try {
+                        startActivity(new Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------
+    // 下载通知（进度 / 完成；Android 13+ 需通知权限，未授权时静默跳过）
+    // ------------------------------------------------------------------
+
+    private static final String DL_CHANNEL = "armory_downloads";
+
+    private android.app.NotificationManager notificationManager() {
+        return (android.app.NotificationManager) getSystemService("notification");
+    }
+
+    private void ensureDownloadChannel(android.app.NotificationManager nm) {
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            android.app.NotificationChannel ch = new android.app.NotificationChannel(
+                    DL_CHANNEL, "下载任务", android.app.NotificationManager.IMPORTANCE_LOW);
+            ch.setDescription("下载进度与完成提醒");
+            ch.setShowBadge(false);
+            nm.createNotificationChannel(ch);
+        }
+    }
+
+    public void armoryNotify(String title, String text, int progress, boolean ongoing) {
+        try {
+            if (!hasNotificationPermission()) return;
+            android.app.NotificationManager nm = notificationManager();
+            if (nm == null) return;
+            ensureDownloadChannel(nm);
+            android.app.Notification.Builder b;
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                b = new android.app.Notification.Builder(this, DL_CHANNEL);
+            } else {
+                b = new android.app.Notification.Builder(this);
+            }
+            b.setSmallIcon(ongoing
+                    ? android.R.drawable.stat_sys_download
+                    : android.R.drawable.stat_sys_download_done);
+            b.setContentTitle(title == null ? "藏器" : title);
+            b.setContentText(text == null ? "" : text);
+            b.setOngoing(ongoing);
+            b.setOnlyAlertOnce(true);
+            b.setAutoCancel(!ongoing);
+            b.setShowWhen(false);
+            if (progress >= 0) {
+                b.setProgress(100, Math.max(0, Math.min(100, progress)), false);
+            }
+            Intent open = getPackageManager().getLaunchIntentForPackage(getPackageName());
+            if (open != null) {
+                open.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                int piFlags = android.app.PendingIntent.FLAG_UPDATE_CURRENT
+                        | android.app.PendingIntent.FLAG_IMMUTABLE;
+                b.setContentIntent(android.app.PendingIntent.getActivity(this, 0, open, piFlags));
+            }
+            nm.notify(1001, b.build());
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public void armoryCancelNotify() {
+        try {
+            android.app.NotificationManager nm = notificationManager();
+            if (nm != null) nm.cancel(1001);
+        } catch (Throwable ignored) {
+        }
+    }
+
     @Override
     public void onNewIntent(Intent intent) {
         super.onNewIntent(intent);

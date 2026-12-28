@@ -423,6 +423,10 @@ pub fn open_url(url: &str) -> Result<(), String> {
 
 /// 用系统安装器打开公共下载目录里的 APK（content:// URI）。系统会先弹「允许安装未知应用」等确认。
 pub fn install_apk(uri: &str, display_name: &str) -> Result<(), String> {
+    if !has_install_permission() {
+        request_install_permission();
+        return Err("尚未允许「藏器」安装未知应用，请在系统设置中授权后重新下载".into());
+    }
     let (vm_ptr, act) = share::target().ok_or_else(|| "未初始化 Android 环境".to_string())?;
     let vm = unsafe { JavaVM::from_raw(vm_ptr as *mut RawJavaVM) }.map_err(|e| format!("JavaVM: {}", e))?;
     let mut env = vm.attach_current_thread().map_err(|e| format!("attach: {}", e))?;
@@ -1002,4 +1006,168 @@ pub fn pick_files_take() -> Result<Vec<String>, String> {
         return Err(error);
     }
     Ok(picked.lines().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+}
+
+// ---------------------------------------------------------------------------
+// 屏幕适配：安全区（px）/ 字体缩放
+// ---------------------------------------------------------------------------
+
+/// 系统安全区像素 (left, top, right, bottom)：状态栏 / 手势或三键导航栏 / 刘海 / 输入法
+pub fn system_insets_px() -> (f32, f32, f32, f32) {
+    let Some((_, act)) = share::target() else {
+        return (0.0, 0.0, 0.0, 0.0);
+    };
+    let mut out = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    with_attached_env(|env| {
+        let activity = unsafe { JObject::from_raw(act as jobject) };
+        if let Ok(v) = env.call_method(&activity, "getSystemInsetsCsv", "()Ljava/lang/String;", &[]) {
+            if let Ok(o) = v.l() {
+                if !o.is_null() {
+                    let js = unsafe { JString::from_raw(o.into_raw()) };
+                    if let Ok(s) = env.get_string(&js) {
+                        let text: String = s.into();
+                        let nums: Vec<f32> = text
+                            .split(',')
+                            .filter_map(|x| x.trim().parse::<f32>().ok())
+                            .collect();
+                        if nums.len() == 4 {
+                            out = (nums[0], nums[1], nums[2], nums[3]);
+                        }
+                    }
+                    let _ = env.delete_local_ref(js);
+                }
+            }
+        }
+    });
+    out
+}
+
+/// 输入法底部占用像素（0 表示键盘未弹出）
+pub fn ime_bottom_px() -> f32 {
+    let Some((_, act)) = share::target() else {
+        return 0.0;
+    };
+    let mut out = 0i32;
+    with_attached_env(|env| {
+        let activity = unsafe { JObject::from_raw(act as jobject) };
+        if let Ok(v) = env.call_method(&activity, "getImeBottomPx", "()I", &[]) {
+            out = v.i().unwrap_or(0);
+        }
+    });
+    out.max(0) as f32
+}
+
+/// 系统字体缩放比例（1.0 为默认）
+pub fn system_font_scale() -> f32 {
+    let Some((_, act)) = share::target() else {
+        return 1.0;
+    };
+    let mut out = 1.0f32;
+    with_attached_env(|env| {
+        let activity = unsafe { JObject::from_raw(act as jobject) };
+        if let Ok(v) = env.call_method(&activity, "getFontScale", "()F", &[]) {
+            out = v.f().unwrap_or(1.0);
+        }
+    });
+    if out.is_finite() && out > 0.1 {
+        out
+    } else {
+        1.0
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 权限：安装未知应用 / 通知 / 电池优化
+// ---------------------------------------------------------------------------
+
+fn call_activity_bool(method: &str, default: bool) -> bool {
+    let Some((_, act)) = share::target() else {
+        return default;
+    };
+    let mut out = default;
+    with_attached_env(|env| {
+        let activity = unsafe { JObject::from_raw(act as jobject) };
+        if let Ok(v) = env.call_method(&activity, method, "()Z", &[]) {
+            out = v.z().unwrap_or(default);
+        }
+    });
+    out
+}
+
+fn call_activity_void(method: &str) {
+    let Some((_, act)) = share::target() else {
+        return;
+    };
+    with_attached_env(|env| {
+        let activity = unsafe { JObject::from_raw(act as jobject) };
+        let _ = env.call_method(&activity, method, "()V", &[]);
+    });
+}
+
+/// 是否已允许「安装未知应用」
+pub fn has_install_permission() -> bool {
+    call_activity_bool("hasInstallPermission", false)
+}
+
+/// 跳转系统「允许安装未知应用」授权页
+pub fn request_install_permission() {
+    call_activity_void("requestInstallPermission");
+}
+
+/// 当前系统版本是否需要运行时通知权限（Android 13+）
+pub fn notification_permission_applicable() -> bool {
+    call_activity_bool("notificationPermissionApplicable", false)
+}
+
+/// 是否已授予通知权限
+pub fn has_notification_permission() -> bool {
+    call_activity_bool("hasNotificationPermission", true)
+}
+
+/// 申请 Android 13+ 通知权限
+pub fn request_notification_permission() {
+    call_activity_void("requestNotificationPermission");
+}
+
+/// 是否已忽略电池优化（后台下载更稳定）
+pub fn is_ignoring_battery_optimizations() -> bool {
+    call_activity_bool("isIgnoringBatteryOptimizations", false)
+}
+
+/// 跳转系统电池优化授权页
+pub fn request_ignore_battery_optimizations() {
+    call_activity_void("requestIgnoreBatteryOptimizations");
+}
+
+// ---------------------------------------------------------------------------
+// 下载通知
+// ---------------------------------------------------------------------------
+
+/// 发送 / 更新下载通知；progress：Some(0..=100) 显示进度条，None 不显示
+pub fn notify_download(title: &str, text: &str, progress: Option<i32>, ongoing: bool) {
+    let Some((_, act)) = share::target() else {
+        return;
+    };
+    with_attached_env(|env| {
+        let activity = unsafe { JObject::from_raw(act as jobject) };
+        let (Ok(t), Ok(s)) = (env.new_string(title), env.new_string(text)) else {
+            return;
+        };
+        let _ = env.call_method(
+            &activity,
+            "armoryNotify",
+            "(Ljava/lang/String;Ljava/lang/String;IZ)V",
+            &[
+                (&t).into(),
+                (&s).into(),
+                JValue::Int(progress.unwrap_or(-1)),
+                JValue::Bool(if ongoing { 1 } else { 0 }),
+            ],
+        );
+    });
+}
+
+/// 清除下载通知
+pub fn cancel_download_notification() {
+    call_activity_void("armoryCancelNotify");
 }

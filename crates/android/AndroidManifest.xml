@@ -7,6 +7,10 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Komi 商店下载 APK 后调起系统安装器 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Android 13+ 下载进度 / 完成通知（运行时申请） -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 下载期间申请忽略电池优化，减少后台被系统冻结（设置页按需引导） -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- 本机软件页：列出设备上已安装的可启动应用 -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 
@@ -30,7 +34,7 @@
             android:label="藏器"
             android:exported="true"
             android:launchMode="singleTask"
-            android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|density|uiMode"
+            android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|density|uiMode|fontScale"
             android:windowSoftInputMode="adjustResize">
 
             <meta-data
@@ -65,7 +69,7 @@
             android:name="com.luoronghui.armory.WebLoginActivity"
             android:label="登录"
             android:exported="false"
-            android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|density|uiMode"
+            android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|density|uiMode|fontScale"
             android:windowSoftInputMode="adjustResize" />
 
         <!-- 网盘上传：系统文件选择器（拷贝到应用缓存后回传路径） -->
@@ -74,7 +78,7 @@
             android:label="选择文件"
             android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
-            android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|density|uiMode"
+            android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|density|uiMode|fontScale"
             android:windowSoftInputMode="adjustResize" />
     </application>
 

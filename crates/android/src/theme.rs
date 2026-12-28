@@ -195,8 +195,14 @@ fn build_style(p: &Palette) -> egui::Style {
     style.spacing.item_spacing = egui::vec2(8.0, 8.0);
     style.spacing.button_padding = egui::vec2(10.0, 5.0);
     style.spacing.interact_size.y = 30.0;
-    style.spacing.scroll.bar_width = 6.0;
-    style.spacing.scroll.floating = false;
+    style.spacing.scroll.bar_width = 5.0;
+    // Android 风格悬浮滚动条：细条覆盖内容边缘，不占用卡片宽度
+    style.spacing.scroll.floating = true;
+    style.spacing.scroll.floating_width = 3.0;
+    style.spacing.scroll.floating_allocated_width = 0.0;
+    style.spacing.scroll.bar_inner_margin = 2.0;
+    style.spacing.scroll.bar_outer_margin = 2.0;
+    style.spacing.scroll.handle_min_length = 28.0;
     style.spacing.combo_width = 160.0;
     style
 }

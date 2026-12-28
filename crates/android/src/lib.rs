@@ -37,11 +37,14 @@ pub use share::{init as init_share, poll_shared_text, store_shared_text, take_sh
 
 #[cfg(target_os = "android")]
 pub use sys::{
-    back_toast, copy_text, exit_app, install_apk, list_installed_apps_json, open_app, open_app_info, open_file_uri,
-    open_url, pick_files_open, pick_files_running, pick_files_take, publish_preview_uri, publish_to_downloads,
-    publish_to_downloads_uri, set_light_status_bar, system_is_dark, take_back_pressed, uninstall_app,
-    wakelock_acquire, wakelock_release, web_login_close, web_login_cookies, web_login_open, web_login_running,
-    web_login_script_raw,
+    back_toast, cancel_download_notification, copy_text, exit_app, has_install_permission,
+    has_notification_permission, ime_bottom_px, install_apk, is_ignoring_battery_optimizations, list_installed_apps_json,
+    notification_permission_applicable, notify_download, open_app, open_app_info, open_file_uri, open_url,
+    pick_files_open, pick_files_running, pick_files_take, publish_preview_uri, publish_to_downloads,
+    publish_to_downloads_uri, request_ignore_battery_optimizations, request_install_permission,
+    request_notification_permission, set_light_status_bar, system_font_scale, system_insets_px, system_is_dark,
+    take_back_pressed, uninstall_app, wakelock_acquire, wakelock_release, web_login_close, web_login_cookies,
+    web_login_open, web_login_running, web_login_script_raw,
 };
 
 /// 系统深色模式（非 Android 目标固定返回 false）
@@ -49,6 +52,59 @@ pub use sys::{
 pub fn system_is_dark() -> bool {
     false
 }
+
+/// 系统安全区像素 (left, top, right, bottom)（非 Android 目标为 0）
+#[cfg(not(target_os = "android"))]
+pub fn system_insets_px() -> (f32, f32, f32, f32) {
+    (0.0, 0.0, 0.0, 0.0)
+}
+
+/// 输入法底部像素（非 Android 目标为 0）
+#[cfg(not(target_os = "android"))]
+pub fn ime_bottom_px() -> f32 {
+    0.0
+}
+
+/// 系统字体缩放（非 Android 目标固定 1.0）
+#[cfg(not(target_os = "android"))]
+pub fn system_font_scale() -> f32 {
+    1.0
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn has_install_permission() -> bool {
+    true
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn request_install_permission() {}
+
+#[cfg(not(target_os = "android"))]
+pub fn notification_permission_applicable() -> bool {
+    false
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn has_notification_permission() -> bool {
+    true
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn request_notification_permission() {}
+
+#[cfg(not(target_os = "android"))]
+pub fn is_ignoring_battery_optimizations() -> bool {
+    true
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn request_ignore_battery_optimizations() {}
+
+#[cfg(not(target_os = "android"))]
+pub fn notify_download(_title: &str, _text: &str, _progress: Option<i32>, _ongoing: bool) {}
+
+#[cfg(not(target_os = "android"))]
+pub fn cancel_download_notification() {}
 
 /// 设置状态栏图标明暗（非 Android 目标无操作）
 #[cfg(not(target_os = "android"))]
