@@ -9506,27 +9506,35 @@ impl App {
         let multi = self.drive_multi;
         let search_query = self.drive_search.trim().to_lowercase();
         let search_active = !search_query.is_empty();
-        let visible_count = d
-            .files
-            .iter()
-            .filter(|f| !search_active || f.name.to_lowercase().contains(&search_query))
-            .count();
         ui.spacing_mut().item_spacing.y = 8.0;
         // 顶部（路径导航 / 批量操作 / 新建与删除确认）固定在滚动区外，不随文件列表滚动
         settings_card(ui, &pal, |ui| {
             ui.horizontal(|ui| {
                 let (bg, fg) = pal.chip[0];
-                pill(ui, &format!("{} 网盘", d.platform.label()), bg, fg);
-                let here = if d.trail.is_empty() { "根目录" } else { d.trail.last().map(|t| t.1.as_str()).unwrap_or("根目录") };
-                ui.add(egui::Label::new(reg(format!("我的网盘 · {}", shorten(here, 30)), 12.5, pal.text2)).truncate());
+                pill(ui, d.platform.label(), bg, fg);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if self.drive_multi && !d.selected.is_empty() {
-                        pill(ui, &format!("已选 {} 项", d.selected.len()), pal.accent_bg, pal.accent);
+                    let search_resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.drive_search)
+                            .hint_text(hint("搜索当前目录…", &pal))
+                            .desired_width(220.0),
+                    );
+                    if search_resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        self.drive_search.clear();
                     }
-                    if search_active {
-                        ui.label(reg(format!("匹配 {} / 共 {} 项", visible_count, d.files.len()), 12.0, pal.accent));
+                    if !self.drive_search.is_empty() {
+                        if button_w(ui, &pal, "清除", Btn::Ghost, 52.0).clicked() {
+                            self.drive_search.clear();
+                        }
+                    }
+                    let q_now = self.drive_search.trim().to_lowercase();
+                    if !q_now.is_empty() {
+                        let matched = d.files.iter().filter(|f| f.name.to_lowercase().contains(&q_now)).count();
+                        pill(ui, &format!("匹配 {} / 共 {} 项", matched, d.files.len()), pal.accent_bg, pal.accent);
                     } else {
                         ui.label(reg(format!("共 {} 项", d.files.len()), 12.0, pal.muted));
+                    }
+                    if self.drive_multi && !d.selected.is_empty() {
+                        pill(ui, &format!("已选 {} 项", d.selected.len()), pal.accent_bg, pal.accent);
                     }
                 });
             });
@@ -9708,31 +9716,6 @@ impl App {
                         sort_cycle = true;
                     }
                 });
-            });
-            // 当前页搜索：仅在当前目录内按名称筛选（不递归子目录）
-            ui.add_space(2.0);
-            ui.horizontal(|ui| {
-                ui.label(reg("搜索当前页", 12.0, pal.muted));
-                let resp = ui.add(
-                    egui::TextEdit::singleline(&mut self.drive_search)
-                        .hint_text(hint("输入文件名或文件夹名筛选当前目录…", &pal))
-                        .desired_width(260.0),
-                );
-                if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    self.drive_search.clear();
-                }
-                if !self.drive_search.is_empty() && button_w(ui, &pal, "清除", Btn::Ghost, 52.0).clicked() {
-                    self.drive_search.clear();
-                }
-                let cur_q = self.drive_search.trim().to_lowercase();
-                if !cur_q.is_empty() {
-                    let matched = d
-                        .files
-                        .iter()
-                        .filter(|f| f.name.to_lowercase().contains(&cur_q))
-                        .count();
-                    pill(ui, &format!("匹配 {} / 共 {} 项", matched, d.files.len()), pal.accent_bg, pal.accent);
-                }
             });
             if !d.error.is_empty() {
                 egui::Frame::new()
