@@ -10142,7 +10142,7 @@ impl App {
                 pill(ui, "正在刷新账号信息…", pal.sky_bg, pal.sky);
             }
             ui.label(reg(
-                "每个平台可登录多个账号；主账号用于列目录 / 转存 / 下载 / 解析；多账号可切换为并列独立展示",
+                "每个平台可登录多个账号；主账号用于列目录 / 转存 / 下载 / 解析；多账号可在「更多」里开启并列展开",
                 11.5,
                 pal.muted,
             ));
@@ -10165,7 +10165,6 @@ impl App {
         let mut drive_open: Option<String> = None;
         let mut modal_open: Option<String> = None;
         let mut modal_account: Option<String> = None;
-        let mut split_toggle: Option<(String, bool)> = None;
         let mut enter_account: Option<(String, String)> = None;
         let mut login_open: Option<String> = None;
         let mut web_cancel = false;
@@ -10216,7 +10215,7 @@ impl App {
                                         .horizontal(|ui| {
                                             let (chip_slot, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
                                             let gap = ui.spacing().item_spacing.x;
-                                            let (reserve, n_btn) = (60.0 + 92.0 + 60.0, 3usize);
+                                            let (reserve, n_btn) = (60.0 + 92.0, 2usize);
                                             let text_w = (ui.available_width() - reserve - gap * n_btn as f32).max(140.0);
                                             let text_col = ui.allocate_ui_with_layout(
                                                 Vec2::new(text_w, 44.0),
@@ -10331,17 +10330,11 @@ impl App {
                                             modal_account = Some(a.id.clone());
                                         }
                                         if button_w(ui, pal, "更多", Btn::Ghost, 60.0)
-                                            .on_hover_text("账号详情：登录信息、多账号、退出登录")
+                                            .on_hover_text("账号详情：登录信息、多账号并列展开、退出登录")
                                             .clicked()
                                         {
                                             modal_open = Some(p.key.to_string());
                                             modal_account = Some(a.id.clone());
-                                        }
-                                        if button_w(ui, pal, "合并", Btn::Ghost, 60.0)
-                                            .on_hover_text("合并展示：恢复为只显示主账号一张卡片")
-                                            .clicked()
-                                        {
-                                            split_toggle = Some((p.key.to_string(), false));
                                         }
                                     });
                                 });
@@ -10387,11 +10380,7 @@ impl App {
                             let (reserve, n_btn) = if web_active {
                                 (84.0 + 112.0, 2)
                             } else if logged {
-                                if accounts.len() > 1 {
-                                    (60.0 + 92.0 + 60.0, 3)
-                                } else {
-                                    (60.0 + 92.0, 2)
-                                }
+                                (60.0 + 92.0, 2)
                             } else {
                                 let mut w = 92.0;
                                 let mut n = 1;
@@ -10540,7 +10529,7 @@ impl App {
                                     pill(ui, "等待网页登录…", pal.accent_bg, pal.accent);
                                 } else if logged {
                                     if button_w(ui, pal, "更多", Btn::Ghost, 60.0)
-                                        .on_hover_text("账号详情：登录信息、多账号、退出登录")
+                                        .on_hover_text("账号详情：登录信息、多账号并列展开、退出登录")
                                         .clicked()
                                     {
                                         modal_open = Some(p.key.to_string());
@@ -10551,19 +10540,6 @@ impl App {
                                         }
                                     } else if button_w(ui, pal, "账号信息", Btn::Soft, 92.0).clicked() {
                                         modal_open = Some(p.key.to_string());
-                                    }
-                                    if accounts.len() > 1 {
-                                        let sb_on = self.pan_login.side_by_side(p.key);
-                                        if button_w(ui, pal, if sb_on { "合并" } else { "并列" }, Btn::Ghost, 60.0)
-                                            .on_hover_text(if sb_on {
-                                                "合并展示：只显示主账号一张卡片（点击恢复）"
-                                            } else {
-                                                "并列独立展示：该平台每个账号各自占一张卡片"
-                                            })
-                                            .clicked()
-                                        {
-                                            split_toggle = Some((p.key.to_string(), !sb_on));
-                                        }
                                     }
                                 } else {
                                     if web_supported || pwd_supported {
@@ -10782,18 +10758,6 @@ impl App {
                 ui.add_space(6.0);
             }
         });
-        if let Some((k, on)) = split_toggle {
-            self.pan_login.set_side_by_side(&k, on);
-            yunx::save_login(&self.pan_login);
-            if on {
-                if !self.pan_info_busy {
-                    self.start_pan_refresh(ctx, None);
-                }
-                self.toast("已开启多账号并列独立展示，每个账号单独占一张卡片", ToastKind::Ok);
-            } else {
-                self.toast("已切换为仅展示主账号卡片", ToastKind::Info);
-            }
-        }
         if let Some((k, id)) = enter_account {
             if self.pan_login.primary_id(&k) != id {
                 if self.pan_login.set_primary(&k, &id) {
@@ -11117,7 +11081,7 @@ impl App {
                 if accounts.len() > 1 {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let on = self.pan_login.side_by_side(&key);
-                        if button_w(ui, &pal, if on { "并列展示：开" } else { "并列展示：关" }, if on { Btn::Soft } else { Btn::Ghost }, 102.0)
+                        if button_w(ui, &pal, if on { "并列展开：开" } else { "并列展开：关" }, if on { Btn::Soft } else { Btn::Ghost }, 102.0)
                             .on_hover_text(if on {
                                 "当前已开启：每个账号在账号页各自占一张独立卡片；点击关闭，恢复只显示主账号卡片"
                             } else {
@@ -11251,7 +11215,7 @@ impl App {
             });
             ui.add_space(4.0);
             ui.label(reg(
-                "凭证只保存在本机；主账号被退出时，同平台剩余账号会自动补成主账号。多账号可在账号列表右上角切换「并列展示」，让每个账号各自独立展示。",
+                "凭证只保存在本机；主账号被退出时，同平台剩余账号会自动补成主账号。多账号可在此界面右上角切换「并列展开」，让每个账号各自独立展示。",
                 11.0,
                 pal.muted,
             ));
