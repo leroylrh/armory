@@ -177,14 +177,11 @@ impl LocalUi {
             .stroke(Stroke::new(1.0_f32, BORDER()))
             .corner_radius(CornerRadius::same(12))
             .inner_margin(Margin::same(14));
-        egui::Window::new("编辑链接")
+        egui::Area::new(egui::Id::new("local_edit_modal"))
             .order(egui::Order::Foreground)
-            .collapsible(false)
-            .resizable(false)
-            .title_bar(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .frame(frame)
             .show(ctx, |ui| {
+                frame.show(ui, |ui| {
                 ui.set_width((width.min(430.0) - 28.0).max(180.0));
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
@@ -231,6 +228,7 @@ impl LocalUi {
                         cancel = true;
                     }
                 });
+                });
             });
         if cancel || backdrop {
             self.editing = None;
@@ -253,21 +251,26 @@ impl LocalUi {
             .stroke(Stroke::new(1.0_f32, BORDER()))
             .corner_radius(CornerRadius::same(12))
             .inner_margin(Margin::same(16));
-        egui::Window::new("卸载应用")
+        egui::Area::new(egui::Id::new("local_uninstall_modal"))
             .order(egui::Order::Foreground)
-            .collapsible(false)
-            .resizable(false)
-            .title_bar(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .frame(frame)
             .show(ctx, |ui| {
+                frame.show(ui, |ui| {
                 ui.set_width((width.min(430.0) - 32.0).max(180.0));
-                ui.label(RichText::new(format!("确定卸载「{}」吗？", name)).size(15.0).strong().color(TEXT()));
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("确定卸载「{}」吗？", name)).size(15.0).strong().color(TEXT()),
+                    )
+                    .wrap(),
+                );
                 ui.add_space(4.0);
-                ui.label(
-                    RichText::new("将打开系统卸载确认窗口，由系统完成卸载。")
-                        .size(12.0)
-                        .color(MUTED()),
+                ui.add(
+                    egui::Label::new(
+                        RichText::new("将打开系统卸载确认窗口，由系统完成卸载。")
+                            .size(12.0)
+                            .color(MUTED()),
+                    )
+                    .wrap(),
                 );
                 ui.add_space(10.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -278,6 +281,7 @@ impl LocalUi {
                     if small_btn(ui, "取消", 2) {
                         cancel = true;
                     }
+                });
                 });
             });
         if cancel || backdrop {

@@ -1615,8 +1615,23 @@ fn bottom_nav_btn(ui: &mut egui::Ui, title: &str, selected: bool, width: f32) ->
         p.rect_filled(rect.shrink2(Vec2::new(4.0, 3.0)), CornerRadius::same(8), TRACK());
     }
     let color = if selected { TEXT() } else { BODY() };
-    let font = egui::FontId::proportional(14.0);
-    let text_w = ui.fonts(|f| f.layout_no_wrap(title.to_string(), font.clone(), color).size().x);
+    // 大字体 / 窄屏下自动缩小字号，避免四个页签文字互相挤压
+    let max_text_w = (width - 14.0).max(24.0);
+    let mut font_size = 14.0_f32;
+    let mut text_w = ui.fonts(|f| {
+        f.layout_no_wrap(title.to_string(), egui::FontId::proportional(font_size), color)
+            .size()
+            .x
+    });
+    if text_w > max_text_w && text_w > 0.0 {
+        font_size = (font_size * max_text_w / text_w).max(9.0);
+        text_w = ui.fonts(|f| {
+            f.layout_no_wrap(title.to_string(), egui::FontId::proportional(font_size), color)
+                .size()
+                .x
+        });
+    }
+    let font = egui::FontId::proportional(font_size);
     p.text(
         rect.center() - Vec2::new(0.0, 2.0),
         egui::Align2::CENTER_CENTER,
@@ -1689,6 +1704,21 @@ pub(crate) fn chip_scroll_row(ui: &mut egui::Ui, items: &[(String, bool)], id: &
 }
 
 /// 模态弹窗半透明遮罩：拦截背景点击并压暗，返回遮罩本身是否被点击（点击空白关闭）
+/// 居中且高度随内容自适应的弹窗（egui Window 默认 420 高会让短弹窗出现大片空白）
+pub(crate) fn centered_modal(
+    ctx: &egui::Context,
+    id: &str,
+    frame: egui::Frame,
+    add: impl FnOnce(&mut egui::Ui),
+) {
+    egui::Area::new(egui::Id::new(id))
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            frame.show(ui, |ui| add(ui));
+        });
+}
+
 pub(crate) fn modal_backdrop(ctx: &egui::Context, id: &str, on_top_of_window: bool) -> bool {
     let rect = ctx.screen_rect();
     let order = if on_top_of_window { egui::Order::Foreground } else { egui::Order::Middle };

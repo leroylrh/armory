@@ -9,7 +9,7 @@ use crate::ui::{
     ACCENT_BG, ACCENT_TEXT, BODY, BORDER, CARD, MUTED, OK, OK_BG, SKY, SKY_BG, TEXT, TRACK, WARN, WARN_BG,
 };
 use armory_core::{download, drive, model, util, video, weblogin, yunx};
-use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
+use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Margin, RichText, Stroke};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -2328,21 +2328,30 @@ impl YunxUi {
         let avail = ui.available_width();
         Self::section_title(ui, "云盘账号");
         let logged_n = self.login.logged_count(&self.plats);
-        ui.horizontal_wrapped(|ui| {
+        let mut refresh_click = false;
+        ui.horizontal(|ui| {
             pill(ui, &format!("已登录 {}/{}", logged_n, self.plats.len()), ACCENT_BG(), ACCENT());
             if self.pan_info_busy {
                 pill(ui, "正在刷新账号信息…", SKY_BG(), SKY());
             }
-            ui.label(
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if small_btn(ui, "刷新", 2) && !self.pan_info_busy {
+                    refresh_click = true;
+                }
+            });
+        });
+        ui.add(
+            egui::Label::new(
                 RichText::new("每个平台可登录多个账号；主账号用于列目录 / 转存 / 下载 / 解析；多账号可在「更多」里开启并列展开")
                     .size(11.5)
                     .color(MUTED()),
-            );
-            if small_btn(ui, "刷新", 2) && !self.pan_info_busy {
-                self.pan_infos.clear();
-                self.start_pan_refresh(ctx, None);
-            }
-        });
+            )
+            .wrap(),
+        );
+        if refresh_click {
+            self.pan_infos.clear();
+            self.start_pan_refresh(ctx, None);
+        }
         ui.add_space(4.0);
 
         let mut toggle: Option<String> = None;
@@ -3274,11 +3283,12 @@ fn drive_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut V
                 let mut act_share = false;
                 let mut act_multi = false;
                 let mut act_del = false;
-                egui::Window::new("更多")
-                    .collapsible(false)
-                    .resizable(false)
-                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                    .show(ctx, |ui| {
+                let more_frame = egui::Frame::new()
+                    .fill(CARD())
+                    .stroke(Stroke::new(1.0_f32, BORDER()))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::same(14));
+                crate::ui::centered_modal(ctx, "yunx_more_modal", more_frame, |ui| {
                         ui.set_min_width(200.0);
                         if f.is_dir && ui.button("进入").clicked() {
                             enter = Some((f.id.clone(), f.name.clone()));
@@ -4020,14 +4030,9 @@ fn modals(&mut self, _ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut Vec<
             .stroke(Stroke::new(1.0_f32, BORDER()))
             .corner_radius(CornerRadius::same(12))
             .inner_margin(Margin::same(16));
-        egui::Window::new("移动到")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .frame(frame)
-            .show(ctx, |ui| {
-                ui.set_width((w - 32.0).max(200.0));
-                let extra = if n_entries > 2 { format!(" 等 {} 项", n_entries) } else { String::new() };
+        crate::ui::centered_modal(ctx, "yunx_move_modal", frame, |ui| {
+            ui.set_width((w - 32.0).max(200.0));
+            let extra = if n_entries > 2 { format!(" 等 {} 项", n_entries) } else { String::new() };
                 ui.label(RichText::new(format!("将 {}{} 移动到：", title, extra)).size(12.0).color(BODY()));
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
@@ -4068,19 +4073,32 @@ fn modals(&mut self, _ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut Vec<
                 } else if dirs.is_empty() {
                     ui.label(RichText::new("当前目录没有子文件夹，可直接移动到此处").size(12.0).color(MUTED()));
                 } else {
-                    for dd in &dirs {
-                        let blocked = self_ids.contains(&dd.id);
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(shorten_chars(&dd.name, 30)).size(12.5).color(if blocked { MUTED() } else { TEXT() }));
-                            if !blocked && small_btn(ui, "进入", 0) {
-                                let mut t = trail.clone();
-                                t.push((dd.id.clone(), dd.name.clone()));
-                                goto = Some(t);
-                            } else if blocked {
-                                pill(ui, "不可选", TRACK(), MUTED());
+                    egui::ScrollArea::vertical()
+                        .id_salt("move_dirs_scroll")
+                        .max_height(240.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            for dd in &dirs {
+                                let blocked = self_ids.contains(&dd.id);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(shorten_chars(&dd.name, 30))
+                                                .size(12.5)
+                                                .color(if blocked { MUTED() } else { TEXT() }),
+                                        )
+                                        .wrap(),
+                                    );
+                                    if !blocked && small_btn(ui, "进入", 0) {
+                                        let mut t = trail.clone();
+                                        t.push((dd.id.clone(), dd.name.clone()));
+                                        goto = Some(t);
+                                    } else if blocked {
+                                        pill(ui, "不可选", TRACK(), MUTED());
+                                    }
+                                });
                             }
                         });
-                    }
                 }
                 let cur_dir = trail.last().map(|t| t.0.clone()).unwrap_or_default();
                 let blocked_here = self_ids.contains(&cur_dir);
@@ -4137,14 +4155,9 @@ fn modals(&mut self, _ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut Vec<
             .stroke(Stroke::new(1.0_f32, BORDER()))
             .corner_radius(CornerRadius::same(12))
             .inner_margin(Margin::same(16));
-        egui::Window::new("分享")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .frame(frame)
-            .show(ctx, |ui| {
-                ui.set_width((w - 32.0).max(200.0));
-                ui.label(RichText::new(format!("分享「{}」", shorten_chars(&name, 24))).size(13.0).strong().color(TEXT()));
+        crate::ui::centered_modal(ctx, "yunx_share_modal", frame, |ui| {
+            ui.set_width((w - 32.0).max(200.0));
+            ui.label(RichText::new(format!("分享「{}」", shorten_chars(&name, 24))).size(13.0).strong().color(TEXT()));
                 ui.add_space(6.0);
                 if busy {
                     ui.horizontal(|ui| {
