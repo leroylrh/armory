@@ -871,6 +871,39 @@ fn apply_fav_changes(applies: &[SyncItem], deletes: &[String]) -> Result<(), Str
     Ok(())
 }
 
+/// 把同步 / 导入的账号信息合并进本地已有账号行（已确认指向同一账号）。
+/// 返回是否有字段发生变化：Cookie 取登录时间较新的那份，其余展示字段以同步内容为准（空值不覆盖本地已有值）。
+fn merge_cookie_account(ex: &mut PanAccount, acct: &PanAccount) -> bool {
+    let mut changed = false;
+    if !acct.nickname.trim().is_empty() && ex.nickname != acct.nickname {
+        ex.nickname = acct.nickname.clone();
+        changed = true;
+    }
+    if ex.remark != acct.remark {
+        ex.remark = acct.remark.clone();
+        changed = true;
+    }
+    if !acct.account.trim().is_empty() && ex.account != acct.account {
+        ex.account = acct.account.clone();
+        changed = true;
+    }
+    if acct.login_at > ex.login_at {
+        if ex.cookie != acct.cookie {
+            ex.cookie = acct.cookie.clone();
+            changed = true;
+        }
+        if ex.login_at != acct.login_at {
+            ex.login_at = acct.login_at;
+            changed = true;
+        }
+        if !acct.via.is_empty() && ex.via != acct.via {
+            ex.via = acct.via.clone();
+            changed = true;
+        }
+    }
+    changed
+}
+
 fn apply_cookie_changes(applies: &[SyncItem], deletes: &[String]) -> Result<(), String> {
     let mut login = read_login_raw();
     let mut dirty = false;
@@ -884,18 +917,11 @@ fn apply_cookie_changes(applies: &[SyncItem], deletes: &[String]) -> Result<(), 
             continue;
         }
         let list = login.accounts.entry(platform.clone()).or_default();
-        if let Some(pos) = list.iter().position(|a| a.cookie == acct.cookie) {
-            let ex = &mut list[pos];
-            ex.nickname = acct.nickname.clone();
-            ex.remark = acct.remark.clone();
-            ex.account = acct.account.clone();
-            if acct.login_at > ex.login_at {
-                ex.login_at = acct.login_at;
+        // 同一账号在不同设备上可能持有不同的会话 Cookie：按账号身份匹配并合并，不能只比 Cookie 完全相同
+        if let Some(pos) = list.iter().position(|a| crate::yunx::account_matches(a, &acct)) {
+            if merge_cookie_account(&mut list[pos], &acct) {
+                dirty = true;
             }
-            if !acct.via.is_empty() {
-                ex.via = acct.via.clone();
-            }
-            dirty = true;
         } else {
             let mut id = acct.id.trim().to_string();
             if id.is_empty() || list.iter().any(|a| a.id == id) {
@@ -2448,18 +2474,12 @@ pub fn import_file(path: &Path, password: &str) -> Result<ImportReport, String> 
                     continue;
                 }
                 let list = login.accounts.entry(platform.clone()).or_default();
-                if let Some(ex) = list.iter_mut().find(|a| a.cookie == acct.cookie) {
-                    if ex.nickname == acct.nickname
-                        && ex.remark == acct.remark
-                        && ex.account == acct.account
-                    {
-                        report.unchanged += 1;
-                    } else {
-                        ex.nickname = acct.nickname;
-                        ex.remark = acct.remark;
-                        ex.account = acct.account;
+                if let Some(ex) = list.iter_mut().find(|a| crate::yunx::account_matches(a, &acct)) {
+                    if merge_cookie_account(ex, &acct) {
                         report.updated += 1;
                         dirty_login = true;
+                    } else {
+                        report.unchanged += 1;
                     }
                 } else {
                     let mut id = acct.id.trim().to_string();
@@ -2868,6 +2888,64 @@ mod tests {
         assert!(crate::komi::load().favorites.is_empty());
 
         // 还原环境变量并清理
+        match orig_appdata {
+            Some(v) => std::env::set_var("APPDATA", v),
+            None => std::env::remove_var("APPDATA"),
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn sync_merges_same_account_with_different_cookie() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let orig_appdata = std::env::var_os("APPDATA");
+        let base = std::env::temp_dir().join(format!(
+            "armory-sync-dedupe-{}",
+            hash_str(&format!("{}", now_ms()))[..10].to_string()
+        ));
+        let dev = base.join("appdata");
+        fs::create_dir_all(&dev).unwrap();
+        std::env::set_var("APPDATA", &dev);
+
+        let mut login = PanLogin::default();
+        login.add_account("quark", "__pus=local-cookie", false, "web", "13800000000");
+        login.update_meta("quark", "quark", "昵称A", "13800000000");
+        login.accounts.get_mut("quark").unwrap()[0].login_at = 10;
+        crate::yunx::save_login(&login);
+
+        // 远端/另一台设备上是同一账号，但会话 Cookie 不同
+        let remote = PanAccount {
+            id: "quark-remote".into(),
+            cookie: "__pus=remote-cookie".into(),
+            nickname: "昵称A".into(),
+            account: "13800000000".into(),
+            login_at: 100,
+            via: "web".into(),
+            ..Default::default()
+        };
+        let it = item(
+            "cookie:quark:remotehash",
+            "cookie",
+            serde_json::json!({ "platform": "quark", "account": remote }),
+            100,
+        );
+        apply_items(&[it], &[], &[], 100).unwrap();
+        let after = crate::yunx::load_login();
+        assert_eq!(after.account_count("quark"), 1, "同一账号不应变成两个账号");
+        assert_eq!(after.get("quark"), "__pus=remote-cookie", "较新的会话 Cookie 应覆盖旧 Cookie");
+
+        // 本地已有重复行时，读取 / 保存也会自动收敛
+        let mut dup = after.clone();
+        dup.accounts.get_mut("quark").unwrap().push(PanAccount {
+            id: "quark-dup".into(),
+            cookie: "__pus=another-cookie".into(),
+            account: "13800000000".into(),
+            login_at: 50,
+            ..Default::default()
+        });
+        crate::yunx::save_login(&dup);
+        assert_eq!(crate::yunx::load_login().account_count("quark"), 1);
+
         match orig_appdata {
             Some(v) => std::env::set_var("APPDATA", v),
             None => std::env::remove_var("APPDATA"),

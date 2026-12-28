@@ -27,6 +27,17 @@ pub enum Probe {
 
 const SCRIPT_123: &str = r#"(function(){try{return String(localStorage.getItem('authorToken')||'');}catch(e){return '';}})()"#;
 
+// 阿里云盘网页端登录态保存在 localStorage（`token` 整段 JSON，含 access_token / refresh_token）
+const SCRIPT_ALIYUN: &str = r#"(function(){try{
+var pick='';
+try{var direct=localStorage.getItem('token');if(direct){var d=JSON.parse(direct);if(d&&d.refresh_token)pick=direct;}}catch(e){}
+if(!pick){for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);if(!k)continue;var s=localStorage.getItem(k);if(!s||s.indexOf('refresh_token')<0)continue;try{var v=JSON.parse(s);if(v&&v.refresh_token){pick=s;break;}}catch(e){}}}
+if(!pick)return '';
+var obj=JSON.parse(pick);
+if(!obj||typeof obj!=='object'||!obj.refresh_token)return '';
+return JSON.stringify(obj);
+}catch(e){return '';}})()"#;
+
 // 迅雷网页端（pan.xunlei.com）生产环境 clientId 为 Xqp0kJBXWhwaTpB6（见 drive::XL_WEB_CLIENT_ID），
 // 登录凭据存于 localStorage：`credentials_<clientId>` 或多账号时的 `credentials_<clientId>@<sub>`，
 // 验证码令牌存于 `captcha_<clientId>`（{token, expires_at}）。
@@ -42,6 +53,21 @@ if(!data||typeof data!=='object'||Array.isArray(data))return '';
 try{var c=JSON.parse(localStorage.getItem('captcha_'+cid)||'{}');if(c&&c.token&&Date.parse(c.expires_at)>Date.now())data.captcha_token=c.token;}catch(e){}
 try{var all=document.cookie.split(';');for(var j=0;j<all.length;j++){var d0=all[j].trim();if(d0.indexOf('deviceid=')!==0)continue;var d=decodeURIComponent(d0.slice(9));data.device_id=(d.indexOf('.')>-1&&d.length>32)?d.split('.')[1].slice(0,32):d;break;}}catch(e){}
 return JSON.stringify(data);
+}catch(e){return '';}})()"#;
+
+// 光鸭云盘网页端采用 OAuth2 localStorage：凭证存于 `credentials_<clientId>`（多账号时带 `@sub`），
+// 值为含 access_token / refresh_token 的 JSON；同时记录设备 ID 于 `swangpan_web_device_id`。
+const SCRIPT_GUANGYA: &str = r#"(function(){try{
+var pick=null,keyUsed='';
+try{var sub=localStorage.getItem('current_sub');if(sub){var kk='credentials_'+'aMe-8VSlkrbQXpUR'+'@'+sub;var ss=localStorage.getItem(kk);if(ss){var vv=JSON.parse(ss);if(vv&&vv.access_token){pick=vv;keyUsed=kk;}}}}catch(e){}
+if(!pick){for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);if(!k||k.indexOf('credentials_')!==0)continue;var s=localStorage.getItem(k);if(!s||s.indexOf('access_token')<0)continue;try{var v=JSON.parse(s);if(v&&v.access_token&&String(v.access_token).length>10){pick=v;keyUsed=k;}}catch(e){}}}
+if(!pick)return '';
+var client='aMe-8VSlkrbQXpUR';
+var rest=keyUsed.slice('credentials_'.length);var at=rest.indexOf('@');if(at>=0)rest=rest.slice(0,at);
+if(rest)client=rest;
+var out={access_token:pick.access_token,refresh_token:pick.refresh_token||'',client_id:client};
+try{var dev=localStorage.getItem('swangpan_web_device_id');if(dev)out.device_id=dev;}catch(e){}
+return JSON.stringify(out);
 }catch(e){return '';}})()"#;
 
 pub fn specs() -> &'static [LoginSpec] {
@@ -75,6 +101,23 @@ pub fn specs() -> &'static [LoginSpec] {
             probe: Probe::Cookies {
                 domains: &["baidu.com"],
                 required: &["BDUSS"],
+                any_of: &[],
+                keep: &[],
+            },
+        },
+        LoginSpec {
+            key: "aliyun",
+            label: "阿里云盘",
+            url: "https://www.alipan.com/",
+            probe: Probe::Script { js: SCRIPT_ALIYUN, parse: parse_aliyun },
+        },
+        LoginSpec {
+            key: "tianyi",
+            label: "天翼云盘",
+            url: "https://cloud.189.cn/web/login.html",
+            probe: Probe::Cookies {
+                domains: &["189.cn"],
+                required: &["COOKIE_LOGIN_USER"],
                 any_of: &[],
                 keep: &[],
             },
@@ -123,6 +166,12 @@ pub fn specs() -> &'static [LoginSpec] {
                 any_of: &[],
                 keep: &[],
             },
+        },
+        LoginSpec {
+            key: "guangya",
+            label: "光鸭云盘",
+            url: "https://www.guangyapan.com/",
+            probe: Probe::Script { js: SCRIPT_GUANGYA, parse: parse_guangya },
         },
         // ---- 视频账号（B 站 / 小红书 / Pixiv）：登录后自动抓取网页 Cookie ----
         LoginSpec {
@@ -181,6 +230,29 @@ fn parse_123(raw: &str) -> Option<String> {
     Some(format!("authorToken={}", token))
 }
 
+/// 阿里云盘：localStorage token JSON（保留含 refresh_token 的对象）；也接受直接粘贴 refresh_token 原文
+fn parse_aliyun(raw: &str) -> Option<String> {
+    let text = json_string(raw).unwrap_or_else(|| raw.trim().to_string());
+    let t = text.trim();
+    if t.is_empty() {
+        return None;
+    }
+    if t.starts_with('{') {
+        let v: serde_json::Value = serde_json::from_str(t).ok()?;
+        let rt = v.get("refresh_token").and_then(|x| x.as_str()).unwrap_or("").trim();
+        if rt.len() < 16 {
+            return None;
+        }
+        Some(v.to_string())
+    } else {
+        let rt = t.trim_start_matches("Bearer ").trim();
+        if rt.len() < 16 || rt.chars().any(|c| c.is_whitespace()) {
+            return None;
+        }
+        Some(serde_json::json!({ "refresh_token": rt }).to_string())
+    }
+}
+
 /// 迅雷云盘：localStorage.credentials_<clientId>（网页版 access/refresh token）
 fn parse_xunlei(raw: &str) -> Option<String> {
     let text = json_string(raw)?;
@@ -207,5 +279,96 @@ fn parse_xunlei(raw: &str) -> Option<String> {
         return None;
     }
     Some(text)
+}
+
+/// 光鸭云盘：localStorage `credentials_<clientId>` 的 OAuth JSON（保留 access_token / refresh_token 等）
+fn parse_guangya(raw: &str) -> Option<String> {
+    let text = json_string(raw)?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let obj = v.as_object()?;
+    let access = obj.get("access_token").and_then(|x| x.as_str()).unwrap_or("").trim();
+    let refresh = obj.get("refresh_token").and_then(|x| x.as_str()).unwrap_or("").trim();
+    if access.len() < 8 && refresh.len() < 8 {
+        return None;
+    }
+    let mut out = serde_json::Map::new();
+    if !access.is_empty() {
+        out.insert("access_token".into(), serde_json::json!(access));
+    }
+    if !refresh.is_empty() {
+        out.insert("refresh_token".into(), serde_json::json!(refresh));
+    }
+    for k in ["device_id", "client_id"] {
+        if let Some(val) = obj.get(k).and_then(|x| x.as_str()).filter(|s| !s.is_empty()) {
+            out.insert(k.into(), serde_json::json!(val));
+        }
+    }
+    Some(serde_json::Value::Object(out).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_123_token() {
+        assert_eq!(
+            parse_123("\"abcdefghijklmnop1234\"").as_deref(),
+            Some("authorToken=abcdefghijklmnop1234")
+        );
+        assert!(parse_123("\"\"").is_none());
+        assert!(parse_123("\"short\"").is_none());
+    }
+
+    #[test]
+    fn parse_xunlei_creds() {
+        let inner = r#"{"access_token":"abcdefghijklmnopqrstuvwxyz123456","refresh_token":"zyxwvutsrqponmlkjihgfedcba654321","sub":"u1"}"#;
+        let raw = serde_json::to_string(inner).unwrap();
+        let out = parse_xunlei(&raw).unwrap();
+        assert!(out.contains("access_token"));
+        assert!(parse_xunlei("\"\"").is_none());
+        let bad = serde_json::to_string(r#"{"access_token":"short"}"#).unwrap();
+        assert!(parse_xunlei(&bad).is_none());
+    }
+
+    #[test]
+    fn xunlei_script_uses_api_client_id() {
+        // 网页端 localStorage 键名必须与接口签名用的 clientId 一致，避免字母顺序写错导致永远读不到凭据
+        assert!(SCRIPT_XUNLEI.contains(&format!("'{}'", crate::drive::XL_WEB_CLIENT_ID)));
+    }
+
+    #[test]
+    fn guangya_login_spec_captures_oauth_credentials() {
+        let spec = spec_for("guangya").expect("光鸭云盘应有网页登录规格");
+        assert!(matches!(spec.probe, Probe::Script { .. }));
+        assert!(SCRIPT_GUANGYA.contains(crate::drive::GY_DEFAULT_CLIENT));
+        let inner = r#"{"access_token":"abcdefgh12345678","refresh_token":"zyxwvuts87654321","device_id":"0123456789abcdef0123456789abcdef","client_id":"aMe-8VSlkrbQXpUR"}"#;
+        let raw = serde_json::to_string(inner).unwrap();
+        let out = parse_guangya(&raw).unwrap();
+        assert!(out.contains("access_token"));
+        assert!(out.contains("refresh_token"));
+        assert!(out.contains("0123456789abcdef0123456789abcdef"));
+        assert!(parse_guangya("\"{}\"").is_none());
+    }
+
+    #[test]
+    fn aliyun_login_spec_parses_token() {
+        let spec = spec_for("aliyun").expect("阿里云盘应有网页登录规格");
+        assert!(matches!(spec.probe, Probe::Script { .. }));
+        let inner = r#"{"access_token":"at","refresh_token":"abcdefghijklmnop1234"}"#;
+        let raw = serde_json::to_string(inner).unwrap();
+        assert!(parse_aliyun(&raw).unwrap().contains("refresh_token"));
+        assert!(parse_aliyun("\"abcdefghijklmnop1234\"").unwrap().contains("refresh_token"));
+        assert!(parse_aliyun("\"short\"").is_none());
+    }
+
+    #[test]
+    fn video_accounts_have_login_specs() {
+        // 视频账号设置页的三个 Cookie 键必须都有网页登录规格，否则「网页登录」按钮会退回手动编辑
+        for key in [crate::video::COOKIE_BILIBILI, crate::video::COOKIE_XHS, crate::video::COOKIE_PIXIV] {
+            let spec = spec_for(key).unwrap_or_else(|| panic!("缺少视频账号登录规格: {}", key));
+            assert!(matches!(spec.probe, Probe::Cookies { .. }), "{} 应使用 Cookie 探测", key);
+        }
+    }
 }
 

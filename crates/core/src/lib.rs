@@ -19,4 +19,4 @@ pub mod weblogin;
 pub mod yunx;
 
 /// 应用版本号（桌面端 `ui::VERSION` 与 Android 端共用）
-pub const VERSION: &str = "1.22.1";
+pub const VERSION: &str = "1.23.0";

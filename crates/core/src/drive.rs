@@ -5,6 +5,7 @@
 
 use crate::yunx::{self, Platform};
 use serde_json::{json, Value};
+use std::io::Read;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const UA_WIN: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -23,6 +24,8 @@ pub struct Entry {
     pub is_dir: bool,
     /// 平台附加令牌：123 的 `S3KeyFlag|Etag|StorageNode`、115 的 pickcode、百度 path、分享 fid_token 等
     pub token: String,
+    /// 最近更新时间（Unix 秒；0 = 平台未返回或无法解析）
+    pub mtime: i64,
 }
 
 #[derive(Clone, Debug)]
@@ -63,21 +66,31 @@ pub fn key_of(p: Platform) -> &'static str {
         Platform::Pan115 => "115",
         Platform::Xunlei => "xunlei",
         Platform::Lanzou => "lanzou",
+        Platform::Aliyun => "aliyun",
+        Platform::Tianyi => "tianyi",
+        Platform::Chengtong => "chengtong",
+        Platform::Webdav => "webdav",
+        Platform::Guangya => "guangya",
         _ => "",
     }
 }
 
-/// 账号 key（quark/uc/baidu/115/123/139/xunlei/lanzou）→ Platform
+/// 账号 key（quark/uc/baidu/115/123/139/xunlei/lanzou/aliyun/tianyi）→ Platform
 pub fn platform_of_key(k: &str) -> Option<Platform> {
     match k {
         "quark" => Some(Platform::Quark),
         "uc" => Some(Platform::Uc),
         "baidu" => Some(Platform::Baidu),
+        "aliyun" => Some(Platform::Aliyun),
+        "tianyi" => Some(Platform::Tianyi),
+        "chengtong" => Some(Platform::Chengtong),
         "115" => Some(Platform::Pan115),
         "123" => Some(Platform::Pan123),
         "139" => Some(Platform::Pan139),
         "xunlei" => Some(Platform::Xunlei),
         "lanzou" => Some(Platform::Lanzou),
+        "guangya" => Some(Platform::Guangya),
+        "webdav" => Some(Platform::Webdav),
         _ => None,
     }
 }
@@ -92,11 +105,22 @@ pub fn is_drive_platform(p: Platform) -> bool {
     !key_of(p).is_empty()
 }
 
-/// 该平台是否支持解析分享链接
+/// 该平台是否支持解析分享链接（WebDAV 无公开分享概念）
 pub fn supports_share(p: Platform) -> bool {
     matches!(
         p,
-        Platform::Quark | Platform::Uc | Platform::Pan123 | Platform::Baidu | Platform::Pan115 | Platform::Xunlei
+        Platform::Quark
+            | Platform::Uc
+            | Platform::Pan123
+            | Platform::Baidu
+            | Platform::Pan115
+            | Platform::Xunlei
+            | Platform::Aliyun
+            | Platform::Pan139
+            | Platform::Lanzou
+            | Platform::Tianyi
+            | Platform::Chengtong
+            | Platform::Guangya
     )
 }
 
@@ -150,54 +174,105 @@ fn civil(secs: i64) -> (i64, u32, u32, u32, u32, u32) {
     (y, m, d, (rem / 3600) as u32, ((rem % 3600) / 60) as u32, (rem % 60) as u32)
 }
 
-/// MD5（纯 Rust，返回 16 字节）
-fn md5(input: &[u8]) -> [u8; 16] {
+fn md5_k() -> &'static [u32; 64] {
+    static K: std::sync::OnceLock<[u32; 64]> = std::sync::OnceLock::new();
+    K.get_or_init(|| {
+        let mut k = [0u32; 64];
+        for (i, item) in k.iter_mut().enumerate() {
+            *item = (((i as f64 + 1.0).sin().abs()) * 4294967296.0) as u32;
+        }
+        k
+    })
+}
+
+fn md5_compress(st: &mut [u32; 4], chunk: &[u8]) {
     const S: [u32; 64] = [
         7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
         4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
     ];
-    let mut k = [0u32; 64];
-    for (i, item) in k.iter_mut().enumerate() {
-        *item = (((i as f64 + 1.0).sin().abs()) * 4294967296.0) as u32;
+    let k = md5_k();
+    let mut m = [0u32; 16];
+    for i in 0..16 {
+        m[i] = u32::from_le_bytes([chunk[i * 4], chunk[i * 4 + 1], chunk[i * 4 + 2], chunk[i * 4 + 3]]);
     }
-    let mut msg = input.to_vec();
-    let bitlen = (input.len() as u64).wrapping_mul(8);
-    msg.push(0x80);
-    while msg.len() % 64 != 56 {
-        msg.push(0);
+    let (mut a, mut b, mut c, mut d) = (st[0], st[1], st[2], st[3]);
+    for i in 0..64 {
+        let (f, g) = match i {
+            0..=15 => ((b & c) | (!b & d), i),
+            16..=31 => ((d & b) | (!d & c), (5 * i + 1) % 16),
+            32..=47 => (b ^ c ^ d, (3 * i + 5) % 16),
+            _ => (c ^ (b | !d), (7 * i) % 16),
+        };
+        let f2 = f.wrapping_add(a).wrapping_add(k[i]).wrapping_add(m[g]);
+        a = d;
+        d = c;
+        c = b;
+        b = b.wrapping_add(f2.rotate_left(S[i]));
     }
-    msg.extend_from_slice(&bitlen.to_le_bytes());
-    let (mut a0, mut b0, mut c0, mut d0) = (0x67452301u32, 0xefcdab89u32, 0x98badcfeu32, 0x10325476u32);
-    for chunk in msg.chunks(64) {
-        let mut m = [0u32; 16];
-        for i in 0..16 {
-            m[i] = u32::from_le_bytes([chunk[i * 4], chunk[i * 4 + 1], chunk[i * 4 + 2], chunk[i * 4 + 3]]);
+    st[0] = st[0].wrapping_add(a);
+    st[1] = st[1].wrapping_add(b);
+    st[2] = st[2].wrapping_add(c);
+    st[3] = st[3].wrapping_add(d);
+}
+
+/// 流式 MD5 上下文（上传大文件时边读边算，不把整文件读进内存）
+struct Md5Ctx {
+    st: [u32; 4],
+    buf: [u8; 64],
+    len: usize,
+    total: u64,
+}
+
+impl Md5Ctx {
+    fn new() -> Self {
+        Md5Ctx { st: [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476], buf: [0; 64], len: 0, total: 0 }
+    }
+
+    fn update(&mut self, mut data: &[u8]) {
+        self.total = self.total.wrapping_add(data.len() as u64);
+        if self.len > 0 {
+            let take = (64 - self.len).min(data.len());
+            self.buf[self.len..self.len + take].copy_from_slice(&data[..take]);
+            self.len += take;
+            data = &data[take..];
+            if self.len == 64 {
+                let b = self.buf;
+                md5_compress(&mut self.st, &b);
+                self.len = 0;
+            }
         }
-        let (mut a, mut b, mut c, mut d) = (a0, b0, c0, d0);
-        for i in 0..64 {
-            let (f, g) = match i {
-                0..=15 => ((b & c) | (!b & d), i),
-                16..=31 => ((d & b) | (!d & c), (5 * i + 1) % 16),
-                32..=47 => (b ^ c ^ d, (3 * i + 5) % 16),
-                _ => (c ^ (b | !d), (7 * i) % 16),
-            };
-            let f2 = f.wrapping_add(a).wrapping_add(k[i]).wrapping_add(m[g]);
-            a = d;
-            d = c;
-            c = b;
-            b = b.wrapping_add(f2.rotate_left(S[i]));
+        while data.len() >= 64 {
+            md5_compress(&mut self.st, &data[..64]);
+            data = &data[64..];
         }
-        a0 = a0.wrapping_add(a);
-        b0 = b0.wrapping_add(b);
-        c0 = c0.wrapping_add(c);
-        d0 = d0.wrapping_add(d);
+        if !data.is_empty() {
+            self.buf[..data.len()].copy_from_slice(data);
+            self.len = data.len();
+        }
     }
-    let mut out = [0u8; 16];
-    out[0..4].copy_from_slice(&a0.to_le_bytes());
-    out[4..8].copy_from_slice(&b0.to_le_bytes());
-    out[8..12].copy_from_slice(&c0.to_le_bytes());
-    out[12..16].copy_from_slice(&d0.to_le_bytes());
-    out
+
+    fn finish(mut self) -> [u8; 16] {
+        let bitlen = self.total.wrapping_mul(8);
+        let mut pad = [0u8; 72];
+        pad[0] = 0x80;
+        let rem = self.len;
+        let n = if rem < 56 { 56 - rem } else { 120 - rem };
+        pad[1..n].iter_mut().for_each(|b| *b = 0);
+        pad[n..n + 8].copy_from_slice(&bitlen.to_le_bytes());
+        self.update(&pad[..n + 8]);
+        let mut out = [0u8; 16];
+        for i in 0..4 {
+            out[i * 4..i * 4 + 4].copy_from_slice(&self.st[i].to_le_bytes());
+        }
+        out
+    }
+}
+
+/// MD5（纯 Rust，返回 16 字节）
+fn md5(input: &[u8]) -> [u8; 16] {
+    let mut c = Md5Ctx::new();
+    c.update(input);
+    c.finish()
 }
 
 fn hex_of(bytes: &[u8]) -> String {
@@ -260,6 +335,113 @@ fn crc32_hex(s: &str) -> String {
         }
     }
     format!("{:x}", !crc)
+}
+
+/// 公历 → 1970-01-01 起的天数（Howard Hinnant days_from_civil 算法）
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+/// 数值时间戳归一化为 Unix 秒：兼容秒 / 毫秒（负数或 0 视为未知）
+fn norm_unix_ts(n: i64) -> i64 {
+    if n <= 0 {
+        0
+    } else if n > 100_000_000_000 {
+        n / 1000
+    } else {
+        n
+    }
+}
+
+/// 解析各平台返回的时间字符串为 Unix 秒：
+/// - 纯数字（秒 / 毫秒）
+/// - `YYYY-MM-DD HH:MM:SS` / `YYYY-MM-DDTHH:MM:SS`（不带时区时按北京时间 UTC+8）
+/// - 带 `Z` 或 `±HH:MM` / `±HHMM` 时区后缀的 ISO 8601
+fn parse_time_str(s: &str) -> i64 {
+    let s = s.trim();
+    if s.is_empty() {
+        return 0;
+    }
+    if let Ok(n) = s.parse::<i64>() {
+        return norm_unix_ts(n);
+    }
+    let b = s.as_bytes();
+    if !s.is_ascii() || b.len() < 10 || b[4] != b'-' || b[7] != b'-' {
+        return 0;
+    }
+    let (Some(y), Some(mo), Some(d)) = (
+        s.get(0..4).and_then(|x| x.parse::<i64>().ok()),
+        s.get(5..7).and_then(|x| x.parse::<i64>().ok()),
+        s.get(8..10).and_then(|x| x.parse::<i64>().ok()),
+    ) else {
+        return 0;
+    };
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || y < 1970 {
+        return 0;
+    }
+    let (mut h, mut mi, mut se) = (0i64, 0i64, 0i64);
+    let rest;
+    if b.len() >= 19 && (b[10] == b' ' || b[10] == b'T' || b[10] == b't') && b[13] == b':' && b[16] == b':' {
+        h = s[11..13].parse().unwrap_or(0);
+        mi = s[14..16].parse().unwrap_or(0);
+        se = s[17..19].parse().unwrap_or(0);
+        rest = &s[19..];
+    } else {
+        rest = &s[10..];
+    }
+    // 时区：默认按北京时间（+08:00）；Z / z 视为 UTC；显式 ±HH:MM / ±HHMM 按偏移换算
+    let mut offset_min: i64 = 8 * 60;
+    let mut r = rest.trim_start();
+    if let Some(tail) = r.strip_prefix('.') {
+        r = tail.trim_start_matches(|c: char| c.is_ascii_digit());
+    }
+    if r.starts_with('Z') || r.starts_with('z') {
+        offset_min = 0;
+    } else if let Some(sign_ch) = r.chars().next().filter(|c| *c == '+' || *c == '-') {
+        let sign = if sign_ch == '-' { -1 } else { 1 };
+        let digits: String = r[1..].chars().take_while(|c| c.is_ascii_digit() || *c == ':').collect();
+        let (oh, om) = if let Some((a, b)) = digits.split_once(':') {
+            (a.parse::<i64>().unwrap_or(0), b.parse::<i64>().unwrap_or(0))
+        } else if digits.len() >= 4 {
+            (digits[0..2].parse().unwrap_or(0), digits[2..4].parse().unwrap_or(0))
+        } else {
+            (digits.parse::<i64>().unwrap_or(0), 0)
+        };
+        offset_min = sign * (oh * 60 + om);
+    }
+    days_from_civil(y, mo, d) * 86400 + h * 3600 + mi * 60 + se - offset_min * 60
+}
+
+/// 把 JSON 字段值统一换算为 Unix 秒（支持数字与字符串）
+fn json_time_secs(v: &Value) -> i64 {
+    if let Some(n) = v.as_i64() {
+        norm_unix_ts(n)
+    } else if let Some(f) = v.as_f64() {
+        norm_unix_ts(f as i64)
+    } else if let Some(s) = v.as_str() {
+        parse_time_str(s)
+    } else {
+        0
+    }
+}
+
+/// 依次尝试条目的多个时间字段，返回第一个可用的 Unix 秒（0 = 未知）
+fn entry_mtime(it: &Value, keys: &[&str]) -> i64 {
+    for k in keys {
+        if let Some(v) = it.get(*k) {
+            let t = json_time_secs(v);
+            if t > 0 {
+                return t;
+            }
+        }
+    }
+    0
 }
 
 fn val_str(v: &Value, keys: &[&str]) -> String {
@@ -495,6 +677,7 @@ fn qk_list(agent: &ureq::Agent, p: Platform, dir: &str) -> Result<Vec<Entry>, St
                 size: val_u64(it, &["size"]),
                 is_dir: it.get("dir").and_then(|x| x.as_bool()).unwrap_or(false),
                 token: String::new(),
+                mtime: entry_mtime(it, &["updated_at", "updatedAt", "created_at"]),
             });
             added += 1;
         }
@@ -840,6 +1023,7 @@ fn share_entry_from(it: &Value) -> Option<Entry> {
         size: val_u64(it, &["size", "file_size"]),
         is_dir,
         token: val_str(it, &["share_fid_token", "fid_token"]),
+        mtime: entry_mtime(it, &["updated_at", "updatedAt", "created_at"]),
     })
 }
 
@@ -998,6 +1182,7 @@ fn p123_entry(it: &Value) -> Option<Entry> {
             val_str(it, &["Etag", "etag"]),
             val_str(it, &["StorageNode", "storageNode"])
         ),
+        mtime: entry_mtime(it, &["UpdateAt", "updateAt", "UpdatedAt", "updatedAt", "CreateAt", "createAt"]),
     })
 }
 
@@ -1470,6 +1655,7 @@ fn baidu_list(agent: &ureq::Agent, cookie: &str, dir: &str) -> Result<Vec<Entry>
                 size: val_u64(it, &["size"]),
                 is_dir,
                 token: path,
+                mtime: entry_mtime(it, &["server_mtime", "server_ctime", "local_mtime"]),
             })
         })
         .collect())
@@ -1712,6 +1898,7 @@ fn baidu_share_list_call(
                 size: val_u64(it, &["size"]),
                 is_dir,
                 token: path,
+                mtime: entry_mtime(it, &["server_mtime", "server_ctime", "local_mtime"]),
             })
         })
         .collect();
@@ -1945,6 +2132,7 @@ fn c139_list(agent: &ureq::Agent, cookie: &str, dir: &str) -> Result<Vec<Entry>,
                     size: val_u64(it, &["size"]),
                     is_dir: val_str(it, &["type"]) == "folder",
                     token: String::new(),
+                    mtime: entry_mtime(it, &["updatedAt", "updateTime", "modifiedTime", "createTime"]),
                 });
             }
         }
@@ -2054,6 +2242,7 @@ fn p115_list(agent: &ureq::Agent, cookie: &str, dir: &str) -> Result<Vec<Entry>,
                 size: if is_dir { 0 } else { val_u64(it, &["s"]) },
                 is_dir,
                 token: val_str(it, &["pc"]),
+                mtime: entry_mtime(it, &["te", "t", "tp"]),
             });
         }
         if n < 100 {
@@ -2211,6 +2400,7 @@ fn p115_share_list(agent: &ureq::Agent, ctx: &mut ShareCtx, dir: &str, cookie: &
                 size: if is_dir { 0 } else { val_u64(it, &["s"]) },
                 is_dir,
                 token: String::new(),
+                mtime: entry_mtime(it, &["te", "t", "tp"]),
             })
         })
         .collect())
@@ -2476,6 +2666,7 @@ fn xl_list(agent: &ureq::Agent, cred: &XlCred, dir: &str) -> Result<Vec<Entry>, 
                 size: val_u64(it, &["size"]),
                 is_dir: val_str(it, &["kind"]) == "drive#folder",
                 token: String::new(),
+                mtime: entry_mtime(it, &["modified_time", "created_time", "updated_at"]),
             });
         }
         page_token = val_str(&d, &["next_page_token"]);
@@ -2585,6 +2776,7 @@ fn xl_share_list(agent: &ureq::Agent, ctx: &mut ShareCtx, dir: &str) -> Result<V
                 size: val_u64(it, &["size"]),
                 is_dir: val_str(it, &["kind"]) == "drive#folder",
                 token: String::new(),
+                mtime: entry_mtime(it, &["modified_time", "created_time", "updated_at"]),
             })
         })
         .collect())
@@ -2724,6 +2916,7 @@ fn lz_list(agent: &ureq::Agent, cookie: &str, dir: &str) -> Result<Vec<Entry>, S
                 size: 0,
                 is_dir: true,
                 token: format!("d:{}", id),
+                mtime: entry_mtime(it, &["addtime", "time", "edit_time"]),
             });
         }
     }
@@ -2749,6 +2942,7 @@ fn lz_list(agent: &ureq::Agent, cookie: &str, dir: &str) -> Result<Vec<Entry>, S
                 size: 0,
                 is_dir: false,
                 token: format!("f:{}", id),
+                mtime: entry_mtime(it, &["addtime", "time"]),
             });
         }
         if added == 0 {
@@ -2801,6 +2995,3294 @@ fn lz_delete(agent: &ureq::Agent, cookie: &str, e: &Entry) -> Result<(), String>
 
 fn lz_douupload_file(agent: &ureq::Agent, cookie: &str, uid: &str, vei: &str, id: &str) -> Result<(), String> {
     lz_doupload(agent, cookie, uid, vei, &[("task", "6"), ("file_id", id)], false).map(|_| ())
+}
+
+// ----------------------------------------------------------------------------
+// 阿里云盘（alipan.com）：网页 localStorage token（refresh_token）接入
+// ----------------------------------------------------------------------------
+#[derive(Clone, Debug)]
+struct AliCred {
+    access: String,
+    refresh: String,
+    drive_id: String,
+    user_id: String,
+    nickname: String,
+}
+
+fn ali_parse_tokens(raw: &str) -> (String, String, String) {
+    let t = raw.trim();
+    if let Ok(v) = serde_json::from_str::<Value>(t) {
+        let rt = val_str(&v, &["refresh_token", "refreshToken"]);
+        let at = val_str(&v, &["access_token", "accessToken"]);
+        let dd = val_str(&v, &["default_drive_id", "defaultDriveId", "drive_id", "driveId"]);
+        if !rt.is_empty() {
+            return (rt, at, dd);
+        }
+    }
+    (t.trim_start_matches("Bearer ").trim().to_string(), String::new(), String::new())
+}
+
+fn ali_refresh(agent: &ureq::Agent, raw: &str) -> Result<AliCred, String> {
+    let (rt, at0, dd0) = ali_parse_tokens(raw);
+    let (access, refresh, drive_resp, user_resp, nick_resp) = if rt.is_empty() {
+        if at0.is_empty() || dd0.is_empty() {
+            return Err("阿里云盘凭证缺少 refresh_token，请重新网页登录".into());
+        }
+        (at0, String::new(), String::new(), String::new(), String::new())
+    } else {
+        let body = json!({ "refresh_token": rt, "grant_type": "refresh_token" }).to_string();
+        let headers = [
+            ("User-Agent".to_string(), UA_WIN.to_string()),
+            ("Content-Type".to_string(), "application/json".to_string()),
+            ("Origin".to_string(), "https://www.alipan.com".to_string()),
+            ("Referer".to_string(), "https://www.alipan.com/".to_string()),
+        ];
+        let (status, txt) = http_raw_any(agent, "POST", "https://auth.alipan.com/v2/account/token", &headers, Some(&body))?;
+        let v: Value = serde_json::from_str(&txt).unwrap_or(Value::Null);
+        let err = val_str(&v, &["message", "error_description", "code"]);
+        let at = val_str(&v, &["access_token", "accessToken"]);
+        if status >= 400 || at.is_empty() {
+            return Err(format!(
+                "阿里云盘刷新令牌失败：{}",
+                if err.is_empty() { txt.chars().take(120).collect::<String>() } else { err }
+            ));
+        }
+        let nrt = val_str(&v, &["refresh_token", "refreshToken"]);
+        (
+            at,
+            if nrt.is_empty() { rt } else { nrt },
+            val_str(&v, &["default_drive_id", "defaultDriveId"]),
+            val_str(&v, &["user_id", "userId"]),
+            val_str(&v, &["nickname", "nick_name", "name"]),
+        )
+    };
+    let mut c = AliCred {
+        access,
+        refresh,
+        drive_id: if drive_resp.is_empty() { dd0 } else { drive_resp },
+        user_id: user_resp,
+        nickname: nick_resp,
+    };
+    if c.drive_id.is_empty() {
+        let u = ali_api(agent, &c, "POST", "https://api.alipan.com/v2/user/get", &json!({}))?;
+        c.drive_id = val_str(&u, &["default_drive_id", "defaultDriveId"]);
+        c.user_id = val_str(&u, &["user_id", "userId"]);
+        c.nickname = val_str(&u, &["nickname", "nick_name", "name"]);
+    }
+    if c.drive_id.is_empty() {
+        return Err("阿里云盘未返回默认盘 drive_id".into());
+    }
+    let stored = json!({
+        "access_token": c.access,
+        "refresh_token": c.refresh,
+        "default_drive_id": c.drive_id,
+        "user_id": c.user_id,
+        "nickname": c.nickname,
+    })
+    .to_string();
+    let _ = yunx::update_credential("aliyun", &stored);
+    Ok(c)
+}
+
+fn ali_api(agent: &ureq::Agent, c: &AliCred, method: &str, url: &str, body: &Value) -> Result<Value, String> {
+    let headers = [
+        ("User-Agent".to_string(), UA_WIN.to_string()),
+        ("Authorization".to_string(), format!("Bearer {}", c.access)),
+        ("Content-Type".to_string(), "application/json".to_string()),
+        ("Origin".to_string(), "https://www.alipan.com".to_string()),
+        ("Referer".to_string(), "https://www.alipan.com/".to_string()),
+        ("X-Canary".to_string(), "client=web,app=adrive,version=v4.1.0".to_string()),
+    ];
+    let body_s = body.to_string();
+    let (status, txt) = http_raw_any(agent, method, url, &headers, Some(&body_s))?;
+    let v: Value = serde_json::from_str(&txt).unwrap_or(Value::Null);
+    let code = val_str(&v, &["code"]);
+    if status >= 400 || !code.is_empty() {
+        let msg = val_str(&v, &["message", "error_description"]);
+        return Err(format!(
+            "阿里云盘接口错误：{}",
+            if msg.is_empty() {
+                if !code.is_empty() { code } else { txt.chars().take(120).collect::<String>() }
+            } else {
+                msg
+            }
+        ));
+    }
+    Ok(v)
+}
+
+fn ali_list(agent: &ureq::Agent, raw: &str, dir: &str) -> Result<Vec<Entry>, String> {
+    let c = ali_refresh(agent, raw)?;
+    let parent = if dir.is_empty() { "root" } else { dir };
+    let mut out = Vec::new();
+    let mut marker = String::new();
+    for _ in 0..100 {
+        let mut body = json!({
+            "drive_id": c.drive_id,
+            "parent_file_id": parent,
+            "limit": 200,
+            "order_by": "name",
+            "order_direction": "ASC",
+            "fields": "*",
+        });
+        if !marker.is_empty() {
+            body["marker"] = json!(marker);
+        }
+        let v = ali_api(agent, &c, "POST", "https://api.alipan.com/v2/file/list", &body)?;
+        let items = v.get("items").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+        for it in &items {
+            let id = val_str(it, &["file_id", "fileId"]);
+            if id.is_empty() {
+                continue;
+            }
+            let is_dir = val_str(it, &["type", "file_type"]) == "folder";
+            let mtime = entry_mtime(it, &["updated_at", "updatedAt", "created_at", "createdAt"]);
+            out.push(Entry {
+                id: id.clone(),
+                parent: parent.to_string(),
+                name: val_str(it, &["name"]),
+                size: it.get("size").and_then(|x| x.as_u64()).unwrap_or(0),
+                is_dir,
+                token: id,
+                mtime,
+            });
+        }
+        let next = val_str(&v, &["next_marker", "nextMarker"]);
+        if next.is_empty() || next == marker || items.is_empty() {
+            break;
+        }
+        marker = next;
+    }
+    Ok(out)
+}
+
+fn ali_dl(agent: &ureq::Agent, raw: &str, e: &Entry) -> Result<DlSpec, String> {
+    let c = ali_refresh(agent, raw)?;
+    let v = ali_api(
+        agent,
+        &c,
+        "POST",
+        "https://api.alipan.com/v2/file/get_download_url",
+        &json!({ "drive_id": c.drive_id, "file_id": e.id, "expire_sec": 14400 }),
+    )?;
+    let url = val_str(&v, &["url"]);
+    if url.is_empty() {
+        return Err("阿里云盘未返回下载直链".into());
+    }
+    Ok(DlSpec {
+        url,
+        headers: vec![
+            ("Referer".into(), "https://www.alipan.com/".into()),
+            ("User-Agent".into(), UA_WIN.into()),
+        ],
+    })
+}
+
+fn ali_mkdir(agent: &ureq::Agent, raw: &str, parent: &str, name: &str) -> Result<(), String> {
+    let c = ali_refresh(agent, raw)?;
+    ali_api(
+        agent,
+        &c,
+        "POST",
+        "https://api.alipan.com/adrive/v2/file/createWithFolders",
+        &json!({
+            "drive_id": c.drive_id,
+            "parent_file_id": if parent.is_empty() { "root" } else { parent },
+            "name": name,
+            "type": "folder",
+            "check_name_mode": "refuse",
+        }),
+    )?;
+    Ok(())
+}
+
+fn ali_rename(agent: &ureq::Agent, raw: &str, e: &Entry, new_name: &str) -> Result<(), String> {
+    let c = ali_refresh(agent, raw)?;
+    ali_api(
+        agent,
+        &c,
+        "POST",
+        "https://api.alipan.com/v3/file/update",
+        &json!({
+            "drive_id": c.drive_id,
+            "file_id": e.id,
+            "name": new_name,
+            "check_name_mode": "refuse",
+        }),
+    )?;
+    Ok(())
+}
+
+fn ali_delete(agent: &ureq::Agent, raw: &str, e: &Entry) -> Result<(), String> {
+    let c = ali_refresh(agent, raw)?;
+    ali_api(
+        agent,
+        &c,
+        "POST",
+        "https://api.alipan.com/v2/recyclebin/trash",
+        &json!({ "drive_id": c.drive_id, "file_id": e.id }),
+    )?;
+    Ok(())
+}
+
+fn ali_move(agent: &ureq::Agent, raw: &str, entries: &[Entry], dest: &str) -> Result<(), String> {
+    let c = ali_refresh(agent, raw)?;
+    let to = if dest.is_empty() { "root" } else { dest };
+    for e in entries {
+        let body = json!({
+            "requests": [{
+                "headers": { "Content-Type": "application/json" },
+                "method": "POST",
+                "id": e.id,
+                "url": "/file/move",
+                "body": {
+                    "drive_id": c.drive_id,
+                    "file_id": e.id,
+                    "to_drive_id": c.drive_id,
+                    "to_parent_file_id": to,
+                },
+            }],
+            "resource": "file",
+        });
+        let v = ali_api(agent, &c, "POST", "https://api.alipan.com/v3/batch", &body)?;
+        if let Some(st) = v.pointer("/responses/0/status").and_then(|x| x.as_u64()) {
+            if st >= 400 {
+                return Err(format!("阿里云盘移动失败（HTTP {}）", st));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn ali_share_canary() -> String {
+    "client=web,app=share,version=v2.3.1".to_string()
+}
+
+/// 解析阿里云盘分享链接：获取 share_token 并列出根目录
+fn ali_share_parse(agent: &ureq::Agent, parsed: &yunx::Parsed) -> Result<(ShareCtx, Vec<Entry>), String> {
+    let sid_re = regex::Regex::new(r"/s/([A-Za-z0-9]+)").unwrap();
+    let share_id = sid_re.captures(&parsed.url).map(|c| c[1].to_string()).unwrap_or_default();
+    if share_id.is_empty() {
+        return Err("不是有效的阿里云盘分享链接（缺少 /s/<id>）".into());
+    }
+    let passcode = parsed.passcode.trim().to_string();
+    let h = vec![
+        hdr("User-Agent", UA_WIN),
+        hdr("Content-Type", "application/json"),
+        hdr("Origin", "https://www.alipan.com"),
+        hdr("Referer", "https://www.alipan.com/"),
+        hdr("X-Canary", &ali_share_canary()),
+    ];
+    let body = if passcode.is_empty() {
+        json!({ "share_id": share_id }).to_string()
+    } else {
+        json!({ "share_id": share_id, "share_pwd": passcode }).to_string()
+    };
+    let (st, txt) = http_raw_any(agent, "POST", "https://api.alipan.com/v2/share_link/get_share_token", &h, Some(&body))?;
+    let v: Value = serde_json::from_str(&txt).unwrap_or(Value::Null);
+    let token = val_str(&v, &["share_token"]);
+    if st >= 400 || token.is_empty() {
+        let msg = val_str(&v, &["message", "error_description", "code"]);
+        return Err(format!(
+            "阿里云盘分享令牌获取失败：{}",
+            if msg.is_empty() { txt.chars().take(120).collect::<String>() } else { msg }
+        ));
+    }
+    let mut ctx = ShareCtx {
+        platform: Platform::Aliyun,
+        url: parsed.url.clone(),
+        pwd_id: share_id,
+        passcode,
+        stoken: token,
+        extra: String::new(),
+    };
+    let files = ali_share_list(agent, &mut ctx, "root")?;
+    Ok((ctx, files))
+}
+
+fn ali_share_list(agent: &ureq::Agent, ctx: &mut ShareCtx, dir: &str) -> Result<Vec<Entry>, String> {
+    let parent = if dir.trim().is_empty() { "root" } else { dir.trim() };
+    let h = vec![
+        hdr("User-Agent", UA_WIN),
+        hdr("Content-Type", "application/json"),
+        hdr("Origin", "https://www.alipan.com"),
+        hdr("Referer", "https://www.alipan.com/"),
+        hdr("X-Canary", &ali_share_canary()),
+        hdr("x-share-token", &ctx.stoken),
+    ];
+    let mut out = Vec::new();
+    let mut marker = String::new();
+    for _ in 0..100 {
+        let mut body = json!({
+            "image_thumbnail_process": "image/resize,w_160/format,jpeg",
+            "image_url_process": "image/resize,w_1920/format,jpeg",
+            "limit": 200,
+            "order_by": "name",
+            "order_direction": "ASC",
+            "parent_file_id": parent,
+            "share_id": ctx.pwd_id,
+            "video_thumbnail_process": "video/snapshot,t_1000,f_jpg,ar_auto,w_300",
+        });
+        if !marker.is_empty() {
+            body["marker"] = json!(marker);
+        }
+        let (st, txt) = http_raw_any(agent, "POST", "https://api.alipan.com/adrive/v3/file/list", &h, Some(&body.to_string()))?;
+        let v: Value = serde_json::from_str(&txt).unwrap_or(Value::Null);
+        let code = val_str(&v, &["code"]);
+        if st >= 400 || !code.is_empty() {
+            let msg = val_str(&v, &["message", "error_description"]);
+            return Err(format!(
+                "阿里云盘分享目录读取失败：{}",
+                if !msg.is_empty() { msg } else if !code.is_empty() { code } else { txt.chars().take(120).collect::<String>() }
+            ));
+        }
+        let items = v.get("items").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+        for it in &items {
+            let id = val_str(it, &["file_id", "fileId"]);
+            if id.is_empty() {
+                continue;
+            }
+            let is_dir = matches!(val_str(it, &["type", "file_type"]).as_str(), "folder" | "dir");
+            let mtime = entry_mtime(it, &["updated_at", "updatedAt", "created_at", "createdAt"]);
+            if ctx.extra.is_empty() {
+                let did = val_str(it, &["drive_id", "driveId"]);
+                if !did.is_empty() {
+                    ctx.extra = did;
+                }
+            }
+            out.push(Entry {
+                id: id.clone(),
+                parent: parent.to_string(),
+                name: val_str(it, &["name"]),
+                size: it.get("size").and_then(|x| x.as_u64()).unwrap_or(0),
+                is_dir,
+                token: id,
+                mtime,
+            });
+        }
+        let next = val_str(&v, &["next_marker", "nextMarker"]);
+        if next.is_empty() || next == marker || items.is_empty() {
+            break;
+        }
+        marker = next;
+    }
+    Ok(out)
+}
+
+fn ali_share_dl(agent: &ureq::Agent, ctx: &ShareCtx, e: &Entry) -> Result<DlSpec, String> {
+    let raw = cookie_of(Platform::Aliyun);
+    if raw.trim().is_empty() {
+        return Err("下载阿里云盘分享文件需先在「账号」页登录阿里云盘".into());
+    }
+    let c = ali_refresh(agent, &raw)?;
+    let drive_id = if ctx.extra.is_empty() { c.drive_id.clone() } else { ctx.extra.clone() };
+    let h = vec![
+        hdr("User-Agent", UA_WIN),
+        hdr("Content-Type", "application/json"),
+        hdr("Origin", "https://www.alipan.com"),
+        hdr("Referer", "https://www.alipan.com/"),
+        hdr("X-Canary", &ali_share_canary()),
+        hdr("Authorization", &format!("Bearer {}", c.access)),
+        hdr("x-share-token", &ctx.stoken),
+    ];
+    let body = json!({
+        "drive_id": drive_id,
+        "file_id": e.id,
+        "expire_sec": 14400,
+        "share_id": ctx.pwd_id,
+    })
+    .to_string();
+    let (st, txt) = http_raw_any(agent, "POST", "https://api.alipan.com/v2/file/get_share_link_download_url", &h, Some(&body))?;
+    let v: Value = serde_json::from_str(&txt).unwrap_or(Value::Null);
+    let url = val_str(&v, &["download_url", "downloadUrl", "url"]);
+    if st >= 400 || url.is_empty() {
+        let msg = val_str(&v, &["message", "error_description", "code"]);
+        return Err(format!(
+            "阿里云盘分享文件取直链失败：{}",
+            if msg.is_empty() { txt.chars().take(120).collect::<String>() } else { msg }
+        ));
+    }
+    Ok(DlSpec {
+        url,
+        headers: vec![hdr("User-Agent", UA_WIN), hdr("Referer", "https://www.alipan.com/")],
+    })
+}
+
+fn ali_share_save(_ctx: &ShareCtx, _entries: &[Entry], _to_dir: &str) -> Result<(), String> {
+    Err("阿里云盘分享转存暂未接入，可直接下载或登录后手动转存".into())
+}
+
+fn ali_account_info(agent: &ureq::Agent, cred: &str) -> AccountInfo {
+    match ali_refresh(agent, cred) {
+        Ok(mut c) => {
+            if c.nickname.is_empty() || c.user_id.is_empty() {
+                if let Ok(u) = ali_api(agent, &c, "POST", "https://api.alipan.com/v2/user/get", &json!({})) {
+                    let uid = val_str(&u, &["user_id", "userId"]);
+                    let nick = val_str(&u, &["nickname", "nick_name", "name"]);
+                    if !uid.is_empty() {
+                        c.user_id = uid;
+                    }
+                    if !nick.is_empty() {
+                        c.nickname = nick;
+                    }
+                }
+            }
+            AccountInfo {
+                valid: Some(true),
+                nickname: if c.nickname.is_empty() { "阿里云盘用户".into() } else { c.nickname },
+                account: c.user_id,
+                used: None,
+                total: None,
+                err: String::new(),
+            }
+        }
+        Err(e) => AccountInfo { valid: Some(false), err: e, ..Default::default() },
+    }
+}
+
+// ----------------------------------------------------------------------------
+// 天翼云盘（cloud.189.cn）：网页 Cookie 接入
+// ----------------------------------------------------------------------------
+fn ty_headers(cookie: &str) -> Vec<(String, String)> {
+    vec![
+        ("User-Agent".to_string(), UA_WIN.to_string()),
+        ("Referer".to_string(), "https://cloud.189.cn/".to_string()),
+        ("Accept".to_string(), "application/json;charset=UTF-8".to_string()),
+        ("Cookie".to_string(), cookie.to_string()),
+    ]
+}
+
+fn ty_api(
+    agent: &ureq::Agent,
+    cookie: &str,
+    method: &str,
+    url: &str,
+    form: Option<&[(String, String)]>,
+) -> Result<Value, String> {
+    let mut full = url.to_string();
+    let body = form.map(|f| {
+        f.iter()
+            .map(|(k, v)| format!("{}={}", enc(k), enc(v)))
+            .collect::<Vec<_>>()
+            .join("&")
+    });
+    if method == "GET" {
+        full.push_str(if full.contains('?') { "&noCache=" } else { "?noCache=" });
+        full.push_str(&now_ms().to_string());
+    }
+    let mut headers = ty_headers(cookie);
+    if body.is_some() {
+        headers.push(("Content-Type".to_string(), "application/x-www-form-urlencoded; charset=UTF-8".to_string()));
+    }
+    let (status, txt) = http_raw_any(agent, method, &full, &headers, body.as_deref())?;
+    let v: Value = serde_json::from_str(&txt).unwrap_or(Value::Null);
+    let err_raw = val_str(&v, &["errorCode", "error_code", "code"]);
+    let err_code = if err_raw == "0" { String::new() } else { err_raw };
+    let res_code = v.get("res_code").map(|x| x.as_i64().unwrap_or_else(|| x.as_str().and_then(|s| s.parse().ok()).unwrap_or(0))).unwrap_or(0);
+    if status >= 400 || !err_code.is_empty() || res_code != 0 {
+        let msg = val_str(&v, &["errorMessage", "res_message", "message", "msg"]);
+        return Err(format!(
+            "天翼云盘接口错误：{}",
+            if msg.is_empty() {
+                if !err_code.is_empty() { err_code } else { format!("HTTP {} {}", status, txt.chars().take(100).collect::<String>()) }
+            } else {
+                msg
+            }
+        ));
+    }
+    Ok(v)
+}
+
+fn ty_list(agent: &ureq::Agent, cookie: &str, dir: &str) -> Result<Vec<Entry>, String> {
+    let folder = if dir.is_empty() { "-11" } else { dir };
+    let mut out = Vec::new();
+    let mut page = 1u32;
+    loop {
+        let url = format!(
+            "https://cloud.189.cn/api/open/file/listFiles.action?pageSize=60&pageNum={}&mediaType=0&folderId={}&iconOption=5&orderBy=lastOpTime&descending=false",
+            page,
+            enc(folder)
+        );
+        let v = ty_api(agent, cookie, "GET", &url, None)?;
+        let ao = v.get("fileListAO").cloned().unwrap_or(Value::Null);
+        let folders = ao.get("folderList").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+        let files = ao.get("fileList").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+        if folders.is_empty() && files.is_empty() {
+            break;
+        }
+        let n = folders.len() + files.len();
+        for it in &folders {
+            let id = val_str(it, &["id"]);
+            if id.is_empty() {
+                continue;
+            }
+            out.push(Entry {
+                id,
+                parent: folder.to_string(),
+                name: val_str(it, &["name"]),
+                size: 0,
+                is_dir: true,
+                token: String::new(),
+                mtime: entry_mtime(it, &["lastOpTime", "lastModifyTime", "createTime"]),
+            });
+        }
+        for it in &files {
+            let id = val_str(it, &["id"]);
+            if id.is_empty() {
+                continue;
+            }
+            out.push(Entry {
+                id,
+                parent: folder.to_string(),
+                name: val_str(it, &["name"]),
+                size: it.get("size").and_then(|x| x.as_u64()).unwrap_or(0),
+                is_dir: false,
+                token: String::new(),
+                mtime: entry_mtime(it, &["lastOpTime", "lastModifyTime", "createTime"]),
+            });
+        }
+        if n < 60 || page >= 200 {
+            break;
+        }
+        page += 1;
+    }
+    Ok(out)
+}
+
+fn ty_dl(agent: &ureq::Agent, cookie: &str, e: &Entry) -> Result<DlSpec, String> {
+    let url = format!("https://cloud.189.cn/api/portal/getFileInfo.action?fileId={}", enc(&e.id));
+    let v = ty_api(agent, cookie, "GET", &url, None)?;
+    let mut u = val_str(&v, &["fileDownloadUrl", "downloadUrl"]);
+    if u.is_empty() {
+        return Err("天翼云盘未返回下载直链".into());
+    }
+    if u.starts_with("//") {
+        u = format!("https:{}", u);
+    } else if u.starts_with("http://") {
+        u = format!("https://{}", &u[7..]);
+    }
+    Ok(DlSpec {
+        url: u,
+        headers: vec![
+            ("Cookie".into(), cookie.to_string()),
+            ("Referer".into(), "https://cloud.189.cn/".into()),
+            ("User-Agent".into(), UA_WIN.into()),
+        ],
+    })
+}
+
+fn ty_mkdir(agent: &ureq::Agent, cookie: &str, parent: &str, name: &str) -> Result<(), String> {
+    let form = vec![
+        ("parentFolderId".to_string(), if parent.is_empty() { "-11".to_string() } else { parent.to_string() }),
+        ("folderName".to_string(), name.to_string()),
+    ];
+    ty_api(agent, cookie, "POST", "https://cloud.189.cn/api/open/file/createFolder.action", Some(&form))?;
+    Ok(())
+}
+
+fn ty_rename(agent: &ureq::Agent, cookie: &str, e: &Entry, new_name: &str) -> Result<(), String> {
+    let (url, id_key, name_key) = if e.is_dir {
+        ("https://cloud.189.cn/api/open/file/renameFolder.action", "folderId", "destFolderName")
+    } else {
+        ("https://cloud.189.cn/api/open/file/renameFile.action", "fileId", "destFileName")
+    };
+    let form = vec![(id_key.to_string(), e.id.clone()), (name_key.to_string(), new_name.to_string())];
+    ty_api(agent, cookie, "POST", url, Some(&form))?;
+    Ok(())
+}
+
+fn ty_batch(agent: &ureq::Agent, cookie: &str, kind: &str, target: &str, entries: &[Entry]) -> Result<(), String> {
+    let infos: Vec<Value> = entries
+        .iter()
+        .map(|e| json!({ "fileId": e.id, "fileName": e.name, "isFolder": if e.is_dir { 1 } else { 0 } }))
+        .collect();
+    let form = vec![
+        ("type".to_string(), kind.to_string()),
+        ("targetFolderId".to_string(), target.to_string()),
+        ("taskInfos".to_string(), Value::Array(infos).to_string()),
+    ];
+    ty_api(agent, cookie, "POST", "https://cloud.189.cn/api/open/batch/createBatchTask.action", Some(&form))?;
+    Ok(())
+}
+
+fn ty_account_info(agent: &ureq::Agent, cookie: &str) -> AccountInfo {
+    let mut info = AccountInfo { valid: Some(false), ..Default::default() };
+    match ty_api(agent, cookie, "GET", "https://cloud.189.cn/api/portal/getUserSizeInfo.action", None) {
+        Ok(v) => {
+            info.valid = Some(true);
+            let base = v.get("userSizeInfo").cloned().unwrap_or(v);
+            let cap = base.get("cloudCapacityInfo").cloned().unwrap_or(Value::Null);
+            let used = val_u64(&cap, &["usedSize"]).max(val_u64(&base, &["usedSize"]));
+            let total = val_u64(&cap, &["totalSize"]).max(val_u64(&base, &["totalSize"]));
+            if used > 0 || total > 0 {
+                info.used = Some(used);
+                info.total = Some(total);
+            }
+            let nick = val_str(&base, &["nickName", "nickname", "userName", "name"]);
+            info.nickname = if nick.is_empty() { "天翼云盘用户".into() } else { nick };
+            let acct = val_str(&base, &["loginName", "mobile", "account"]);
+            info.account = acct;
+            info.err.clear();
+        }
+        Err(e) => {
+            info.valid = Some(false);
+            info.err = e;
+        }
+    }
+    info
+}
+
+// ----------------------------------------------------------------------------
+// 城通网盘（ctfile.com）：开放接口 session token 接入（REST v1 public API）
+// ----------------------------------------------------------------------------
+fn ct_code(v: &Value) -> i64 {
+    v.get("code")
+        .map(|x| x.as_i64().unwrap_or_else(|| x.as_str().and_then(|s| s.parse().ok()).unwrap_or(0)))
+        .unwrap_or(0)
+}
+
+fn ct_session(cred: &str) -> String {
+    let t = cred.trim();
+    if t.starts_with('{') {
+        if let Ok(v) = serde_json::from_str::<Value>(t) {
+            let s = val_str(&v, &["session", "token", "login_key", "session_token"]);
+            if !s.is_empty() {
+                return s.trim().trim_start_matches("Bearer ").trim().to_string();
+            }
+        }
+    }
+    let mut s = t;
+    if let Some(pos) = s.find("session=") {
+        s = s[pos + "session=".len()..].split('&').next().unwrap_or("");
+    }
+    s.trim().trim_matches('"').trim_start_matches("Bearer ").trim().to_string()
+}
+
+fn ct_post(agent: &ureq::Agent, path: &str, body: Value) -> Result<Value, String> {
+    let url = format!("https://rest.ctfile.com{}", path);
+    let headers = [
+        ("User-Agent".to_string(), UA_WIN.to_string()),
+        ("Content-Type".to_string(), "application/json".to_string()),
+        ("Accept".to_string(), "application/json".to_string()),
+        ("Origin".to_string(), "https://www.ctfile.com".to_string()),
+        ("Referer".to_string(), "https://www.ctfile.com/".to_string()),
+    ];
+    let body_s = body.to_string();
+    let (status, txt) = http_raw_any(agent, "POST", &url, &headers, Some(&body_s))?;
+    let v: Value = serde_json::from_str(&txt).unwrap_or(Value::Null);
+    let code = ct_code(&v);
+    if status >= 400 || code != 200 {
+        let msg = val_str(&v, &["message", "msg"]);
+        let err = if status == 401 || code == 401 {
+            "城通网盘登录凭证无效或已过期（session 有效期约 3 天），请重新登录或在官网「开放接口登录密钥管理」重新生成密钥".to_string()
+        } else if !msg.is_empty() {
+            format!("城通网盘接口错误：{}", msg.chars().take(160).collect::<String>())
+        } else if txt.trim().is_empty() {
+            format!("城通网盘接口错误（HTTP {}）", status)
+        } else {
+            format!("城通网盘接口返回异常：{}", txt.chars().take(110).collect::<String>())
+        };
+        return Err(err);
+    }
+    Ok(v)
+}
+
+/// 城通 key（d123 文件夹 / f456 文件）→ 接口参数里的纯数字 ID（根目录 d0 → 0）
+fn ct_plain_id(key: &str) -> String {
+    let k = key.trim();
+    if k.is_empty() {
+        return "0".to_string();
+    }
+    let mut ch = k.chars();
+    let first = ch.next().unwrap_or(' ');
+    if (first == 'd' || first == 'D' || first == 'f' || first == 'F') && !ch.as_str().is_empty() {
+        ch.as_str().to_string()
+    } else {
+        k.to_string()
+    }
+}
+
+fn ct_list(agent: &ureq::Agent, cred: &str, dir: &str) -> Result<Vec<Entry>, String> {
+    let sess = ct_session(cred);
+    if sess.is_empty() {
+        return Err("还没有填写城通网盘 session 凭证".into());
+    }
+    let folder = if dir.trim().is_empty() { "d0" } else { dir.trim() };
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut start = 0u32;
+    for _ in 0..200 {
+        let v = ct_post(
+            agent,
+            "/v1/public/file/list",
+            json!({
+                "session": sess,
+                "folder_id": folder,
+                "orderby": "az",
+                "start": start.to_string(),
+                "filter": "null",
+            }),
+        )?;
+        let results = v.get("results").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+        if results.is_empty() {
+            break;
+        }
+        let n = results.len();
+        let mut added = 0;
+        for it in &results {
+            let mut key = val_str(it, &["key", "id"]);
+            if key.is_empty() {
+                continue;
+            }
+            if !key.starts_with('d') && !key.starts_with('f') {
+                let is_folder = val_str(it, &["icon"]) == "folder";
+                key = format!("{}{}", if is_folder { "d" } else { "f" }, key);
+            }
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            added += 1;
+            let is_dir = key.starts_with('d') || val_str(it, &["icon"]) == "folder";
+            out.push(Entry {
+                id: key.clone(),
+                parent: folder.to_string(),
+                name: val_str(it, &["name"]),
+                size: it.get("size").and_then(|x| x.as_u64()).unwrap_or(0),
+                is_dir,
+                token: key,
+                mtime: entry_mtime(it, &["date", "add_time", "lastOpTime"]),
+            });
+        }
+        if added == 0 {
+            break;
+        }
+        start = start.saturating_add(n as u32);
+    }
+    Ok(out)
+}
+
+fn ct_dl(agent: &ureq::Agent, cred: &str, e: &Entry) -> Result<DlSpec, String> {
+    let sess = ct_session(cred);
+    if sess.is_empty() {
+        return Err("还没有填写城通网盘 session 凭证".into());
+    }
+    let v = ct_post(
+        agent,
+        "/v1/public/file/fetch_url",
+        json!({ "session": sess, "file_id": ct_plain_id(&e.id) }),
+    )?;
+    let mut url = val_str(&v, &["download_url", "url"]);
+    if url.is_empty() {
+        // 部分账号/版本可能只返回 drlink，退回备用字段
+        url = val_str(&v, &["drlink"]);
+    }
+    if url.is_empty() {
+        return Err("城通网盘未返回下载地址（普通账号下载速度可能受限）".into());
+    }
+    if url.starts_with("//") {
+        url = format!("https:{}", url);
+    }
+    Ok(DlSpec {
+        url,
+        headers: vec![
+            ("User-Agent".into(), UA_WIN.into()),
+            ("Referer".into(), "https://www.ctfile.com/".into()),
+        ],
+    })
+}
+
+fn ct_mkdir(agent: &ureq::Agent, cred: &str, parent: &str, name: &str) -> Result<(), String> {
+    let sess = ct_session(cred);
+    if sess.is_empty() {
+        return Err("还没有填写城通网盘 session 凭证".into());
+    }
+    ct_post(
+        agent,
+        "/v1/public/folder/create",
+        json!({ "session": sess, "name": name, "folder_id": ct_plain_id(parent) }),
+    )?;
+    Ok(())
+}
+
+fn ct_rename(agent: &ureq::Agent, cred: &str, e: &Entry, new_name: &str) -> Result<(), String> {
+    let sess = ct_session(cred);
+    if sess.is_empty() {
+        return Err("还没有填写城通网盘 session 凭证".into());
+    }
+    let id = ct_plain_id(&e.id);
+    if e.is_dir {
+        ct_post(
+            agent,
+            "/v1/public/folder/modify_meta",
+            json!({ "session": sess, "folder_id": id, "name": new_name, "is_rename": true }),
+        )?;
+    } else {
+        ct_post(
+            agent,
+            "/v1/public/file/modify_meta",
+            json!({ "session": sess, "file_id": id, "name": new_name }),
+        )?;
+    }
+    Ok(())
+}
+
+fn ct_delete(agent: &ureq::Agent, cred: &str, e: &Entry) -> Result<(), String> {
+    let sess = ct_session(cred);
+    if sess.is_empty() {
+        return Err("还没有填写城通网盘 session 凭证".into());
+    }
+    ct_post(
+        agent,
+        "/v1/public/file/delete",
+        json!({ "session": sess, "ids": e.id }),
+    )?;
+    Ok(())
+}
+
+fn ct_move(agent: &ureq::Agent, cred: &str, entries: &[Entry], dest: &str) -> Result<(), String> {
+    let sess = ct_session(cred);
+    if sess.is_empty() {
+        return Err("还没有填写城通网盘 session 凭证".into());
+    }
+    let ids = entries.iter().map(|e| e.id.clone()).collect::<Vec<_>>().join(",");
+    ct_post(
+        agent,
+        "/v1/public/file/move",
+        json!({ "session": sess, "ids": ids, "folder_id": ct_plain_id(dest) }),
+    )?;
+    Ok(())
+}
+
+fn ct_account_info(agent: &ureq::Agent, cred: &str) -> AccountInfo {
+    let sess = ct_session(cred);
+    if sess.is_empty() {
+        return AccountInfo { valid: Some(false), err: "城通网盘凭证为空".into(), ..Default::default() };
+    }
+    match ct_post(agent, "/v1/user/info/profile", json!({ "session": sess })) {
+        Ok(v) => {
+            let mut info = AccountInfo { valid: Some(true), ..Default::default() };
+            let nick = val_str(&v, &["nick_name", "username"]);
+            let uname = val_str(&v, &["username"]);
+            let uid = val_str(&v, &["userid"]);
+            info.nickname = if nick.is_empty() { "城通网盘用户".into() } else { nick };
+            info.account = if uname.is_empty() { uid } else { uname };
+            if let Ok(q) = ct_post(agent, "/v1/user/info/quota", json!({ "session": sess })) {
+                let total = val_u64(&q, &["max_storage"]) + val_u64(&q, &["max_private_storage"]);
+                let used = val_u64(&q, &["space_used"]) + val_u64(&q, &["private_space_used"]);
+                if total > 0 {
+                    info.total = Some(total);
+                    info.used = Some(used);
+                }
+            }
+            info
+        }
+        Err(e) => AccountInfo { valid: Some(false), err: e, ..Default::default() },
+    }
+}
+
+// ----------------------------------------------------------------------------
+// 光鸭云盘（开放 API：access_token / refresh_token，自动刷新并回写）
+// ----------------------------------------------------------------------------
+const GY_ACCOUNT_BASE: &str = "https://account.guangyapan.com";
+const GY_API_BASE: &str = "https://api.guangyapan.com";
+pub(crate) const GY_DEFAULT_CLIENT: &str = "aMe-8VSlkrbQXpUR";
+
+#[derive(Clone)]
+struct GyCred {
+    access: String,
+    refresh: String,
+    device: String,
+    client: String,
+}
+
+fn gy_device_id() -> String {
+    let path = crate::util::appdata_dir().join("guangya_device.txt");
+    if let Ok(s) = std::fs::read_to_string(&path) {
+        let t = s.trim().to_lowercase();
+        if t.len() == 32 && t.chars().all(|c| c.is_ascii_hexdigit()) {
+            return t;
+        }
+    }
+    let seed = format!("{}-{}-{}", now_secs(), now_ms(), std::process::id());
+    let a = md5_hex(&format!("guangya-{}", seed));
+    let b = md5_hex(&format!("guangya-b-{}", seed));
+    let u = format!("{}{}", &a[..16], &b[..16]);
+    let _ = std::fs::write(&path, &u);
+    u
+}
+
+fn gy_cookie_val(raw: &str, keys: &[&str]) -> String {
+    for part in raw.split(';') {
+        if let Some((k, v)) = part.split_once('=') {
+            if keys.iter().any(|x| x.eq_ignore_ascii_case(k.trim())) {
+                let val = v.trim().trim_matches('"').trim_start_matches("Bearer ").trim();
+                if !val.is_empty() {
+                    return val.to_string();
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+fn gy_parse(raw: &str) -> GyCred {
+    let t = raw.trim();
+    let mut c = GyCred {
+        access: String::new(),
+        refresh: String::new(),
+        device: String::new(),
+        client: String::new(),
+    };
+    if t.starts_with('{') {
+        if let Ok(v) = serde_json::from_str::<Value>(t) {
+            c.access = val_str(&v, &["access_token", "accessToken", "token"]);
+            c.refresh = val_str(&v, &["refresh_token", "refreshToken"]);
+            c.device = val_str(&v, &["device_id", "deviceId", "did"]);
+            c.client = val_str(&v, &["client_id", "clientId"]);
+        }
+    } else if !t.is_empty() && t.contains('=') {
+        c.access = gy_cookie_val(t, &["access_token", "accessToken", "token"]);
+        c.refresh = gy_cookie_val(t, &["refresh_token", "refreshToken"]);
+        c.device = gy_cookie_val(t, &["device_id", "deviceId"]);
+        c.client = gy_cookie_val(t, &["client_id", "clientId"]);
+    }
+    if c.access.is_empty() && c.refresh.is_empty() && !t.is_empty() && !t.starts_with('{') {
+        c.access = t.trim_start_matches("Bearer ").trim().to_string();
+    }
+    c.access = c.access.trim_start_matches("Bearer ").trim().to_string();
+    c.device = c.device.trim().to_lowercase();
+    if c.device.len() != 32 || !c.device.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        c.device = gy_device_id();
+    }
+    if c.client.trim().is_empty() {
+        c.client = GY_DEFAULT_CLIENT.to_string();
+    }
+    c
+}
+
+fn gy_cred_json(c: &GyCred, include_refresh: bool) -> String {
+    let mut obj = json!({
+        "access_token": c.access,
+        "device_id": c.device,
+        "client_id": c.client,
+    });
+    if include_refresh && !c.refresh.is_empty() {
+        obj["refresh_token"] = json!(c.refresh);
+    }
+    obj.to_string()
+}
+
+fn gy_account_headers(c: &GyCred, with_auth: bool) -> Vec<(String, String)> {
+    let mut h = vec![
+        hdr("Accept", "application/json, text/plain, */*"),
+        hdr("Content-Type", "application/json"),
+        hdr("Origin", "https://www.guangyapan.com"),
+        hdr("Referer", "https://www.guangyapan.com/"),
+        hdr("User-Agent", UA_WIN),
+        hdr("X-Device-Model", "chrome%2F147.0.0.0"),
+        hdr("X-Device-Name", "PC-Chrome"),
+        hdr("X-Device-Sign", &format!("wdi10.{}xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", c.device)),
+        hdr("X-Net-Work-Type", "NONE"),
+        hdr("X-OS-Version", "MacIntel"),
+        hdr("X-Platform-Version", "1"),
+        hdr("X-Protocol-Version", "301"),
+        hdr("X-Provider-Name", "NONE"),
+        hdr("X-SDK-Version", "9.0.2"),
+        hdr("X-Client-Id", &c.client),
+        hdr("X-Client-Version", "0.0.1"),
+        hdr("X-Device-Id", &c.device),
+    ];
+    if with_auth {
+        h.push(hdr("Authorization", &format!("Bearer {}", c.access)));
+    }
+    h
+}
+
+fn gy_api_headers(c: &GyCred) -> Vec<(String, String)> {
+    vec![
+        hdr("Accept", "application/json, text/plain, */*"),
+        hdr("Content-Type", "application/json"),
+        hdr("Origin", "https://www.guangyapan.com"),
+        hdr("Referer", "https://www.guangyapan.com/"),
+        hdr("User-Agent", UA_WIN),
+        hdr("Did", &c.device),
+        hdr("Dt", "4"),
+        hdr("Authorization", &format!("Bearer {}", c.access)),
+    ]
+}
+
+fn gy_refresh_cred(agent: &ureq::Agent, c: &GyCred) -> Result<GyCred, String> {
+    if c.refresh.trim().is_empty() {
+        return Err("光鸭云盘凭证缺少 refresh_token，请重新粘贴账号 JSON（需含 access_token 或 refresh_token）".into());
+    }
+    let body = json!({
+        "client_id": c.client,
+        "grant_type": "refresh_token",
+        "refresh_token": c.refresh,
+    })
+    .to_string();
+    let (st, txt) = http_raw_any(
+        agent,
+        "POST",
+        &format!("{}/v1/auth/token", GY_ACCOUNT_BASE),
+        &gy_account_headers(c, false),
+        Some(&body),
+    )?;
+    let v: Value = serde_json::from_str(&txt).unwrap_or(Value::Null);
+    let at = val_str(&v, &["access_token", "accessToken"]);
+    if st >= 400 || at.is_empty() {
+        let msg = val_str(&v, &["error_description", "error", "msg"]);
+        return Err(format!(
+            "光鸭云盘刷新令牌失败：{}",
+            if msg.is_empty() { txt.chars().take(120).collect::<String>() } else { msg }
+        ));
+    }
+    let mut nc = c.clone();
+    nc.access = at;
+    let nrt = val_str(&v, &["refresh_token", "refreshToken"]);
+    if !nrt.is_empty() {
+        nc.refresh = nrt;
+    }
+    let _ = yunx::update_credential("guangya", &gy_cred_json(&nc, true));
+    Ok(nc)
+}
+
+fn gy_ensure(agent: &ureq::Agent, raw: &str) -> Result<GyCred, String> {
+    let c = gy_parse(raw);
+    if c.access.is_empty() {
+        if c.refresh.is_empty() {
+            return Err("光鸭云盘凭证为空：请粘贴账号 JSON（含 access_token / refresh_token）".into());
+        }
+        return gy_refresh_cred(agent, &c);
+    }
+    Ok(c)
+}
+
+fn gy_post(agent: &ureq::Agent, raw: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
+    let mut c = gy_ensure(agent, raw)?;
+    let body_s = body.map(|b| b.to_string());
+    let url = format!("{}{}", GY_API_BASE, path);
+    let mut st;
+    let mut txt;
+    {
+        let (s, t) = http_raw_any(agent, "POST", &url, &gy_api_headers(&c), body_s.as_deref())?;
+        st = s;
+        txt = t;
+    }
+    let mut retried = false;
+    loop {
+        let v: Value = serde_json::from_str(&txt).unwrap_or(Value::Null);
+        let code = v.get("code").and_then(|x| x.as_i64()).unwrap_or(0);
+        let need_refresh = st == 401 || st == 403 || code == 401;
+        if need_refresh && !retried && !c.refresh.is_empty() {
+            let nc = gy_refresh_cred(agent, &c)?;
+            c = nc;
+            retried = true;
+            let (s, t) = http_raw_any(agent, "POST", &url, &gy_api_headers(&c), body_s.as_deref())?;
+            st = s;
+            txt = t;
+            continue;
+        }
+        if st >= 400 || txt.trim().is_empty() {
+            let msg = val_str(&v, &["msg", "message", "error_description", "error"]);
+            return Err(format!(
+                "光鸭云盘接口错误：{}",
+                if msg.is_empty() { txt.chars().take(140).collect::<String>() } else { msg }
+            ));
+        }
+        if v.is_null() {
+            return Err(format!("光鸭云盘接口返回异常：{}", txt.chars().take(120).collect::<String>()));
+        }
+        return Ok(v);
+    }
+}
+
+fn gy_is_ok(v: &Value) -> bool {
+    let msg = val_str(v, &["msg"]);
+    let code = v.get("code").and_then(|x| x.as_i64()).unwrap_or(0);
+    code == 0 || msg.eq_ignore_ascii_case("success")
+}
+
+fn gy_err_msg(v: &Value, what: &str) -> String {
+    let msg = val_str(v, &["msg", "message"]);
+    let code = v.get("code").and_then(|x| x.as_i64()).unwrap_or(0);
+    if !msg.is_empty() {
+        format!("光鸭云盘{}失败：{}（code={}）", what, msg, code)
+    } else {
+        format!("光鸭云盘{}失败（code={}）", what, code)
+    }
+}
+
+fn gy_wait_task(agent: &ureq::Agent, raw: &str, task_id: &str) -> Result<(), String> {
+    let task_id = task_id.trim();
+    if task_id.is_empty() {
+        return Ok(());
+    }
+    for i in 0..40 {
+        let v = gy_post(agent, raw, "/nd.bizuserres.s/v1/get_task_status", Some(&json!({ "taskId": task_id })))?;
+        if !gy_is_ok(&v) && val_str(&v, &["msg"]) != "" {
+            let st = v.get("data").and_then(|d| d.get("status")).and_then(|x| x.as_i64()).unwrap_or(0);
+            if st == 0 && v.get("code").and_then(|x| x.as_i64()).unwrap_or(0) != 0 {
+                return Err(gy_err_msg(&v, "查询任务状态"));
+            }
+        }
+        let status = v.get("data").and_then(|d| d.get("status")).and_then(|x| x.as_i64()).unwrap_or(0);
+        match status {
+            2 => return Ok(()),
+            -1 | 3 => return Err(format!("光鸭云盘任务处理失败（status={}）", status)),
+            _ => {}
+        }
+        if i < 39 {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+    Err("光鸭云盘任务处理超时，请稍后刷新目录".into())
+}
+
+fn gy_list(agent: &ureq::Agent, raw: &str, dir: &str) -> Result<Vec<Entry>, String> {
+    let parent = if dir.is_empty() { "" } else { dir };
+    let mut out: Vec<Entry> = Vec::new();
+    for page in 0..100u64 {
+        let body = json!({
+            "parentId": parent,
+            "page": page,
+            "pageSize": 100,
+            "orderBy": 3,
+            "sortType": 1,
+            "fileTypes": [],
+        });
+        let v = match gy_post(agent, raw, "/userres/v1/file/get_file_list", Some(&body)) {
+            Ok(v) if gy_is_ok(&v) || v.get("data").and_then(|d| d.get("list")).is_some() => v,
+            first => {
+                // 兼容旧版接口路径
+                match gy_post(agent, raw, "/nd.bizuserres.s/v1/file/get_file_list", Some(&body)) {
+                    Ok(v2) if gy_is_ok(&v2) || v2.get("data").and_then(|d| d.get("list")).is_some() => v2,
+                    Ok(v2) => return Err(gy_err_msg(&v2, "读取目录")),
+                    Err(e2) => return Err(match first {
+                        Ok(v1) => gy_err_msg(&v1, "读取目录"),
+                        Err(_) => e2,
+                    }),
+                }
+            }
+        };
+        let data = v.get("data").cloned().unwrap_or(Value::Null);
+        let list = data.get("list").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+        let total = val_u64(&data, &["total"]);
+        for it in &list {
+            let id = val_str(it, &["fileId", "fileID", "id"]);
+            if id.is_empty() {
+                continue;
+            }
+            let res_type = it
+                .get("resType")
+                .map(|x| x.as_i64().unwrap_or_else(|| x.as_str().and_then(|s| s.parse::<i64>().ok()).unwrap_or(0)))
+                .unwrap_or(0);
+            let is_dir = res_type == 2
+                || it.get("isDir").and_then(|x| x.as_bool()).unwrap_or(false)
+                || val_str(it, &["type"]).eq_ignore_ascii_case("folder");
+            let name = val_str(it, &["fileName", "name"]);
+            if name.is_empty() {
+                continue;
+            }
+            out.push(Entry {
+                id: id.clone(),
+                parent: parent.to_string(),
+                name,
+                size: if is_dir { 0 } else { val_u64(it, &["fileSize", "size"]) },
+                is_dir,
+                token: String::new(),
+                mtime: entry_mtime(it, &["utime", "uTime", "updateTime", "mtime", "ctime", "cTime"]),
+            });
+        }
+        if list.len() < 100 || (total > 0 && out.len() as u64 >= total) {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+fn gy_dl(agent: &ureq::Agent, raw: &str, e: &Entry) -> Result<DlSpec, String> {
+    let mut last_err = String::new();
+    for path in ["/userres/v1/get_res_download_url", "/nd.bizuserres.s/v1/get_res_download_url"] {
+        match gy_post(agent, raw, path, Some(&json!({ "fileId": e.id }))) {
+            Ok(v) => {
+                let d = v.get("data").cloned().unwrap_or(Value::Null);
+                let mut url = val_str(&d, &["signedURL", "signedUrl", "downloadUrl", "downloadURL", "url"]);
+                if url.is_empty() {
+                    let msg = val_str(&v, &["msg"]);
+                    last_err = if msg.is_empty() { "光鸭云盘未返回下载直链".to_string() } else { format!("光鸭云盘获取下载直链失败：{}", msg) };
+                    continue;
+                }
+                if url.starts_with("//") {
+                    url = format!("https:{}", url);
+                }
+                return Ok(DlSpec {
+                    url,
+                    headers: vec![
+                        hdr("User-Agent", UA_WIN),
+                        hdr("Referer", "https://www.guangyapan.com/"),
+                    ],
+                });
+            }
+            Err(e) => last_err = e,
+        }
+    }
+    Err(if last_err.is_empty() { "光鸭云盘获取下载直链失败".into() } else { last_err })
+}
+
+fn gy_mutation(agent: &ureq::Agent, raw: &str, path: &str, body: Value, what: &str) -> Result<Value, String> {
+    let v = gy_post(agent, raw, path, Some(&body))?;
+    if !gy_is_ok(&v) {
+        return Err(gy_err_msg(&v, what));
+    }
+    Ok(v)
+}
+
+fn gy_task_of(v: &Value) -> String {
+    val_str(v.get("data").unwrap_or(&Value::Null), &["taskId", "taskID"])
+}
+
+fn gy_mkdir(agent: &ureq::Agent, raw: &str, parent: &str, name: &str) -> Result<(), String> {
+    gy_mutation(
+        agent,
+        raw,
+        "/nd.bizuserres.s/v1/file/create_dir",
+        json!({ "parentId": parent, "dirName": name }),
+        "新建文件夹",
+    )?;
+    Ok(())
+}
+
+fn gy_rename(agent: &ureq::Agent, raw: &str, e: &Entry, new_name: &str) -> Result<(), String> {
+    gy_mutation(
+        agent,
+        raw,
+        "/nd.bizuserres.s/v1/file/rename",
+        json!({ "fileId": e.id, "newName": new_name }),
+        "重命名",
+    )?;
+    Ok(())
+}
+
+fn gy_delete(agent: &ureq::Agent, raw: &str, e: &Entry) -> Result<(), String> {
+    let v = gy_mutation(
+        agent,
+        raw,
+        "/nd.bizuserres.s/v1/file/delete_file",
+        json!({ "fileIds": [e.id] }),
+        "删除",
+    )?;
+    gy_wait_task(agent, raw, &gy_task_of(&v))
+}
+
+fn gy_move(agent: &ureq::Agent, raw: &str, entries: &[Entry], dest: &str) -> Result<(), String> {
+    let ids: Vec<String> = entries.iter().map(|e| e.id.clone()).collect();
+    let v = gy_mutation(
+        agent,
+        raw,
+        "/nd.bizuserres.s/v1/file/move_file",
+        json!({ "fileIds": ids, "parentId": dest }),
+        "移动",
+    )?;
+    gy_wait_task(agent, raw, &gy_task_of(&v))
+}
+
+fn gy_account_info(agent: &ureq::Agent, raw: &str) -> AccountInfo {
+    let mut info = AccountInfo::default();
+    let mut c = match gy_ensure(agent, raw) {
+        Ok(c) => c,
+        Err(e) => return AccountInfo { valid: Some(false), err: e, ..Default::default() },
+    };
+    let me_url = format!("{}/v1/user/me", GY_ACCOUNT_BASE);
+    let mut st;
+    let mut txt;
+    {
+        let (s, t) = match http_raw_any(agent, "GET", &me_url, &gy_account_headers(&c, true), None) {
+            Ok(x) => x,
+            Err(e) => return AccountInfo { valid: None, err: e, ..Default::default() },
+        };
+        st = s;
+        txt = t;
+    }
+    if (st == 401 || st == 403) && !c.refresh.is_empty() {
+        match gy_refresh_cred(agent, &c) {
+            Ok(nc) => {
+                c = nc;
+                match http_raw_any(agent, "GET", &me_url, &gy_account_headers(&c, true), None) {
+                    Ok((s, t)) => {
+                        st = s;
+                        txt = t;
+                    }
+                    Err(e) => return AccountInfo { valid: None, err: e, ..Default::default() },
+                }
+            }
+            Err(e) => return AccountInfo { valid: Some(false), err: e, ..Default::default() },
+        }
+    }
+    let v: Value = serde_json::from_str(&txt).unwrap_or(Value::Null);
+    let m = match v.get("data") {
+        Some(d) if d.is_object() && !val_str(d, &["sub"]).is_empty() => d,
+        _ => &v,
+    };
+    let sub = val_str(m, &["sub", "user_id", "userId", "uid"]);
+    if st >= 400 || sub.is_empty() {
+        let msg = val_str(&v, &["error_description", "error", "msg", "message"]);
+        info.valid = Some(false);
+        info.err = if msg.is_empty() {
+            format!("光鸭云盘登录态已失效（HTTP {}）", st)
+        } else {
+            msg
+        };
+        return info;
+    }
+    info.valid = Some(true);
+    let nick = val_str(m, &["nickname", "nick_name", "nickName", "name", "userName"]);
+    let acct = val_str(m, &["phone", "phone_number", "phoneNumber", "mobile", "email"]);
+    info.nickname = if nick.is_empty() { "光鸭云盘用户".into() } else { nick };
+    info.account = if acct.is_empty() { sub } else { acct };
+    if let Ok(q) = gy_post(agent, raw, "/nd.bizassets.s/v1/get_assets", None) {
+        let d = q.get("data").cloned().unwrap_or(Value::Null);
+        let total = val_u64(&d, &["totalSpaceSize", "totalSpace", "total"]);
+        let used = val_u64(&d, &["usedSpaceSize", "usedSpace", "used"]);
+        if total > 0 {
+            info.total = Some(total);
+            info.used = Some(used);
+        }
+    }
+    info
+}
+
+// ----------------------------------------------------------------------------
+// WebDAV（坚果云 / Nextcloud / Alist / 群晖等通用协议）
+// ----------------------------------------------------------------------------
+#[derive(Clone)]
+struct DavCred {
+    base: String,
+    user: String,
+    pass: String,
+    /// 用户为该连接起的名称（空 = 按服务器地址自动识别）
+    name: String,
+}
+
+fn dav_parse(raw: &str) -> Result<DavCred, String> {
+    let t = raw.trim();
+    let v: Value = serde_json::from_str(t).map_err(|_| {
+        "WebDAV 凭证需为 JSON 格式：{\"url\":\"https://dav.jianguoyun.com/dav/\",\"username\":\"邮箱\",\"password\":\"应用密码\"}".to_string()
+    })?;
+    let mut url = val_str(&v, &["url", "server", "base_url", "baseUrl", "endpoint", "address", "host"]);
+    url = url.trim().to_string();
+    if url.is_empty() || (!url.starts_with("http://") && !url.starts_with("https://")) {
+        return Err("WebDAV 地址需以 http:// 或 https:// 开头，例如 https://dav.jianguoyun.com/dav/".into());
+    }
+    if !url.ends_with('/') {
+        url.push('/');
+    }
+    let user = val_str(&v, &["username", "user", "account", "name", "email"]);
+    let pass = val_str(&v, &["password", "pass", "pwd", "token"]);
+    // 连接名称单独存在 title / label / remark / display_name 字段，避免与用户名字段混淆
+    let name = val_str(&v, &["title", "label", "remark", "display_name"]);
+    Ok(DavCred { base: url, user, pass, name })
+}
+
+/// 根据 WebDAV 地址自动识别服务器名称：常见服务用品牌名，其余用「主机[:端口]/路径」区分。
+pub fn webdav_server_label(url: &str) -> String {
+    let t = url.trim();
+    let rest = t.split_once("://").map(|(_, r)| r).unwrap_or(t);
+    let rest = rest.split(['?', '#']).next().unwrap_or(rest);
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, ""),
+    };
+    let host = authority.rsplit('@').next().unwrap_or(authority).trim();
+    if host.is_empty() {
+        return "WebDAV".to_string();
+    }
+    let lower = host.to_ascii_lowercase();
+    if lower == "dav.jianguoyun.com" || lower.ends_with(".jianguoyun.com") {
+        return "坚果云".to_string();
+    }
+    if lower.contains("nextcloud") {
+        return format!("Nextcloud · {}", host);
+    }
+    if lower.contains("owncloud") {
+        return format!("ownCloud · {}", host);
+    }
+    if lower.contains("alist") {
+        return format!("Alist · {}", host);
+    }
+    let path = path.trim_matches('/');
+    if path.is_empty() {
+        host.to_string()
+    } else {
+        // 路径超过一段时只保留前两段，避免名称过长
+        let short: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).take(2).collect();
+        format!("{}/{}", host, short.join("/"))
+    }
+}
+
+/// 根据 WebDAV 配置表单生成可保存的 JSON 凭证（可附带连接名称）
+pub fn webdav_config_named(url: &str, user: &str, pass: &str, name: &str) -> Result<String, String> {
+    let url = url.trim();
+    let user = user.trim();
+    let name = name.trim();
+    if url.is_empty() || (!url.starts_with("http://") && !url.starts_with("https://")) {
+        return Err("WebDAV 地址需以 http:// 或 https:// 开头，例如 https://dav.jianguoyun.com/dav/".into());
+    }
+    if user.is_empty() || pass.is_empty() {
+        return Err("请填写 WebDAV 用户名和密码（或应用密码）".into());
+    }
+    let mut base = url.to_string();
+    if !base.ends_with('/') {
+        base.push('/');
+    }
+    let mut v = json!({ "url": base, "username": user, "password": pass });
+    if !name.is_empty() {
+        v["title"] = json!(name);
+    }
+    Ok(v.to_string())
+}
+
+/// 根据 WebDAV 配置表单生成可保存的 JSON 凭证
+pub fn webdav_config(url: &str, user: &str, pass: &str) -> Result<String, String> {
+    webdav_config_named(url, user, pass, "")
+}
+
+/// 从已保存的 WebDAV 配置中取出 (url, username, password, name)，用于编辑时回填
+pub fn webdav_prefill(raw: &str) -> (String, String, String, String) {
+    match dav_parse(raw) {
+        Ok(c) => (c.base, c.user, c.pass, c.name),
+        Err(_) => (String::new(), String::new(), String::new(), String::new()),
+    }
+}
+
+/// 从 WebDAV 凭证中提取规范化后的服务器地址（用于区分不同服务器的账号身份）
+pub fn webdav_identity(raw: &str) -> String {
+    match dav_parse(raw) {
+        Ok(c) => c.base.trim_end_matches('/').to_ascii_lowercase(),
+        Err(_) => String::new(),
+    }
+}
+
+fn dav_origin(base: &str) -> String {
+    if let Some(pos) = base.find("://") {
+        let rest = &base[pos + 3..];
+        let host = rest.split('/').next().unwrap_or("");
+        return format!("{}{}", &base[..pos + 3], host);
+    }
+    String::new()
+}
+
+fn dav_url(c: &DavCred, href: &str) -> String {
+    let h = href.trim();
+    if h.starts_with("http://") || h.starts_with("https://") {
+        h.to_string()
+    } else if h.starts_with('/') {
+        format!("{}{}", dav_origin(&c.base), h)
+    } else {
+        format!("{}{}", c.base, h.trim_start_matches('/'))
+    }
+}
+
+fn dav_auth_header(c: &DavCred) -> Option<String> {
+    if c.user.is_empty() && c.pass.is_empty() {
+        return None;
+    }
+    Some(format!("Basic {}", b64_encode(format!("{}:{}", c.user, c.pass).as_bytes())))
+}
+
+fn dav_request(
+    agent: &ureq::Agent,
+    c: &DavCred,
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: Option<&str>,
+) -> Result<(u16, String), String> {
+    let mut req = agent.request(method, url).set("User-Agent", UA_WIN);
+    if let Some(auth) = dav_auth_header(c) {
+        req = req.set("Authorization", &auth);
+    }
+    for (k, v) in headers {
+        if !k.is_empty() && !v.is_empty() {
+            req = req.set(k, v);
+        }
+    }
+    let resp = match body {
+        Some(b) => req.send_string(b),
+        None => req.call(),
+    };
+    match resp {
+        Ok(r) => Ok((r.status(), r.into_string().unwrap_or_default())),
+        Err(ureq::Error::Status(code, r)) => Ok((code, r.into_string().unwrap_or_default())),
+        Err(e) => Err(format!("网络错误：{}", e)),
+    }
+}
+
+fn dav_err(st: u16, txt: &str) -> String {
+    match st {
+        401 | 403 => "WebDAV 认证失败：请检查用户名和密码（坚果云需在安全设置中生成「应用密码」）".into(),
+        404 => "WebDAV 路径不存在：请检查服务器地址是否填写到具体目录（如 https://dav.jianguoyun.com/dav/）".into(),
+        405 => "WebDAV 服务器不支持该操作（目录已存在或无权限）".into(),
+        409 => "WebDAV 目标父目录不存在".into(),
+        412 => "WebDAV 目标位置已存在同名文件或文件夹".into(),
+        507 => "WebDAV 服务器空间不足".into(),
+        _ => format!("WebDAV 请求失败（HTTP {}）：{}", st, txt.chars().take(140).collect::<String>()),
+    }
+}
+
+fn dav_unescape(s: &str) -> String {
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")
+}
+
+fn dav_unquote(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(h), Some(l)) = ((b[i + 1] as char).to_digit(16), (b[i + 2] as char).to_digit(16)) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn dav_quote_seg(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.as_bytes() {
+        let ch = *b as char;
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '.' | '_' | '~') {
+            out.push(ch);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+fn dav_tag(block: &str, name: &str) -> String {
+    let pat = format!(r"(?is)<(?:[A-Za-z0-9_-]+:)?{}[^>]*>(.*?)</(?:[A-Za-z0-9_-]+:)?{}>", name, name);
+    regex::Regex::new(&pat)
+        .ok()
+        .and_then(|re| re.captures(block).map(|c| c[1].to_string()))
+        .unwrap_or_default()
+}
+
+fn dav_blocks(xml: &str) -> Vec<String> {
+    let re = regex::Regex::new(r"(?is)<(?:[A-Za-z0-9_-]+:)?response\b[^>]*>.*?</(?:[A-Za-z0-9_-]+:)?response>").ok();
+    match re {
+        Some(re) => re.find_iter(xml).map(|m| m.as_str().to_string()).collect(),
+        None => Vec::new(),
+    }
+}
+
+fn dav_is_collection(block: &str) -> bool {
+    let pat = r"(?is)<(?:[A-Za-z0-9_-]+:)?resourcetype\b[^>]*>(.*?)</(?:[A-Za-z0-9_-]+:)?resourcetype>";
+    regex::Regex::new(pat)
+        .ok()
+        .and_then(|re| re.captures(block).map(|c| c[1].to_ascii_lowercase().contains("collection")))
+        .unwrap_or(false)
+}
+
+fn dav_path_of(href: &str) -> String {
+    let h = href.trim();
+    let mut p = if let Some(pos) = h.find("://") {
+        let rest = &h[pos + 3..];
+        match rest.find('/') {
+            Some(i) => rest[i..].to_string(),
+            None => "/".to_string(),
+        }
+    } else {
+        h.to_string()
+    };
+    if let Some(i) = p.find(['?', '#']) {
+        p.truncate(i);
+    }
+    let p = dav_unquote(&p);
+    let trimmed = p.trim_end_matches('/');
+    if trimmed.is_empty() {
+        "/".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn dav_parse_time(s: &str) -> i64 {
+    let t = parse_time_str(s);
+    if t > 0 {
+        return t;
+    }
+    // RFC 1123：Mon, 28 Dec 2026 13:00:00 GMT
+    let parts: Vec<&str> = s.split_whitespace().collect();
+    if parts.len() < 5 {
+        return 0;
+    }
+    let off = if parts[0].ends_with(',') { 1 } else { 0 };
+    if parts.len() < off + 5 {
+        return 0;
+    }
+    let day: i64 = parts[off].parse().unwrap_or(0);
+    let mon = match parts[off + 1].to_ascii_lowercase().as_str() {
+        "jan" => 1,
+        "feb" => 2,
+        "mar" => 3,
+        "apr" => 4,
+        "may" => 5,
+        "jun" => 6,
+        "jul" => 7,
+        "aug" => 8,
+        "sep" => 9,
+        "oct" => 10,
+        "nov" => 11,
+        "dec" => 12,
+        _ => 0,
+    };
+    let year: i64 = parts[off + 2].parse().unwrap_or(0);
+    let time_parts: Vec<&str> = parts[off + 3].split(':').collect();
+    if day == 0 || mon == 0 || year < 1970 || time_parts.len() < 3 {
+        return 0;
+    }
+    let h: i64 = time_parts[0].parse().unwrap_or(0);
+    let mi: i64 = time_parts[1].parse().unwrap_or(0);
+    let se: i64 = time_parts[2].parse().unwrap_or(0);
+    let tz = parts.get(off + 4).copied().unwrap_or("GMT");
+    let offset_min = if tz.eq_ignore_ascii_case("GMT") || tz.eq_ignore_ascii_case("UTC") || tz.eq_ignore_ascii_case("Z") {
+        0
+    } else if tz.len() == 5 && (tz.starts_with('+') || tz.starts_with('-')) {
+        let sign = if tz.starts_with('-') { -1 } else { 1 };
+        let hh: i64 = tz[1..3].parse().unwrap_or(0);
+        let mm: i64 = tz[3..5].parse().unwrap_or(0);
+        sign * (hh * 60 + mm)
+    } else {
+        0
+    };
+    days_from_civil(year, mon, day) * 86400 + h * 3600 + mi * 60 + se - offset_min * 60
+}
+
+fn dav_propfind(agent: &ureq::Agent, c: &DavCred, url: &str, depth: &str) -> Result<(u16, String), String> {
+    let body = r#"<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:displayname/><d:resourcetype/><d:getcontentlength/><d:getlastmodified/><d:quota-used-bytes/><d:quota-available-bytes/></d:prop></d:propfind>"#;
+    let h = vec![hdr("Depth", depth), hdr("Content-Type", "application/xml; charset=utf-8")];
+    dav_request(agent, c, "PROPFIND", url, &h, Some(body))
+}
+
+fn dav_child_url(c: &DavCred, parent: &str, name: &str) -> String {
+    let mut base = if parent.trim().is_empty() { c.base.clone() } else { dav_url(c, parent) };
+    if !base.ends_with('/') {
+        base.push('/');
+    }
+    format!("{}{}", base, dav_quote_seg(name))
+}
+
+fn dav_list(agent: &ureq::Agent, raw: &str, dir: &str) -> Result<Vec<Entry>, String> {
+    let c = dav_parse(raw)?;
+    let url = if dir.trim().is_empty() { c.base.clone() } else { dav_url(&c, dir) };
+    let (st, xml) = dav_propfind(agent, &c, &url, "1")?;
+    if !(200..300).contains(&st) {
+        return Err(dav_err(st, &xml));
+    }
+    let self_path = dav_path_of(&url);
+    let mut out = Vec::new();
+    for block in dav_blocks(&xml) {
+        let href = dav_unescape(&dav_tag(&block, "href"));
+        let href = href.trim();
+        if href.is_empty() {
+            continue;
+        }
+        if dav_path_of(href) == self_path {
+            continue;
+        }
+        let is_dir = dav_is_collection(&block);
+        let disp = dav_unescape(&dav_tag(&block, "displayname"));
+        let mut name = disp.trim().to_string();
+        if name.is_empty() {
+            let p = dav_unquote(href.trim_end_matches('/'));
+            name = p.rsplit('/').next().unwrap_or("").to_string();
+        }
+        if name.is_empty() {
+            continue;
+        }
+        let size = dav_tag(&block, "getcontentlength").trim().parse::<u64>().unwrap_or(0);
+        let mtime = dav_parse_time(dav_tag(&block, "getlastmodified").trim());
+        out.push(Entry {
+            id: href.to_string(),
+            parent: dir.to_string(),
+            name,
+            size: if is_dir { 0 } else { size },
+            is_dir,
+            token: String::new(),
+            mtime,
+        });
+    }
+    Ok(out)
+}
+
+fn dav_dl(raw: &str, e: &Entry) -> Result<DlSpec, String> {
+    let c = dav_parse(raw)?;
+    let url = dav_url(&c, &e.id);
+    let mut headers = vec![hdr("User-Agent", UA_WIN)];
+    if let Some(auth) = dav_auth_header(&c) {
+        headers.push(hdr("Authorization", &auth));
+    }
+    Ok(DlSpec { url, headers })
+}
+
+fn dav_mkdir(agent: &ureq::Agent, raw: &str, parent: &str, name: &str) -> Result<(), String> {
+    let c = dav_parse(raw)?;
+    let url = dav_child_url(&c, parent, name);
+    let (st, txt) = dav_request(agent, &c, "MKCOL", &url, &[], None)?;
+    if !(200..300).contains(&st) {
+        return Err(dav_err(st, &txt));
+    }
+    Ok(())
+}
+
+fn dav_move_to(agent: &ureq::Agent, c: &DavCred, src_url: &str, dest_url: &str) -> Result<(), String> {
+    let h = vec![hdr("Destination", dest_url), hdr("Overwrite", "F")];
+    let (st, txt) = dav_request(agent, c, "MOVE", src_url, &h, None)?;
+    if !(200..300).contains(&st) {
+        return Err(dav_err(st, &txt));
+    }
+    Ok(())
+}
+
+fn dav_rename(agent: &ureq::Agent, raw: &str, e: &Entry, new_name: &str) -> Result<(), String> {
+    let c = dav_parse(raw)?;
+    let src = dav_url(&c, &e.id);
+    // 以条目 href 的父路径作为目标目录（同时兼容目录 href 末尾带 /）
+    let href_no_slash = e.id.trim_end_matches('/');
+    let parent = match href_no_slash.rfind('/') {
+        Some(i) => format!("{}/", &href_no_slash[..i + 1]),
+        None => String::new(),
+    };
+    let dest = dav_child_url(&c, &parent, new_name);
+    dav_move_to(agent, &c, &src, &dest)
+}
+
+fn dav_delete(agent: &ureq::Agent, raw: &str, e: &Entry) -> Result<(), String> {
+    let c = dav_parse(raw)?;
+    let url = dav_url(&c, &e.id);
+    let (st, txt) = dav_request(agent, &c, "DELETE", &url, &[], None)?;
+    if !(200..300).contains(&st) {
+        return Err(dav_err(st, &txt));
+    }
+    Ok(())
+}
+
+fn dav_move(agent: &ureq::Agent, raw: &str, entries: &[Entry], dest: &str) -> Result<(), String> {
+    let c = dav_parse(raw)?;
+    for e in entries {
+        let src = dav_url(&c, &e.id);
+        let to = dav_child_url(&c, dest, &e.name);
+        dav_move_to(agent, &c, &src, &to)?;
+    }
+    Ok(())
+}
+
+fn dav_account_info(agent: &ureq::Agent, raw: &str) -> AccountInfo {
+    let c = match dav_parse(raw) {
+        Ok(c) => c,
+        Err(e) => return AccountInfo { valid: Some(false), err: e, ..Default::default() },
+    };
+    let mut info = AccountInfo::default();
+    match dav_propfind(agent, &c, &c.base, "0") {
+        Ok((st, xml)) => {
+            if (200..300).contains(&st) {
+                info.valid = Some(true);
+                // 昵称用自定义名称 / 自动识别的服务器名称；登录账号保留用户名（界面脱敏展示）
+                info.nickname = if !c.name.trim().is_empty() {
+                    c.name.trim().to_string()
+                } else {
+                    webdav_server_label(&c.base)
+                };
+                info.account = c.user.clone();
+                if let Some(block) = dav_blocks(&xml).into_iter().next() {
+                    let used = dav_tag(&block, "quota-used-bytes").trim().parse::<u64>().unwrap_or(0);
+                    let avail = dav_tag(&block, "quota-available-bytes").trim().parse::<u64>().unwrap_or(0);
+                    if avail > 0 {
+                        info.used = Some(used);
+                        info.total = Some(used + avail);
+                    }
+                }
+            } else {
+                info.valid = Some(false);
+                info.err = dav_err(st, &xml);
+            }
+        }
+        Err(e) => info.err = e,
+    }
+    info
+}
+
+// ----------------------------------------------------------------------------
+// 文件上传（夸克 / UC / 百度）
+// ----------------------------------------------------------------------------
+/// 该平台是否已接入上传（目前支持夸克、UC、百度网盘；其余平台可正常浏览、下载与管理）
+// ----------------------------------------------------------------------------
+// 通用上传辅助：HMAC / SHA256 / multipart / S3 SigV4 / OSS V1
+// ----------------------------------------------------------------------------
+fn hmac_sha256_bytes(key: &[u8], data: &[u8]) -> Vec<u8> {
+    let k = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key);
+    ring::hmac::sign(&k, data).as_ref().to_vec()
+}
+
+fn hmac_sha1_bytes(key: &[u8], data: &[u8]) -> Vec<u8> {
+    let k = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, key);
+    ring::hmac::sign(&k, data).as_ref().to_vec()
+}
+
+fn sha256_hex_bytes(data: &[u8]) -> String {
+    hex_of(ring::digest::digest(&ring::digest::SHA256, data).as_ref())
+}
+
+fn file_sha256(path: &std::path::Path, canceled: &dyn Fn() -> bool) -> Result<String, String> {
+    let mut f = std::fs::File::open(path).map_err(|e| format!("打开本地文件失败：{}", e))?;
+    let mut c = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buf = vec![0u8; 1024 * 1024];
+    loop {
+        if canceled() {
+            return Err(UPLOAD_CANCELED.into());
+        }
+        let n = f.read(&mut buf).map_err(|e| format!("读取本地文件失败：{}", e))?;
+        if n == 0 {
+            break;
+        }
+        c.update(&buf[..n]);
+    }
+    Ok(hex_of(c.finish().as_ref()))
+}
+
+fn read_file_progress(
+    path: &std::path::Path,
+    progress: &mut dyn FnMut(u64),
+    canceled: &dyn Fn() -> bool,
+) -> Result<Vec<u8>, String> {
+    let mut f = std::fs::File::open(path).map_err(|e| format!("打开本地文件失败：{}", e))?;
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut data = Vec::with_capacity(len as usize);
+    let mut buf = [0u8; 64 * 1024];
+    let mut sent = 0u64;
+    loop {
+        if canceled() {
+            return Err(UPLOAD_CANCELED.into());
+        }
+        let n = f.read(&mut buf).map_err(|e| format!("读取本地文件失败：{}", e))?;
+        if n == 0 {
+            break;
+        }
+        data.extend_from_slice(&buf[..n]);
+        sent += n as u64;
+        progress(sent);
+    }
+    Ok(data)
+}
+
+fn multipart_build(
+    boundary: &str,
+    fields: &[(&str, &str)],
+    file_field: &str,
+    filename: &str,
+    mime: &str,
+    data: &[u8],
+) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::with_capacity(data.len() + 1024);
+    for (k, v) in fields {
+        out.extend_from_slice(format!("--{}\r\nContent-Disposition: form-data; name=\"{}\"\r\n\r\n{}\r\n", boundary, k, v).as_bytes());
+    }
+    let safe_name = filename.replace('"', "'").replace(['\r', '\n'], " ");
+    out.extend_from_slice(
+        format!(
+            "--{}\r\nContent-Disposition: form-data; name=\"{}\"; filename=\"{}\"\r\nContent-Type: {}\r\n\r\n",
+            boundary, file_field, safe_name, mime
+        )
+        .as_bytes(),
+    );
+    out.extend_from_slice(data);
+    out.extend_from_slice(format!("\r\n--{}--\r\n", boundary).as_bytes());
+    out
+}
+
+fn upload_send_bytes(
+    req: ureq::Request,
+    data: &[u8],
+    p: Platform,
+    what: &str,
+) -> Result<ureq::Response, String> {
+    match req.send_bytes(data) {
+        Ok(r) => Ok(r),
+        Err(e) => Err(upload_err_text(p, what, e)),
+    }
+}
+
+/// 阿里云盘（网页 token）：createWithFolders + 分片 PUT + complete
+fn ali_upload(
+    agent: &ureq::Agent,
+    raw: &str,
+    dir: &str,
+    path: &std::path::Path,
+    name: &str,
+    progress: &mut dyn FnMut(u64),
+    canceled: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    let c = ali_refresh(agent, raw)?;
+    let size = std::fs::metadata(path).map_err(|e| format!("读取本地文件信息失败：{}", e))?.len();
+    progress(0);
+    const PART: u64 = 20 * 1024 * 1024;
+    let count = if size == 0 { 1 } else { ((size + PART - 1) / PART) as usize };
+    let parts: Vec<Value> = (1..=count).map(|i| json!({ "part_number": i })).collect();
+    let body = json!({
+        "drive_id": c.drive_id,
+        "parent_file_id": if dir.is_empty() { "root" } else { dir },
+        "name": name,
+        "type": "file",
+        "check_name_mode": "overwrite",
+        "size": size,
+        "part_info_list": parts,
+    });
+    let v = ali_api(agent, &c, "POST", "https://api.alipan.com/adrive/v2/file/createWithFolders", &body)?;
+    if v.get("rapid_upload").and_then(|x| x.as_bool()).unwrap_or(false) {
+        progress(size);
+        return Ok(());
+    }
+    let file_id = val_str(&v, &["file_id", "fileId"]);
+    let upload_id = val_str(&v, &["upload_id", "uploadId"]);
+    if file_id.is_empty() || upload_id.is_empty() {
+        if v.get("exist").and_then(|x| x.as_bool()).unwrap_or(false) {
+            progress(size);
+            return Ok(());
+        }
+        return Err("阿里云盘上传初始化未返回 file_id / upload_id".into());
+    }
+    let pinfo = v.get("part_info_list").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+    if pinfo.len() < count {
+        return Err("阿里云盘上传初始化未返回全部分片地址".into());
+    }
+    let mut f = std::fs::File::open(path).map_err(|e| format!("打开本地文件失败：{}", e))?;
+    let mut done = 0u64;
+    for i in 0..count {
+        if canceled() {
+            return Err(UPLOAD_CANCELED.into());
+        }
+        let this_len = if size == 0 { 0 } else { PART.min(size - (i as u64) * PART) as usize };
+        let mut buf = vec![0u8; this_len];
+        if this_len > 0 {
+            f.read_exact(&mut buf).map_err(|e| format!("读取本地文件失败：{}", e))?;
+        }
+        let url = pinfo
+            .get(i)
+            .and_then(|p| p.get("upload_url").or_else(|| p.get("uploadUrl")))
+            .and_then(|x| x.as_str())
+            .unwrap_or("");
+        if url.is_empty() {
+            return Err(format!("阿里云盘第 {} 个分片地址为空", i + 1));
+        }
+        let req = agent.put(url).set("User-Agent", UA_WIN).set("Content-Type", "application/octet-stream");
+        match req.send_bytes(&buf) {
+            Ok(r) => {
+                let _ = r.into_string();
+            }
+            // 分片已存在时 OSS 会返回 409，视为成功
+            Err(ureq::Error::Status(409, _)) => {}
+            Err(e) => return Err(upload_err_text(Platform::Aliyun, "分片上传", e)),
+        }
+        done += this_len as u64;
+        progress(done);
+    }
+    if canceled() {
+        return Err(UPLOAD_CANCELED.into());
+    }
+    let _ = ali_api(
+        agent,
+        &c,
+        "POST",
+        "https://api.alipan.com/adrive/v2/file/complete",
+        &json!({ "drive_id": c.drive_id, "file_id": file_id, "upload_id": upload_id }),
+    )?;
+    progress(size);
+    Ok(())
+}
+
+/// 123 云盘：upload_request + S3 预签名分片 PUT + upload_complete/v2
+fn p123_upload(
+    agent: &ureq::Agent,
+    token: &str,
+    dir: &str,
+    path: &std::path::Path,
+    name: &str,
+    progress: &mut dyn FnMut(u64),
+    canceled: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    let size = std::fs::metadata(path).map_err(|e| format!("读取本地文件信息失败：{}", e))?.len();
+    progress(0);
+    let (md5hex, _) = file_md5_sha1(path, canceled)?;
+    let parent = if dir.is_empty() { "0" } else { dir };
+    let body = json!({
+        "driveId": 0,
+        "duplicate": 2,
+        "etag": md5hex,
+        "fileName": name,
+        "parentFileId": parent,
+        "size": size,
+        "type": 0,
+    });
+    let v = p123_req(agent, "POST", &format!("{}/b/api/file/upload_request", P123_API), "/b/api/file/upload_request", token, "web", "3", Some(body))?;
+    p123_check(&v, "123 云盘上传初始化失败")?;
+    let d = v.get("data").cloned().unwrap_or(Value::Null);
+    let reuse = d.get("Reuse").or_else(|| d.get("reuse")).and_then(|x| x.as_bool()).unwrap_or(false);
+    let key = val_str(&d, &["Key", "key"]);
+    if reuse || key.is_empty() {
+        progress(size);
+        return Ok(());
+    }
+    let bucket = val_str(&d, &["Bucket", "bucket"]);
+    let storage = val_str(&d, &["StorageNode", "storageNode"]);
+    let upload_id = val_str(&d, &["UploadId", "uploadId"]);
+    let file_id = d.get("FileId").or_else(|| d.get("fileId")).cloned().unwrap_or(Value::Null);
+    const CHUNK: u64 = 16 * 1024 * 1024;
+    let chunk_count = if size == 0 { 1 } else { ((size + CHUNK - 1) / CHUNK) as usize };
+    let fetch_urls = |start: usize, end: usize| -> Result<std::collections::HashMap<String, String>, String> {
+        let (api_path, endpoint) = if chunk_count == 1 {
+            ("/b/api/file/s3_upload_object/auth", "S3Auth")
+        } else {
+            ("/b/api/file/s3_repare_upload_parts_batch", "S3PreSignedUrls")
+        };
+        let b = json!({
+            "StorageNode": storage,
+            "bucket": bucket,
+            "key": key,
+            "partNumberStart": start,
+            "partNumberEnd": end,
+            "uploadId": upload_id,
+        });
+        let r = p123_req(agent, "POST", &format!("{}{}", P123_API, api_path), api_path, token, "web", "3", Some(b))?;
+        p123_check(&r, &format!("123 云盘获取上传地址（{}）失败", endpoint))?;
+        let map = r.pointer("/data/presignedUrls").or_else(|| r.pointer("/data/PreSignedUrls")).cloned().unwrap_or(Value::Null);
+        let mut out = std::collections::HashMap::new();
+        if let Some(obj) = map.as_object() {
+            for (k, val) in obj {
+                if let Some(u) = val.as_str() {
+                    out.insert(k.clone(), u.to_string());
+                }
+            }
+        }
+        Ok(out)
+    };
+    let mut f = std::fs::File::open(path).map_err(|e| format!("打开本地文件失败：{}", e))?;
+    let mut done = 0u64;
+    let mut i = 1usize;
+    while i <= chunk_count {
+        if canceled() {
+            return Err(UPLOAD_CANCELED.into());
+        }
+        let batch = if chunk_count == 1 { 1 } else { 10 };
+        let end = (i + batch).min(chunk_count + 1);
+        let mut urls = fetch_urls(i, end)?;
+        for j in i..end {
+            if canceled() {
+                return Err(UPLOAD_CANCELED.into());
+            }
+            let this_len = if size == 0 {
+                0
+            } else {
+                CHUNK.min(size - ((j - 1) as u64) * CHUNK) as usize
+            };
+            let mut buf = vec![0u8; this_len];
+            if this_len > 0 {
+                f.read_exact(&mut buf).map_err(|e| format!("读取本地文件失败：{}", e))?;
+            }
+            let mut attempt = 0;
+            loop {
+                let url = urls.get(&j.to_string()).cloned().unwrap_or_default();
+                if url.is_empty() {
+                    return Err(format!("123 云盘第 {} 个分片上传地址为空", j));
+                }
+                let req = agent.put(&url).set("User-Agent", UA_WIN).set("Content-Type", "application/octet-stream");
+                match req.send_bytes(&buf) {
+                    Ok(r) => {
+                        let st = r.status();
+                        let txt = r.into_string().unwrap_or_default();
+                        if st == 200 || st == 201 || st == 204 {
+                            break;
+                        }
+                        if attempt == 0 && st == 403 {
+                            attempt += 1;
+                            urls = fetch_urls(j, end)?;
+                            continue;
+                        }
+                        return Err(format!("123 云盘分片上传失败（HTTP {}）：{}", st, txt.chars().take(120).collect::<String>()));
+                    }
+                    Err(ureq::Error::Status(403, _)) if attempt == 0 => {
+                        attempt += 1;
+                        urls = fetch_urls(j, end)?;
+                        continue;
+                    }
+                    Err(e) => return Err(upload_err_text(Platform::Pan123, &format!("分片 {} 上传", j), e)),
+                }
+            }
+            done += this_len as u64;
+            progress(done);
+        }
+        i = end;
+    }
+    if canceled() {
+        return Err(UPLOAD_CANCELED.into());
+    }
+    let complete = json!({
+        "StorageNode": storage,
+        "bucket": bucket,
+        "fileId": file_id,
+        "fileSize": size,
+        "isMultipart": chunk_count > 1,
+        "key": key,
+        "uploadId": upload_id,
+    });
+    let cv = p123_req(agent, "POST", &format!("{}/b/api/file/upload_complete/v2", P123_API), "/b/api/file/upload_complete/v2", token, "web", "3", Some(complete))?;
+    p123_check(&cv, "123 云盘上传提交失败")?;
+    progress(size);
+    Ok(())
+}
+
+
+// ----------------------------------------------------------------------------
+// 上传统一入口
+// ----------------------------------------------------------------------------
+pub fn supports_upload(p: Platform) -> bool {
+    matches!(
+        p,
+        Platform::Quark
+            | Platform::Uc
+            | Platform::Baidu
+            | Platform::Webdav
+            | Platform::Aliyun
+            | Platform::Pan123
+            | Platform::Pan139
+            | Platform::Xunlei
+            | Platform::Lanzou
+            | Platform::Chengtong
+            | Platform::Guangya
+    )
+}
+
+fn dav_upload(
+    agent: &ureq::Agent,
+    raw: &str,
+    dir: &str,
+    local: &std::path::Path,
+    name: &str,
+    progress: &mut dyn FnMut(u64),
+    canceled: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    if canceled() {
+        return Err(UPLOAD_CANCELED.into());
+    }
+    let c = dav_parse(raw)?;
+    let url = dav_child_url(&c, dir, name);
+    let mut f = std::fs::File::open(local).map_err(|e| format!("无法打开本地文件：{}", e))?;
+    let len = f.metadata().map_err(|e| format!("无法读取文件大小：{}", e))?.len();
+    let mut data: Vec<u8> = Vec::with_capacity(len as usize);
+    let mut buf = [0u8; 64 * 1024];
+    let mut sent = 0u64;
+    loop {
+        if canceled() {
+            return Err(UPLOAD_CANCELED.into());
+        }
+        let n = f.read(&mut buf).map_err(|e| format!("读取本地文件失败：{}", e))?;
+        if n == 0 {
+            break;
+        }
+        data.extend_from_slice(&buf[..n]);
+        sent += n as u64;
+        progress(sent);
+    }
+    let mut req = agent
+        .put(&url)
+        .set("User-Agent", UA_WIN)
+        .set("Content-Type", "application/octet-stream");
+    if let Some(auth) = dav_auth_header(&c) {
+        req = req.set("Authorization", &auth);
+    }
+    match req.send_bytes(&data) {
+        Ok(_) => {
+            progress(len);
+            Ok(())
+        }
+        Err(ureq::Error::Status(st, r)) => {
+            let txt = r.into_string().unwrap_or_default();
+            if st == 409 {
+                return Err("目标目录不存在或文件重名冲突".into());
+            }
+            Err(dav_err(st, &txt))
+        }
+        Err(e) => {
+            if canceled() {
+                Err(UPLOAD_CANCELED.into())
+            } else {
+                Err(format!("WebDAV 上传失败：{}", e))
+            }
+        }
+    }
+}
+
+/// 上传被用户取消时 `drive_upload` 返回的错误文本
+pub const UPLOAD_CANCELED: &str = "已取消";
+
+const UA_OSS: &str = "aliyun-sdk-js/6.6.1 Chrome 98.0.4758.80 on Windows 10 64-bit";
+
+fn mime_of(name: &str) -> &'static str {
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "txt" | "log" | "md" => "text/plain",
+        "html" | "htm" => "text/html",
+        "css" => "text/css",
+        "js" => "application/javascript",
+        "json" => "application/json",
+        "xml" => "application/xml",
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "svg" => "image/svg+xml",
+        "mp4" | "m4v" => "video/mp4",
+        "mkv" => "video/x-matroska",
+        "avi" => "video/x-msvideo",
+        "mov" => "video/quicktime",
+        "flv" => "video/x-flv",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "flac" => "audio/flac",
+        "pdf" => "application/pdf",
+        "zip" => "application/zip",
+        "rar" => "application/vnd.rar",
+        "7z" => "application/x-7z-compressed",
+        "gz" => "application/gzip",
+        "exe" | "msi" => "application/vnd.microsoft.portable-executable",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        _ => "application/octet-stream",
+    }
+}
+
+/// 上传专用 HTTP 客户端：连接超时短，读写超时长（大文件分片传输耗时久）
+fn upload_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(15))
+        .timeout_write(std::time::Duration::from_secs(180))
+        .timeout_read(std::time::Duration::from_secs(180))
+        .build()
+}
+
+fn upload_err_text(p: Platform, what: &str, e: ureq::Error) -> String {
+    match e {
+        ureq::Error::Status(code, resp) => {
+            let body = resp.into_string().unwrap_or_default();
+            let snippet: String = body.chars().take(160).collect();
+            format!("{}{}失败（HTTP {}）：{}", p.label(), what, code, snippet.trim())
+        }
+        ureq::Error::Transport(t) => format!("{}{}失败：{}", p.label(), what, t),
+    }
+}
+
+/// 流式计算整文件 md5 / sha1（不把文件读入内存）
+fn file_md5_sha1(path: &std::path::Path, canceled: &dyn Fn() -> bool) -> Result<(String, String), String> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).map_err(|e| format!("打开本地文件失败：{}", e))?;
+    let mut m = Md5Ctx::new();
+    let mut s = ring::digest::Context::new(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY);
+    let mut buf = vec![0u8; 1024 * 1024];
+    loop {
+        if canceled() {
+            return Err(UPLOAD_CANCELED.into());
+        }
+        let n = f.read(&mut buf).map_err(|e| format!("读取本地文件失败：{}", e))?;
+        if n == 0 {
+            break;
+        }
+        m.update(&buf[..n]);
+        s.update(&buf[..n]);
+    }
+    Ok((hex_of(&m.finish()), hex_of(s.finish().as_ref())))
+}
+
+/// OSS 签名用的 GMT 时间：`Mon, 28 Dec 2026 10:00:00 GMT`
+fn oss_http_date(secs: u64) -> String {
+    const WD: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const MO: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let days = (secs / 86400) as i64;
+    let (y, mth, d, hh, mm, ss) = civil(secs as i64);
+    let wd = WD[((days + 4).rem_euclid(7)) as usize];
+    let mo = MO[(mth as usize).saturating_sub(1).min(11)];
+    format!("{}, {:02} {} {:04} {:02}:{:02}:{:02} GMT", wd, d, mo, y, hh, mm, ss)
+}
+
+// ---- 夸克 / UC ----
+
+fn qk_up_req(agent: &ureq::Agent, p: Platform, path: &str, body: &Value) -> Result<Value, String> {
+    let q = qk(p);
+    // 上传相关接口在 drive.quark.cn / pc-api.uc.cn 上（列表接口走 drive-pc.quark.cn）
+    let base = if q.uc { "https://pc-api.uc.cn/1/clouddrive" } else { "https://drive.quark.cn/1/clouddrive" };
+    let url = format!("{}{}?{}", base, path, q.prfr);
+    let ck = cookie_of(p);
+    let ua = if q.uc { UA_WIN } else { UA_QK_CLIENT };
+    let h = vec![
+        hdr("Accept", "application/json, text/plain, */*"),
+        hdr("Referer", &format!("{}/", q.origin)),
+        hdr("Origin", q.origin),
+        hdr("User-Agent", ua),
+        hdr("Content-Type", "application/json;charset=UTF-8"),
+        hdr("Cookie", &ck),
+    ];
+    let (v, _) = http_json(agent, "POST", &url, &h, Some(&body.to_string()))?;
+    Ok(v)
+}
+
+/// 夸克/UC 获取 OSS 分片上传 / 合并分片的临时签名
+fn qk_up_auth(agent: &ureq::Agent, p: Platform, auth_info: &str, auth_meta: &str, task_id: &str) -> Result<String, String> {
+    let av = qk_up_req(
+        agent,
+        p,
+        "/file/upload/auth",
+        &json!({"auth_info": auth_info, "auth_meta": auth_meta, "task_id": task_id}),
+    )?;
+    if !qk_ok(&av) {
+        return Err(format!("{}上传鉴权失败：{}", p.label(), qk_msg(&av)));
+    }
+    let data = av.get("data").cloned().unwrap_or(Value::Null);
+    let key = val_str(&data, &["auth_key"]);
+    if key.is_empty() {
+        return Err(format!("{}上传鉴权未返回签名", p.label()));
+    }
+    Ok(key)
+}
+
+fn qk_upload(
+    agent: &ureq::Agent,
+    p: Platform,
+    dir: &str,
+    path: &std::path::Path,
+    name: &str,
+    progress: &mut dyn FnMut(u64),
+    canceled: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    use std::io::Read;
+    let size = std::fs::metadata(path).map_err(|e| format!("读取本地文件信息失败：{}", e))?.len();
+    let mime = mime_of(name);
+    let dir_id = if dir.is_empty() { "0" } else { dir };
+    progress(0);
+    // 先算整文件 md5 / sha1，用于秒传
+    let (md5hex, sha1hex) = file_md5_sha1(path, canceled)?;
+    let now = now_ms();
+    let body = json!({
+        "file_name": name,
+        "size": size,
+        "pdir_fid": dir_id,
+        "format_type": mime,
+        "ccp_hash_update": true,
+        "l_created_at": now,
+        "l_updated_at": now,
+        "parallel_upload": false,
+        "dir_name": ""
+    });
+    let v = qk_up_req(agent, p, "/file/upload/pre", &body)?;
+    if !qk_ok(&v) {
+        return Err(format!("{}上传预检失败：{}", p.label(), qk_msg(&v)));
+    }
+    let data = v.get("data").cloned().unwrap_or(Value::Null);
+    if data.get("finish").and_then(|x| x.as_bool()).unwrap_or(false) {
+        progress(size);
+        return Ok(());
+    }
+    let task_id = val_str(&data, &["task_id"]);
+    // 秒传：提交整文件 md5 / sha1，命中则直接完成
+    if !md5hex.is_empty() && !task_id.is_empty() {
+        if let Ok(hv) = qk_up_req(agent, p, "/file/update/hash", &json!({"md5": md5hex, "sha1": sha1hex, "task_id": task_id})) {
+            if qk_ok(&hv) && hv.pointer("/data/finish").and_then(|x| x.as_bool()).unwrap_or(false) {
+                progress(size);
+                return Ok(());
+            }
+        }
+    }
+    let upload_id = val_str(&data, &["upload_id"]);
+    let obj_key = val_str(&data, &["obj_key"]);
+    let bucket = val_str(&data, &["bucket"]);
+    let auth_info = val_str(&data, &["auth_info"]);
+    let mut host = val_str(&data, &["upload_url"]);
+    for pre in ["https://", "http://"] {
+        if let Some(rest) = host.strip_prefix(pre) {
+            host = rest.to_string();
+        }
+    }
+    let host = host.trim_end_matches('/').to_string();
+    if upload_id.is_empty() || obj_key.is_empty() || bucket.is_empty() || host.is_empty() || auth_info.is_empty() {
+        return Err(format!("{}上传预检返回信息不完整", p.label()));
+    }
+    let format_type = {
+        let s = val_str(&data, &["format_type"]);
+        if s.is_empty() { mime.to_string() } else { s }
+    };
+    let callback = data.get("callback").cloned().unwrap_or(Value::Null);
+    let part_size = v
+        .pointer("/metadata/part_size")
+        .and_then(|x| x.as_u64())
+        .unwrap_or(4 * 1024 * 1024)
+        .max(1024 * 1024);
+    let mut f = std::fs::File::open(path).map_err(|e| format!("打开本地文件失败：{}", e))?;
+    let n_parts = if size == 0 { 1 } else { ((size + part_size - 1) / part_size) as usize };
+    let mut etags: Vec<String> = Vec::with_capacity(n_parts);
+    let mut done: u64 = 0;
+    let cookie = cookie_of(p);
+    let origin = qk(p).origin;
+    for i in 0..n_parts {
+        if canceled() {
+            return Err(UPLOAD_CANCELED.into());
+        }
+        let this_len = if size == 0 { 0 } else { part_size.min(size - (i as u64) * part_size) as usize };
+        let mut buf = vec![0u8; this_len];
+        if this_len > 0 {
+            f.read_exact(&mut buf).map_err(|e| format!("读取本地文件失败：{}", e))?;
+        }
+        let part_no = i + 1;
+        let date = oss_http_date(now_secs());
+        let auth_meta = format!(
+            "PUT\n\n{}\n{}\nx-oss-date:{}\nx-oss-user-agent:{}\n/{}/{}?partNumber={}&uploadId={}",
+            format_type, date, date, UA_OSS, bucket, obj_key, part_no, upload_id
+        );
+        let auth_key = qk_up_auth(agent, p, &auth_info, &auth_meta, &task_id)?;
+        let url = format!("https://{}.{}//{}?partNumber={}&uploadId={}", bucket, host, obj_key, part_no, upload_id);
+        let resp = agent
+            .put(&url)
+            .set("Authorization", &auth_key)
+            .set("Content-Type", &format_type)
+            .set("x-oss-date", &date)
+            .set("x-oss-user-agent", UA_OSS)
+            .set("Referer", &format!("{}/", origin))
+            .set("Cookie", &cookie)
+            .send_bytes(&buf)
+            .map_err(|e| upload_err_text(p, "分片上传", e))?;
+        let etag = resp.header("etag").or_else(|| resp.header("ETag")).unwrap_or("").to_string();
+        if etag.is_empty() {
+            return Err(format!("{}分片上传未返回 ETag", p.label()));
+        }
+        let _ = resp.into_string();
+        etags.push(etag);
+        done += this_len as u64;
+        progress(done);
+    }
+    if canceled() {
+        return Err(UPLOAD_CANCELED.into());
+    }
+    // 合并分片（OSS CompleteMultipartUpload，带回调参数）
+    let mut xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<CompleteMultipartUpload>\n");
+    for (i, et) in etags.iter().enumerate() {
+        xml.push_str(&format!("<Part>\n<PartNumber>{}</PartNumber>\n<ETag>{}</ETag>\n</Part>\n", i + 1, et));
+    }
+    xml.push_str("</CompleteMultipartUpload>");
+    let content_md5 = b64_encode(&md5(xml.as_bytes()));
+    let cb_b64 = if callback.is_null() || callback.get("callbackUrl").is_none() {
+        String::new()
+    } else {
+        b64_encode(serde_json::to_string(&callback).unwrap_or_else(|_| "{}".into()).as_bytes())
+    };
+    let time = oss_http_date(now_secs());
+    let auth_meta = format!(
+        "POST\n{}\napplication/xml\n{}\nx-oss-callback:{}\nx-oss-date:{}\nx-oss-user-agent:{}\n/{}/{}?uploadId={}",
+        content_md5, time, cb_b64, time, UA_OSS, bucket, obj_key, upload_id
+    );
+    let auth_key = qk_up_auth(agent, p, &auth_info, &auth_meta, &task_id)?;
+    let url = format!("https://{}.{}/{}?uploadId={}", bucket, host, obj_key, upload_id);
+    let mut req = agent
+        .post(&url)
+        .set("Authorization", &auth_key)
+        .set("Content-MD5", &content_md5)
+        .set("Content-Type", "application/xml")
+        .set("x-oss-date", &time)
+        .set("x-oss-user-agent", UA_OSS)
+        .set("Referer", &format!("{}/", origin))
+        .set("Cookie", &cookie);
+    if !cb_b64.is_empty() {
+        req = req.set("x-oss-callback", &cb_b64);
+    }
+    let resp = req.send_bytes(xml.as_bytes()).map_err(|e| upload_err_text(p, "合并分片", e))?;
+    let _ = resp.into_string();
+    // 通知网盘服务端完成上传
+    let fv = qk_up_req(agent, p, "/file/upload/finish", &json!({"obj_key": obj_key, "task_id": task_id}))?;
+    if !qk_ok(&fv) {
+        return Err(format!("{}上传提交失败：{}", p.label(), qk_msg(&fv)));
+    }
+    progress(size);
+    Ok(())
+}
+
+// ---- 百度网盘（网页 Cookie） ----
+
+fn baidu_err_text(errno: i64) -> String {
+    match errno {
+        -7 => "文件或目录名错误或非法".to_string(),
+        -8 => "云端已存在同名文件".to_string(),
+        -9 => "云端目录不存在".to_string(),
+        31066 => "网盘空间不足".to_string(),
+        31024 => "登录态已失效，请重新登录".to_string(),
+        _ => format!("errno={}", errno),
+    }
+}
+
+fn baidu_upload(
+    agent: &ureq::Agent,
+    cookie: &str,
+    dir: &str,
+    path: &std::path::Path,
+    name: &str,
+    progress: &mut dyn FnMut(u64),
+    canceled: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    use std::io::Read;
+    let size = std::fs::metadata(path).map_err(|e| format!("读取本地文件信息失败：{}", e))?.len();
+    progress(0);
+    let token = baidu_bdstoken(agent, cookie)?;
+    let dir = dir.trim();
+    let parent = if dir.is_empty() { "/" } else { dir };
+    let remote = format!("{}/{}", parent.trim_end_matches('/'), name);
+    const SLICE: u64 = 4 * 1024 * 1024;
+    let n_parts = if size == 0 { 1 } else { ((size + SLICE - 1) / SLICE) as usize };
+    // 第一遍：流式读取，计算每个分片的 md5（block_list）
+    let mut block_md5: Vec<String> = Vec::with_capacity(n_parts);
+    {
+        let mut f = std::fs::File::open(path).map_err(|e| format!("打开本地文件失败：{}", e))?;
+        let mut buf = vec![0u8; SLICE.min(size.max(1)) as usize];
+        for i in 0..n_parts {
+            if canceled() {
+                return Err(UPLOAD_CANCELED.into());
+            }
+            let want = if size == 0 { 0 } else { SLICE.min(size - (i as u64) * SLICE) as usize };
+            if want > 0 {
+                f.read_exact(&mut buf[..want]).map_err(|e| format!("读取本地文件失败：{}", e))?;
+            }
+            block_md5.push(hex_of(&md5(&buf[..want])));
+        }
+    }
+    let block_json = serde_json::to_string(&block_md5).unwrap_or_else(|_| "[]".into());
+    // 预创建上传任务
+    let body = format!(
+        "path={}&size={}&isdir=0&autoinit=1&rtype=3&block_list={}",
+        enc(&remote),
+        size,
+        enc(&block_json)
+    );
+    let url = format!(
+        "https://pan.baidu.com/api/precreate?clienttype=0&app_id={}&web=1&bdstoken={}&channel=chunlei",
+        BAIDU_APPID, token
+    );
+    let pv = baidu_form(agent, &url, cookie, "", &body)?;
+    let errno = pv.get("errno").and_then(|x| x.as_i64()).unwrap_or(-1);
+    if errno != 0 {
+        return Err(format!("百度网盘上传预检失败（{}）", baidu_err_text(errno)));
+    }
+    // return_type=2 表示命中秒传 / 秒传成功
+    if pv.get("return_type").and_then(|x| x.as_i64()) == Some(2) {
+        progress(size);
+        return Ok(());
+    }
+    let uploadid = val_str(&pv, &["uploadid"]);
+    if uploadid.is_empty() {
+        if pv.get("info").is_some() {
+            progress(size);
+            return Ok(());
+        }
+        return Err("百度网盘上传预检未返回 uploadid".into());
+    }
+    // 第二遍：逐片上传
+    let mut f = std::fs::File::open(path).map_err(|e| format!("打开本地文件失败：{}", e))?;
+    let mut done: u64 = 0;
+    let boundary = "----SoftwareHubUploadBoundary7MA4YWxkTrZu0gW";
+    let head = format!(
+        "--{}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"blob\"\r\nContent-Type: application/octet-stream\r\n\r\n",
+        boundary
+    );
+    let tail = format!("\r\n--{}--\r\n", boundary);
+    for i in 0..n_parts {
+        if canceled() {
+            return Err(UPLOAD_CANCELED.into());
+        }
+        let want = if size == 0 { 0 } else { SLICE.min(size - (i as u64) * SLICE) as usize };
+        let mut buf = vec![0u8; want];
+        if want > 0 {
+            f.read_exact(&mut buf).map_err(|e| format!("读取本地文件失败：{}", e))?;
+        }
+        let mut body_bytes = Vec::with_capacity(head.len() + want + tail.len());
+        body_bytes.extend_from_slice(head.as_bytes());
+        body_bytes.extend_from_slice(&buf);
+        body_bytes.extend_from_slice(tail.as_bytes());
+        let url = format!(
+            "https://d.pcs.baidu.com/rest/2.0/pcs/superfile2?method=upload&app_id={}&type=tmpfile&path={}&uploadid={}&partseq={}",
+            BAIDU_APPID,
+            enc(&remote),
+            enc(&uploadid),
+            i
+        );
+        let resp = agent
+            .post(&url)
+            .set("Cookie", cookie)
+            .set("User-Agent", UA_WIN)
+            .set("Referer", "https://pan.baidu.com/disk/main")
+            .set("Accept", "*/*")
+            .set("Content-Type", &format!("multipart/form-data; boundary={}", boundary))
+            .send_bytes(&body_bytes)
+            .map_err(|e| upload_err_text(Platform::Baidu, "分片上传", e))?;
+        let txt = resp.into_string().unwrap_or_default();
+        let rv: Value = serde_json::from_str(&txt).unwrap_or(Value::Null);
+        if let Some(ec) = rv.get("error_code").and_then(|x| x.as_i64()) {
+            let msg = rv.get("error_msg").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            return Err(format!("百度网盘分片上传失败（{}）：{}", ec, msg));
+        }
+        if rv.get("md5").and_then(|x| x.as_str()).is_none() {
+            let snippet: String = txt.chars().take(120).collect();
+            return Err(format!("百度网盘分片上传返回异常：{}", snippet.trim()));
+        }
+        done += want as u64;
+        progress(done);
+    }
+    if canceled() {
+        return Err(UPLOAD_CANCELED.into());
+    }
+    // 提交创建文件
+    let body = format!(
+        "path={}&size={}&isdir=0&rtype=3&block_list={}&uploadid={}",
+        enc(&remote),
+        size,
+        enc(&block_json),
+        enc(&uploadid)
+    );
+    let url = format!(
+        "https://pan.baidu.com/api/create?a=commit&channel=chunlei&web=1&app_id={}&clienttype=0&bdstoken={}",
+        BAIDU_APPID, token
+    );
+    let cv = baidu_form(agent, &url, cookie, "", &body)?;
+    let errno = cv.get("errno").and_then(|x| x.as_i64()).unwrap_or(-1);
+    if errno != 0 {
+        return Err(format!("百度网盘保存文件失败（{}）", baidu_err_text(errno)));
+    }
+    progress(size);
+    Ok(())
+}
+
+/// 移动云盘（139）：personal/new 的 create / getUploadUrl / complete + 分片 PUT
+fn c139_upload(
+    agent: &ureq::Agent,
+    cookie: &str,
+    dir: &str,
+    path: &std::path::Path,
+    name: &str,
+    progress: &mut dyn FnMut(u64),
+    canceled: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    let auth = c139_auth(cookie);
+    if auth.is_empty() {
+        return Err("移动云盘登录态缺少 authorization，请重新登录".into());
+    }
+    let account = c139_account_of(&auth);
+    let size = std::fs::metadata(path).map_err(|e| format!("读取本地文件信息失败：{}", e))?.len();
+    progress(0);
+    let hash = file_sha256(path, canceled)?;
+    const PART: u64 = 100 * 1024 * 1024;
+    let part_count = if size == 0 { 1 } else { ((size + PART - 1) / PART) as usize };
+    let make_parts = |from: usize, to: usize| -> Vec<Value> {
+        (from..to)
+            .map(|i| {
+                let start = (i as u64) * PART;
+                let psize = if size == 0 { 0 } else { PART.min(size - start) };
+                json!({ "partNumber": i + 1, "partSize": psize })
+            })
+            .collect()
+    };
+    let first_n = part_count.min(100);
+    let parent = if dir.is_empty() { "/" } else { dir };
+    let body = json!({
+        "contentHash": hash,
+        "contentHashAlgorithm": "SHA256",
+        "contentType": "application/octet-stream",
+        "parallelUpload": false,
+        "partInfos": make_parts(0, first_n),
+        "size": size,
+        "parentFileId": parent,
+        "name": name,
+        "type": "file",
+        "fileRenameMode": "auto_rename",
+    });
+    let rawv = c139_post(agent, &format!("{}/hcy/file/create", C139_BASE), &body.to_string(), cookie)?;
+    let v = rawv.get("data").filter(|x| x.is_object()).cloned().unwrap_or(rawv.clone());
+    if v.get("exist").and_then(|x| x.as_bool()).unwrap_or(false) {
+        progress(size);
+        return Ok(());
+    }
+    let file_id = val_str(&v, &["fileId", "file_id"]);
+    let upload_id = val_str(&v, &["uploadId", "upload_id"]);
+    let mut urls: std::collections::HashMap<usize, String> = std::collections::HashMap::new();
+    let mut collect = |arr: &[Value], map: &mut std::collections::HashMap<usize, String>| {
+        for p in arr {
+            let pn = p.get("partNumber").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+            let u = val_str(p, &["uploadUrl", "upload_url"]);
+            if pn > 0 && !u.is_empty() {
+                map.insert(pn, u);
+            }
+        }
+    };
+    let mut initial = v.get("partInfos").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+    if initial.is_empty() {
+        if let Some(arr) = v.get("partInfoList").and_then(|x| x.as_array()) {
+            initial = arr.clone();
+        }
+    }
+    if initial.is_empty() {
+        // 秒传（服务端已有相同内容）
+        progress(size);
+        return Ok(());
+    }
+    if file_id.is_empty() || upload_id.is_empty() {
+        return Err("移动云盘上传初始化未返回 fileId / uploadId".into());
+    }
+    collect(&initial, &mut urls);
+    // 超过 100 个分片时分批申请上传地址
+    let mut start = 100;
+    while part_count > 100 && start < part_count {
+        let end = (start + 100).min(part_count);
+        let req = json!({
+            "fileId": file_id,
+            "uploadId": upload_id,
+            "partInfos": make_parts(start, end),
+            "commonAccountInfo": { "account": account, "accountType": 1 },
+        });
+        let r = c139_post(agent, &format!("{}/hcy/file/getUploadUrl", C139_BASE), &req.to_string(), cookie)?;
+        let rd = r.get("data").filter(|x| x.is_object()).cloned().unwrap_or(r);
+        if let Some(arr) = rd.get("partInfos").and_then(|x| x.as_array()) {
+            collect(arr, &mut urls);
+        }
+        start = end;
+    }
+    let mut f = std::fs::File::open(path).map_err(|e| format!("打开本地文件失败：{}", e))?;
+    let mut done = 0u64;
+    for i in 0..part_count {
+        if canceled() {
+            return Err(UPLOAD_CANCELED.into());
+        }
+        let pn = i + 1;
+        let url = urls.get(&pn).cloned().unwrap_or_default();
+        if url.is_empty() {
+            return Err(format!("移动云盘第 {} 个分片地址为空", pn));
+        }
+        let this_len = if size == 0 { 0 } else { PART.min(size - (i as u64) * PART) as usize };
+        let mut buf = vec![0u8; this_len];
+        if this_len > 0 {
+            f.read_exact(&mut buf).map_err(|e| format!("读取本地文件失败：{}", e))?;
+        }
+        let req = agent
+            .put(&url)
+            .set("User-Agent", UA_WIN)
+            .set("Content-Type", "application/octet-stream")
+            .set("Origin", "https://yun.139.com")
+            .set("Referer", "https://yun.139.com/");
+        let resp = upload_send_bytes(req, &buf, Platform::Pan139, &format!("分片 {} 上传", pn))?;
+        let st = resp.status();
+        if !(200..300).contains(&st) {
+            return Err(format!("移动云盘分片上传失败（HTTP {}）", st));
+        }
+        done += this_len as u64;
+        progress(done);
+    }
+    if canceled() {
+        return Err(UPLOAD_CANCELED.into());
+    }
+    let cv = c139_post(
+        agent,
+        &format!("{}/hcy/file/complete", C139_BASE),
+        &json!({ "contentHash": hash, "contentHashAlgorithm": "SHA256", "fileId": file_id, "uploadId": upload_id }).to_string(),
+        cookie,
+    )?;
+    let _ = cv;
+    progress(size);
+    Ok(())
+}
+
+/// 迅雷云盘 GCID 摘要：按块 SHA1，再对块摘要拼接做 SHA1
+fn file_gcid(path: &std::path::Path, size: u64, canceled: &dyn Fn() -> bool) -> Result<String, String> {
+    let mut block: i64 = 0x40000;
+    while (size as f64) / (block as f64) > 0x200 as f64 && block < 0x200000 {
+        block <<= 1;
+    }
+    let block = block as usize;
+    let mut outer = ring::digest::Context::new(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY);
+    let mut inner = ring::digest::Context::new(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY);
+    let mut f = std::fs::File::open(path).map_err(|e| format!("打开本地文件失败：{}", e))?;
+    let mut buf = vec![0u8; 1024 * 1024];
+    let mut left = block;
+    loop {
+        if canceled() {
+            return Err(UPLOAD_CANCELED.into());
+        }
+        let n = f.read(&mut buf).map_err(|e| format!("读取本地文件失败：{}", e))?;
+        if n == 0 {
+            break;
+        }
+        let mut pos = 0usize;
+        while pos < n {
+            let take = left.min(n - pos);
+            inner.update(&buf[pos..pos + take]);
+            pos += take;
+            left -= take;
+            if left == 0 {
+                outer.update(inner.finish().as_ref());
+                inner = ring::digest::Context::new(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY);
+                left = block;
+            }
+        }
+    }
+    if left != block {
+        outer.update(inner.finish().as_ref());
+    }
+    Ok(hex_of(outer.finish().as_ref()))
+}
+
+fn aws_v4_put(
+    agent: &ureq::Agent,
+    endpoint: &str,
+    bucket: &str,
+    key: &str,
+    region: &str,
+    ak: &str,
+    sk: &str,
+    token: &str,
+    data: &[u8],
+    p: Platform,
+) -> Result<(), String> {
+    let ep = endpoint.trim();
+    let ep = if ep.starts_with("http://") || ep.starts_with("https://") {
+        ep.trim_end_matches('/').to_string()
+    } else {
+        format!("https://{}", ep.trim_end_matches('/'))
+    };
+    let scheme_end = ep.find("://").ok_or("S3 端点格式无效")?;
+    let scheme = &ep[..scheme_end];
+    let rest = &ep[scheme_end + 3..];
+    let (host_part, base_path) = match rest.find('/') {
+        Some(i) => (&rest[..i], rest[i..].trim_matches('/').to_string()),
+        None => (rest, String::new()),
+    };
+    let prefix = format!("{}.", bucket);
+    let host = if host_part.starts_with(&prefix) || bucket.is_empty() {
+        host_part.to_string()
+    } else {
+        format!("{}{}", prefix, host_part)
+    };
+    let encoded_key = key.trim_start_matches('/').split('/').map(dav_quote_seg).collect::<Vec<_>>().join("/");
+    let mut uri = String::from("/");
+    if !base_path.is_empty() {
+        uri.push_str(&base_path);
+        uri.push('/');
+    }
+    uri.push_str(&encoded_key);
+    let url = format!("{}://{}{}", scheme, host, uri);
+    let now = now_secs() as i64;
+    let (y, mo, d, h, mi, s) = civil(now);
+    let amz_date = format!("{:04}{:02}{:02}T{:02}{:02}{:02}Z", y, mo, d, h, mi, s);
+    let date = &amz_date[..8];
+    let payload_hash = sha256_hex_bytes(data);
+    let canonical_headers = format!(
+        "host:{}\nx-amz-content-sha256:{}\nx-amz-date:{}\nx-amz-security-token:{}\n",
+        host, payload_hash, amz_date, token
+    );
+    let signed_headers = "host;x-amz-content-sha256;x-amz-date;x-amz-security-token";
+    let canonical_req = format!("PUT\n{}\n\n{}\n{}\n{}", uri, canonical_headers, signed_headers, payload_hash);
+    let scope = format!("{}/{}/s3/aws4_request", date, region);
+    let string_to_sign = format!("AWS4-HMAC-SHA256\n{}\n{}\n{}", amz_date, scope, sha256_hex_bytes(canonical_req.as_bytes()));
+    let k_date = hmac_sha256_bytes(format!("AWS4{}", sk).as_bytes(), date.as_bytes());
+    let k_region = hmac_sha256_bytes(&k_date, region.as_bytes());
+    let k_service = hmac_sha256_bytes(&k_region, b"s3");
+    let k_sign = hmac_sha256_bytes(&k_service, b"aws4_request");
+    let sig = hex_of(&hmac_sha256_bytes(&k_sign, string_to_sign.as_bytes()));
+    let auth = format!(
+        "AWS4-HMAC-SHA256 Credential={}/{}, SignedHeaders={}, Signature={}",
+        ak, scope, signed_headers, sig
+    );
+    let req = agent
+        .put(&url)
+        .set("User-Agent", UA_WIN)
+        .set("x-amz-content-sha256", &payload_hash)
+        .set("x-amz-date", &amz_date)
+        .set("x-amz-security-token", token)
+        .set("Authorization", &auth)
+        .set("Content-Type", "application/octet-stream");
+    match req.send_bytes(data) {
+        Ok(_) => Ok(()),
+        Err(e) => Err(upload_err_text(p, "S3 上传", e)),
+    }
+}
+
+/// 迅雷云盘：创建上传任务（GCID + 可续传 S3 参数）+ S3 SigV4 PUT
+fn xl_upload(
+    agent: &ureq::Agent,
+    cred: &XlCred,
+    dir: &str,
+    path: &std::path::Path,
+    name: &str,
+    progress: &mut dyn FnMut(u64),
+    canceled: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    let size = std::fs::metadata(path).map_err(|e| format!("读取本地文件信息失败：{}", e))?.len();
+    progress(0);
+    let gcid = file_gcid(path, size, canceled)?;
+    let body = json!({
+        "kind": "drive#file",
+        "parent_id": dir,
+        "name": name,
+        "size": size,
+        "hash": gcid,
+        "upload_type": "UPLOAD_TYPE_RESUMABLE",
+    });
+    let v = xl_pan(agent, cred, "POST:/drive/v1/files", "POST", "https://api-pan.xunlei.com/drive/v1/files", Some(body))?;
+    if v.get("upload_type").and_then(|x| x.as_str()) == Some("UPLOAD_TYPE_NONE") {
+        progress(size);
+        return Ok(());
+    }
+    let params = v.pointer("/resumable/params").cloned().unwrap_or(Value::Null);
+    let ep = val_str(&params, &["endpoint", "endPoint"]);
+    let bucket = val_str(&params, &["bucket"]);
+    let key = val_str(&params, &["key"]);
+    let ak = val_str(&params, &["access_key_id", "accessKeyId"]);
+    let sk = val_str(&params, &["access_key_secret", "accessKeySecret"]);
+    let token = val_str(&params, &["security_token", "securityToken"]);
+    if ep.is_empty() || key.is_empty() || ak.is_empty() || sk.is_empty() {
+        return Err("迅雷云盘未返回可用的上传参数".into());
+    }
+    if canceled() {
+        return Err(UPLOAD_CANCELED.into());
+    }
+    let data = read_file_progress(path, progress, canceled)?;
+    // 迅雷 S3 使用固定区域名
+    aws_v4_put(agent, &ep, &bucket, &key, "xunlei", &ak, &sk, &token, &data, Platform::Xunlei)?;
+    progress(size);
+    Ok(())
+}
+
+/// 蓝奏云：html5up.php multipart 上传（Cookie 登录态）
+fn lz_upload(
+    agent: &ureq::Agent,
+    cookie: &str,
+    dir: &str,
+    path: &std::path::Path,
+    name: &str,
+    progress: &mut dyn FnMut(u64),
+    canceled: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    let data = read_file_progress(path, progress, canceled)?;
+    let folder = if dir.trim().is_empty() { "-1" } else { dir.trim() };
+    let boundary = format!("----ArmoryLanzou{}", now_ms());
+    let fields = [
+        ("task", "1"),
+        ("vie", "2"),
+        ("ve", "2"),
+        ("id", "WU_FILE_0"),
+        ("name", name),
+        ("folder_id_bb_n", folder),
+    ];
+    let body = multipart_build(&boundary, &fields, "upload_file", name, "application/octet-stream", &data);
+    let mut cookie_eff = cookie.to_string();
+    for attempt in 0..2 {
+        let req = agent
+            .post("https://pc.woozooo.com/html5up.php")
+            .set("User-Agent", UA_WIN)
+            .set("Cookie", &cookie_eff)
+            .set("Referer", "https://pc.woozooo.com/mydisk.php")
+            .set("Origin", "https://pc.woozooo.com")
+            .set("X-Requested-With", "XMLHttpRequest")
+            .set("Content-Type", &format!("multipart/form-data; boundary={}", boundary));
+        let (st, txt) = match req.send_bytes(&body) {
+            Ok(r) => (r.status(), r.into_string().unwrap_or_default()),
+            Err(ureq::Error::Status(st, r)) => (st, r.into_string().unwrap_or_default()),
+            Err(e) => return Err(upload_err_text(Platform::Lanzou, "上传", e)),
+        };
+        if attempt == 0 && txt.contains("arg1=") {
+            if let Ok(re) = regex::Regex::new(r#"arg1\s*=\s*['"]([^'"]+)['"]"#) {
+                if let Some(c) = re.captures(&txt) {
+                    let val = lz_acw_sc_v2(&c[1]);
+                    if !val.is_empty() {
+                        cookie_eff = format!("{}; acw_sc__v2={}", cookie_eff, val);
+                        continue;
+                    }
+                }
+            }
+        }
+        let v: Value = serde_json::from_str(&txt).unwrap_or(Value::Null);
+        let zt = v.get("zt").and_then(|x| x.as_i64().or_else(|| x.as_str().and_then(|s| s.parse().ok()))).unwrap_or(0);
+        if st < 400 && matches!(zt, 1 | 2 | 4) {
+            progress(data.len() as u64);
+            return Ok(());
+        }
+        let info = val_str(&v, &["inf", "info", "msg"]);
+        return Err(format!(
+            "蓝奏云上传失败：{}",
+            if !info.is_empty() {
+                info
+            } else if zt == 9 {
+                "登录态已失效，请重新登录蓝奏云".to_string()
+            } else if txt.is_empty() {
+                format!("HTTP {}", st)
+            } else {
+                txt.chars().take(120).collect::<String>()
+            }
+        ));
+    }
+    Err("蓝奏云上传触发人机校验，请稍后重试".into())
+}
+
+/// 城通网盘：申请上传地址 + multipart 上传
+fn ct_upload(
+    agent: &ureq::Agent,
+    cred: &str,
+    dir: &str,
+    path: &std::path::Path,
+    name: &str,
+    progress: &mut dyn FnMut(u64),
+    canceled: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    let sess = ct_session(cred);
+    if sess.is_empty() {
+        return Err("还没有填写城通网盘 session 凭证".into());
+    }
+    let folder = if dir.trim().is_empty() { "d0" } else { dir.trim() };
+    let v = ct_post(
+        agent,
+        "/v1/public/file/upload",
+        json!({ "session": sess, "folder_id": folder }),
+    )?;
+    let data_node = v.get("data").filter(|x| x.is_object()).unwrap_or(&v);
+    let mut url = val_str(data_node, &["upload_url", "uploadUrl", "url"]);
+    if url.is_empty() {
+        url = val_str(&v, &["upload_url", "uploadUrl", "url"]);
+    }
+    if url.is_empty() {
+        return Err("城通网盘未返回上传地址（可能账号/接口未开放上传）".into());
+    }
+    if url.starts_with("//") {
+        url = format!("https:{}", url);
+    }
+    let data = read_file_progress(path, progress, canceled)?;
+    let boundary = format!("----ArmoryCT{}", now_ms());
+    let body = multipart_build(&boundary, &[], "file", name, "application/octet-stream", &data);
+    let req = agent
+        .post(&url)
+        .set("User-Agent", UA_WIN)
+        .set("Referer", "https://www.ctfile.com/")
+        .set("Origin", "https://www.ctfile.com")
+        .set("Content-Type", &format!("multipart/form-data; boundary={}", boundary));
+    match req.send_bytes(&body) {
+        Ok(r) => {
+            let txt = r.into_string().unwrap_or_default();
+            let v2: Value = serde_json::from_str(&txt).unwrap_or(Value::Null);
+            let code = v2.get("code").and_then(|x| x.as_i64()).unwrap_or(200);
+            if code != 0 && code != 200 {
+                let msg = val_str(&v2, &["msg", "message", "error"]);
+                return Err(format!("城通网盘上传失败：{}", if msg.is_empty() { format!("code={}", code) } else { msg }));
+            }
+            progress(data.len() as u64);
+            Ok(())
+        }
+        Err(e) => Err(upload_err_text(Platform::Chengtong, "上传", e)),
+    }
+}
+
+/// 光鸭云盘：get_res_center_token + 阿里云 OSS V1 签名 PutObject + 等待任务完成
+fn gy_upload(
+    agent: &ureq::Agent,
+    raw: &str,
+    dir: &str,
+    path: &std::path::Path,
+    name: &str,
+    progress: &mut dyn FnMut(u64),
+    canceled: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    let size = std::fs::metadata(path).map_err(|e| format!("读取本地文件信息失败：{}", e))?.len();
+    progress(0);
+    let parent = if dir.is_empty() { "" } else { dir };
+    let body = json!({
+        "capacity": 2,
+        "name": name,
+        "parentId": parent,
+        "res": { "fileSize": size },
+    });
+    let v = gy_post(agent, raw, "/nd.bizuserres.s/v1/get_res_center_token", Some(&body))?;
+    let code = v.get("code").and_then(|x| x.as_i64()).unwrap_or(0);
+    let msg = val_str(&v, &["msg"]);
+    if !msg.is_empty() && !msg.eq_ignore_ascii_case("success") {
+        return Err(format!("光鸭云盘获取上传令牌失败：{}（code={}）", msg, code));
+    }
+    let d = v.get("data").cloned().unwrap_or(Value::Null);
+    let task_id = val_str(&d, &["taskId", "taskID"]);
+    if code == 156 {
+        if task_id.is_empty() {
+            return Err("光鸭云盘秒传未返回任务 ID".into());
+        }
+        gy_wait_upload_task(agent, raw, &task_id)?;
+        progress(size);
+        return Ok(());
+    }
+    let creds = d.get("creds").cloned().unwrap_or(Value::Null);
+    let mut ak = val_str(&d, &["accessKeyID", "accessKeyId", "AccessKeyId"]);
+    let mut sk = val_str(&d, &["secretAccessKey", "SecretAccessKey"]);
+    let mut stoken = val_str(&d, &["sessionToken", "SessionToken"]);
+    if ak.is_empty() {
+        ak = val_str(&creds, &["accessKeyID", "accessKeyId", "AccessKeyId"]);
+    }
+    if sk.is_empty() {
+        sk = val_str(&creds, &["secretAccessKey", "SecretAccessKey"]);
+    }
+    if stoken.is_empty() {
+        stoken = val_str(&creds, &["sessionToken", "SessionToken"]);
+    }
+    let bucket = val_str(&d, &["bucketName", "BucketName"]);
+    let object_path = val_str(&d, &["objectPath", "ObjectPath"]);
+    let mut ep = val_str(&d, &["endPoint", "EndPoint", "endpoint"]);
+    let full_ep = val_str(&d, &["fullEndPoint", "FullEndPoint", "fullEndpoint"]);
+    if ep.is_empty() {
+        ep = full_ep.clone();
+    }
+    if !ep.is_empty() && !ep.starts_with("http://") && !ep.starts_with("https://") {
+        if !full_ep.is_empty() {
+            ep = full_ep;
+        } else if !bucket.is_empty() {
+            let prefix = format!("{}.", bucket);
+            ep = if ep.starts_with(&prefix) {
+                format!("https://{}", ep)
+            } else {
+                format!("https://{}.{}", bucket, ep)
+            };
+        } else {
+            ep = format!("https://{}", ep);
+        }
+    }
+    if task_id.is_empty() || object_path.is_empty() || bucket.is_empty() || ep.is_empty() || ak.is_empty() || sk.is_empty() {
+        return Err("光鸭云盘上传令牌不完整".into());
+    }
+    if canceled() {
+        return Err(UPLOAD_CANCELED.into());
+    }
+    let data = read_file_progress(path, progress, canceled)?;
+    let now = now_secs() as i64;
+    let (y, mo, d, h, mi, s) = civil(now);
+    const WD: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+    const MON: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let wd = WD[((now.div_euclid(86400) + 4).rem_euclid(7)) as usize];
+    let date = format!("{}, {:02} {} {:04} {:02}:{:02}:{:02} GMT", wd, d, MON[(mo - 1) as usize], y, h, mi, s);
+    let ct = "application/octet-stream";
+    let string_to_sign = format!(
+        "PUT\n\n{}\n{}\nx-oss-security-token:{}\n/{}/{}",
+        ct, date, stoken, bucket, object_path.trim_start_matches('/')
+    );
+    let sig = b64_encode(&hmac_sha1_bytes(sk.as_bytes(), string_to_sign.as_bytes()));
+    let auth = format!("OSS {}:{}", ak, sig);
+    let encoded_path = object_path
+        .trim_start_matches('/')
+        .split('/')
+        .map(dav_quote_seg)
+        .collect::<Vec<_>>()
+        .join("/");
+    let url = format!("{}/{}", ep.trim_end_matches('/'), encoded_path);
+    let req = agent
+        .put(&url)
+        .set("User-Agent", UA_WIN)
+        .set("Content-Type", ct)
+        .set("Date", &date)
+        .set("x-oss-security-token", &stoken)
+        .set("Authorization", &auth);
+    match req.send_bytes(&data) {
+        Ok(_) => {}
+        Err(e) => return Err(upload_err_text(Platform::Guangya, "OSS 上传", e)),
+    }
+    gy_wait_upload_task(agent, raw, &task_id)?;
+    progress(size);
+    Ok(())
+}
+
+fn gy_wait_upload_task(agent: &ureq::Agent, raw: &str, task_id: &str) -> Result<(), String> {
+    for i in 0..120 {
+        if i > 0 {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        let v = gy_post(agent, raw, "/nd.bizuserres.s/v1/file/get_info_by_task_id", Some(&json!({ "taskId": task_id })))?;
+        let d = v.get("data").cloned().unwrap_or(Value::Null);
+        if !val_str(&d, &["fileId", "fileID"]).is_empty() {
+            return Ok(());
+        }
+        let code = v.get("code").and_then(|x| x.as_i64()).unwrap_or(0);
+        match code {
+            145 | 146 | 147 | 155 | 163 | 0 => {}
+            _ => {
+                let msg = val_str(&v, &["msg"]);
+                return Err(format!(
+                    "光鸭云盘上传任务失败：{}",
+                    if msg.is_empty() { format!("code={}", code) } else { msg }
+                ));
+            }
+        }
+    }
+    Err("光鸭云盘上传任务处理超时，请稍后刷新目录".into())
+}
+
+/// 上传本地文件到个人网盘目录 `dir`（目录 ID，空 = 根目录；百度为路径）
+/// - `progress(sent)`：当前文件已上传字节数（0..=文件大小，含校验、合并阶段的推进）
+/// - `canceled()`：返回 true 时尽快中止并返回 `UPLOAD_CANCELED`
+pub fn drive_upload(
+    p: Platform,
+    dir: &str,
+    local: &std::path::Path,
+    name: &str,
+    progress: &mut dyn FnMut(u64),
+    canceled: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    if !supports_upload(p) {
+        return Err(format!("{}暂不支持上传", p.label()));
+    }
+    let cookie = cookie_of(p);
+    if cookie.is_empty() {
+        return Err(format!("{}还没有登录，请先在账号页网页登录", p.label()));
+    }
+    if canceled() {
+        return Err(UPLOAD_CANCELED.into());
+    }
+    let agent = upload_agent();
+    match p {
+        Platform::Quark | Platform::Uc => qk_upload(&agent, p, dir, local, name, progress, canceled),
+        Platform::Baidu => {
+            let cookie = baidu_cookie_ready(&cookie);
+            baidu_upload(&agent, &cookie, dir, local, name, progress, canceled)
+        }
+        Platform::Webdav => dav_upload(&agent, &cookie, dir, local, name, progress, canceled),
+        Platform::Aliyun => ali_upload(&agent, &cookie, dir, local, name, progress, canceled),
+        Platform::Pan123 => {
+            let token = p123_token(&cookie);
+            p123_upload(&agent, &token, dir, local, name, progress, canceled)
+        }
+        Platform::Pan139 => c139_upload(&agent, &cookie, dir, local, name, progress, canceled),
+        Platform::Xunlei => {
+            let cred = xl_cred();
+            xl_upload(&agent, &cred, dir, local, name, progress, canceled)
+        }
+        Platform::Lanzou => lz_upload(&agent, &cookie, dir, local, name, progress, canceled),
+        Platform::Chengtong => ct_upload(&agent, &cookie, dir, local, name, progress, canceled),
+        Platform::Guangya => gy_upload(&agent, &cookie, dir, local, name, progress, canceled),
+        _ => Err(format!("{}暂不支持上传", p.label())),
+    }
 }
 
 // ----------------------------------------------------------------------------
@@ -2890,8 +6372,71 @@ pub fn drive_list(p: Platform, dir: &str) -> Result<Vec<Entry>, String> {
         Platform::Pan115 => p115_list(&agent, &cookie, dir),
         Platform::Xunlei => xl_list(&agent, &xl_cred(), dir),
         Platform::Lanzou => lz_list(&agent, &cookie, dir),
+        Platform::Aliyun => ali_list(&agent, &cookie, dir),
+        Platform::Tianyi => ty_list(&agent, &cookie, dir),
+        Platform::Chengtong => ct_list(&agent, &cookie, dir),
+        Platform::Guangya => gy_list(&agent, &cookie, dir),
+        Platform::Webdav => dav_list(&agent, &cookie, dir),
         _ => Err(format!("{} 暂不支持进入网盘", p.label())),
     }
+}
+
+/// 可按系统默认程序预览 / 观看的文件类型（按扩展名分类，返回类型名用于提示）
+pub fn preview_kind(name: &str) -> Option<&'static str> {
+    let ext = name.rsplit_once('.')?.1.trim().to_ascii_lowercase();
+    let kind = match ext.as_str() {
+        "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "svg" | "ico" | "tif" | "tiff" | "avif" | "heic"
+        | "heif" => "图片",
+        "mp4" | "m4v" | "mkv" | "mov" | "avi" | "wmv" | "flv" | "webm" | "ts" | "mpg" | "mpeg" | "3gp"
+        | "rmvb" | "rm" | "m2ts" => "视频",
+        "mp3" | "wav" | "flac" | "aac" | "m4a" | "ogg" | "wma" | "opus" | "ape" => "音频",
+        "pdf" | "txt" | "md" | "markdown" | "log" | "json" | "xml" | "csv" | "tsv" | "html" | "htm"
+        | "rtf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "epub" | "mobi" | "azw3" | "srt"
+        | "ass" | "vtt" => "文档",
+        _ => return None,
+    };
+    Some(kind)
+}
+
+/// 文件是否支持预览（图片 / 视频 / 音频 / 文档）
+pub fn is_previewable(name: &str) -> bool {
+    preview_kind(name).is_some()
+}
+
+/// 下载网盘文件到本地预览缓存（先写 `.part` 临时文件，完成后替换目标文件）
+pub fn drive_preview_fetch(p: Platform, e: &Entry, dest: &std::path::Path) -> Result<u64, String> {
+    let spec = drive_download(p, e)?;
+    if let Some(par) = dest.parent() {
+        std::fs::create_dir_all(par).map_err(|x| format!("无法创建预览缓存目录：{}", x))?;
+    }
+    let agent = crate::download::new_agent();
+    let resp = crate::download::get_with(&agent, &spec.url, &spec.headers)
+        .call()
+        .map_err(|x| format!("下载预览失败：{}", x))?;
+    let ct = resp.header("content-type").unwrap_or("").to_ascii_lowercase();
+    let ext = dest.extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
+    if ct.contains("text/html") && ext != "html" && ext != "htm" {
+        return Err("下载源返回了网页而不是文件（可能需要在浏览器打开或重新登录）".into());
+    }
+    let tmp = std::path::PathBuf::from(format!("{}.part", dest.display()));
+    let _ = std::fs::remove_file(&tmp);
+    let mut reader = resp.into_reader();
+    let mut f = std::fs::File::create(&tmp).map_err(|x| format!("无法写入预览缓存：{}", x))?;
+    let n = std::io::copy(&mut reader, &mut f).map_err(|x| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("下载预览中断：{}", x)
+    })?;
+    use std::io::Write;
+    let _ = f.flush();
+    drop(f);
+    if dest.exists() {
+        let _ = std::fs::remove_file(dest);
+    }
+    std::fs::rename(&tmp, dest).map_err(|x| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("保存预览文件失败：{}", x)
+    })?;
+    Ok(n)
 }
 
 /// 个人网盘取下载直链（附带所需请求头）
@@ -2910,6 +6455,11 @@ pub fn drive_download(p: Platform, e: &Entry) -> Result<DlSpec, String> {
         Platform::Pan115 => p115_dl(&agent, &cookie, e),
         Platform::Xunlei => xl_dl(&agent, &xl_cred(), e),
         Platform::Lanzou => Err("蓝奏云个人盘下载直链暂未接入（列目录/编辑可用），可在浏览器打开官网下载".into()),
+        Platform::Aliyun => ali_dl(&agent, &cookie, e),
+        Platform::Tianyi => ty_dl(&agent, &cookie, e),
+        Platform::Chengtong => ct_dl(&agent, &cookie, e),
+        Platform::Guangya => gy_dl(&agent, &cookie, e),
+        Platform::Webdav => dav_dl(&cookie, e),
         _ => Err(format!("{} 暂不支持下载", p.label())),
     }
 }
@@ -2928,6 +6478,11 @@ pub fn drive_move(p: Platform, entries: &[Entry], dest: &str) -> Result<(), Stri
     match p {
         Platform::Baidu => baidu_move(&agent, &cookie, entries, dest),
         Platform::Quark | Platform::Uc => qk_move(&agent, p, entries, dest),
+        Platform::Aliyun => ali_move(&agent, &cookie, entries, dest),
+        Platform::Tianyi => ty_batch(&agent, &cookie, "MOVE", if dest.is_empty() { "-11" } else { dest }, entries),
+        Platform::Chengtong => ct_move(&agent, &cookie, entries, dest),
+        Platform::Guangya => gy_move(&agent, &cookie, entries, dest),
+        Platform::Webdav => dav_move(&agent, &cookie, entries, dest),
         _ => Err(format!("{} 暂未接入移动，可先在网页端操作", p.label())),
     }
 }
@@ -2968,6 +6523,11 @@ pub fn drive_mkdir(p: Platform, parent: &str, name: &str) -> Result<(), String> 
         Platform::Pan115 => p115_mkdir(&agent, &cookie, parent, name.trim()),
         Platform::Xunlei => xl_mkdir(&agent, &xl_cred(), parent, name.trim()),
         Platform::Lanzou => lz_mkdir(&agent, &cookie, parent, name.trim()),
+        Platform::Aliyun => ali_mkdir(&agent, &cookie, parent, name.trim()),
+        Platform::Tianyi => ty_mkdir(&agent, &cookie, parent, name.trim()),
+        Platform::Chengtong => ct_mkdir(&agent, &cookie, parent, name.trim()),
+        Platform::Guangya => gy_mkdir(&agent, &cookie, parent, name.trim()),
+        Platform::Webdav => dav_mkdir(&agent, &cookie, parent, name.trim()),
         _ => Err(format!("{} 暂不支持新建文件夹", p.label())),
     }
 }
@@ -2990,6 +6550,11 @@ pub fn drive_rename(p: Platform, e: &Entry, new_name: &str) -> Result<(), String
         Platform::Pan115 => p115_rename(&agent, &cookie, e, new_name.trim()),
         Platform::Xunlei => xl_rename(&agent, &xl_cred(), e, new_name.trim()),
         Platform::Lanzou => lz_rename(&agent, &cookie, e, new_name.trim()),
+        Platform::Aliyun => ali_rename(&agent, &cookie, e, new_name.trim()),
+        Platform::Tianyi => ty_rename(&agent, &cookie, e, new_name.trim()),
+        Platform::Chengtong => ct_rename(&agent, &cookie, e, new_name.trim()),
+        Platform::Guangya => gy_rename(&agent, &cookie, e, new_name.trim()),
+        Platform::Webdav => dav_rename(&agent, &cookie, e, new_name.trim()),
         _ => Err(format!("{} 暂不支持重命名", p.label())),
     }
 }
@@ -3009,6 +6574,11 @@ pub fn drive_delete(p: Platform, e: &Entry) -> Result<(), String> {
         Platform::Pan115 => p115_delete(&agent, &cookie, e),
         Platform::Xunlei => xl_delete(&agent, &xl_cred(), e),
         Platform::Lanzou => lz_delete(&agent, &cookie, e),
+        Platform::Aliyun => ali_delete(&agent, &cookie, e),
+        Platform::Tianyi => ty_batch(&agent, &cookie, "DELETE", "", std::slice::from_ref(e)),
+        Platform::Chengtong => ct_delete(&agent, &cookie, e),
+        Platform::Guangya => gy_delete(&agent, &cookie, e),
+        Platform::Webdav => dav_delete(&agent, &cookie, e),
         _ => Err(format!("{} 暂不支持删除", p.label())),
     }
 }
@@ -3023,9 +6593,13 @@ pub fn share_parse(p: Platform, text: &str) -> Result<(ShareCtx, Vec<Entry>), St
         Platform::Baidu => baidu_share_parse(&agent, &parsed),
         Platform::Pan115 => p115_share_parse(&agent, &parsed),
         Platform::Xunlei => xl_share_parse(&agent, &parsed),
-        Platform::Pan139 => Err("移动云盘分享解析暂未接入（个人网盘浏览/下载/编辑已支持）".into()),
-        Platform::Lanzou => Err("蓝奏云分享解析暂未接入（个人网盘浏览/编辑已支持）".into()),
-        other => Err(format!("{} 分享解析暂未接入", other.label())),
+        Platform::Aliyun => ali_share_parse(&agent, &parsed),
+        Platform::Pan139 => c139_share_parse(&agent, &parsed),
+        Platform::Lanzou => lz_share_parse(&agent, &parsed),
+        Platform::Guangya => gy_share_parse(&agent, &parsed),
+        Platform::Tianyi => ty_share_parse(&agent, &parsed),
+        Platform::Chengtong => ct_share_parse(&agent, &parsed),
+        other => Err(format!("{} 分享解析暂未接入（WebDAV 无公开分享链接）", other.label())),
     }
 }
 
@@ -3041,6 +6615,12 @@ pub fn share_list(ctx: &mut ShareCtx, dir: &str) -> Result<Vec<Entry>, String> {
             p115_share_list(&agent, ctx, dir, &cookie)
         }
         Platform::Xunlei => xl_share_list(&agent, ctx, dir),
+        Platform::Aliyun => ali_share_list(&agent, ctx, dir),
+        Platform::Pan139 => c139_share_list(&agent, ctx, dir),
+        Platform::Lanzou => lz_share_list(&agent, ctx, dir),
+        Platform::Guangya => gy_share_list(&agent, ctx, dir),
+        Platform::Tianyi => ty_share_list(&agent, ctx, dir),
+        Platform::Chengtong => ct_share_list(&agent, ctx, dir),
         other => Err(format!("{} 分享目录浏览暂未接入", other.label())),
     }
 }
@@ -3054,6 +6634,12 @@ pub fn share_download(ctx: &ShareCtx, e: &Entry) -> Result<DlSpec, String> {
         Platform::Baidu => baidu_share_dl(&agent, ctx, e),
         Platform::Pan115 => p115_share_dl(&agent, ctx, e),
         Platform::Xunlei => xl_share_dl(&agent, ctx, e),
+        Platform::Aliyun => ali_share_dl(&agent, ctx, e),
+        Platform::Pan139 => c139_share_dl(&agent, ctx, e),
+        Platform::Lanzou => lz_share_dl(&agent, ctx, e),
+        Platform::Guangya => gy_share_dl(&agent, ctx, e),
+        Platform::Tianyi => ty_share_dl(&agent, ctx, e),
+        Platform::Chengtong => ct_share_dl(&agent, ctx, e),
         other => Err(format!("{} 分享下载暂未接入", other.label())),
     }
 }
@@ -3070,10 +6656,947 @@ pub fn share_save(ctx: &ShareCtx, entries: &[Entry], to_dir: &str) -> Result<(),
         Platform::Baidu => baidu_share_save(&agent, ctx, entries, to_dir),
         Platform::Pan115 => p115_share_save(&agent, ctx, entries, to_dir),
         Platform::Xunlei => xl_share_save(&agent, ctx, entries, to_dir),
+        Platform::Aliyun => ali_share_save(ctx, entries, to_dir),
         other => Err(format!("{} 转存暂未接入", other.label())),
     }
 }
 
+
+// ----------------------------------------------------------------------------
+// 剩余平台分享解析：移动云盘 139 / 蓝奏云 / 光鸭云盘 / 天翼云盘 / 城通网盘
+// ----------------------------------------------------------------------------
+use aes::Aes128;
+use cbc::cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
+use ring::rand::SecureRandom;
+
+fn origin_of(url: &str) -> String {
+    if let Some((scheme, rest)) = url.split_once("://") {
+        let host = rest.split('/').next().unwrap_or("");
+        if !host.is_empty() {
+            return format!("{}://{}", scheme, host);
+        }
+    }
+    String::new()
+}
+
+fn last_path_seg(url: &str) -> String {
+    let clean = url.split(&['?', '#'][..]).next().unwrap_or(url);
+    clean.trim_end_matches('/').rsplit('/').next().unwrap_or("").to_string()
+}
+
+fn compact14_time(s: &str) -> i64 {
+    let t = s.trim();
+    if t.len() >= 14 && t.as_bytes()[..14].iter().all(|c| c.is_ascii_digit()) {
+        let y = t[0..4].parse::<i64>().unwrap_or(0);
+        let mo = t[4..6].parse::<i64>().unwrap_or(0);
+        let d = t[6..8].parse::<i64>().unwrap_or(0);
+        let h = t[8..10].parse::<i64>().unwrap_or(0);
+        let mi = t[10..12].parse::<i64>().unwrap_or(0);
+        let se = t[12..14].parse::<i64>().unwrap_or(0);
+        if y >= 1970 && (1..=12).contains(&mo) && (1..=31).contains(&d) {
+            return days_from_civil(y, mo, d) * 86400 + h * 3600 + mi * 60 + se - 8 * 3600;
+        }
+    }
+    parse_time_str(t)
+}
+
+// -------------------------- 移动云盘 139 分享（AES-128-CBC） --------------------------
+const C139_SHARE_BASE: &str = "https://share-kd-njs.yun.139.com";
+
+fn yun139_share_encrypt(plain: &[u8]) -> Result<String, String> {
+    let key = b"PVGDwmcvfs1uV3d1";
+    let mut iv = [0u8; 16];
+    ring::rand::SystemRandom::new()
+        .fill(&mut iv)
+        .map_err(|_| "移动云盘分享：生成随机 IV 失败".to_string())?;
+    let mut buf = plain.to_vec();
+    let n = buf.len();
+    buf.resize(n + 16, 0);
+    let key_arr = aes::cipher::generic_array::GenericArray::clone_from_slice(key);
+    let iv_arr = aes::cipher::generic_array::GenericArray::clone_from_slice(&iv);
+    let ct = cbc::Encryptor::<Aes128>::new(&key_arr, &iv_arr)
+        .encrypt_padded_mut::<Pkcs7>(&mut buf, n)
+        .map_err(|_| "移动云盘分享：加密失败".to_string())?;
+    let mut out = iv.to_vec();
+    out.extend_from_slice(ct);
+    Ok(b64_encode(&out))
+}
+
+fn yun139_share_decrypt(b64: &str) -> Result<Vec<u8>, String> {
+    let key = b"PVGDwmcvfs1uV3d1";
+    let raw = b64_decode(b64.trim()).ok_or_else(|| "移动云盘分享：响应不是有效 Base64".to_string())?;
+    if raw.len() < 32 {
+        return Err("移动云盘分享：响应数据过短".into());
+    }
+    let iv_arr = aes::cipher::generic_array::GenericArray::clone_from_slice(&raw[..16]);
+    let key_arr = aes::cipher::generic_array::GenericArray::clone_from_slice(key);
+    let mut buf = raw[16..].to_vec();
+    let n = cbc::Decryptor::<Aes128>::new(&key_arr, &iv_arr)
+        .decrypt_padded_mut::<Pkcs7>(&mut buf)
+        .map_err(|_| "移动云盘分享：响应解密失败（可能登录态无效或接口有变）".to_string())?
+        .len();
+    buf.truncate(n);
+    Ok(buf)
+}
+
+fn c139_share_link_id(url: &str) -> String {
+    let pats = [
+        r"(?i)#/w/(?:group/)?i/([A-Za-z0-9_-]{4,})",
+        r"(?i)#/m/i\?([A-Za-z0-9_-]{4,})",
+        r"(?i)/w/i/([A-Za-z0-9_-]{4,})",
+        r"(?i)[?&](?:linkID|linkId|id)=([A-Za-z0-9_-]{4,})",
+    ];
+    for pat in pats {
+        if let Ok(re) = regex::Regex::new(pat) {
+            if let Some(c) = re.captures(url) {
+                return c[1].split(&['?', '#', '&', '/'][..]).next().unwrap_or("").to_string();
+            }
+        }
+    }
+    let seg = last_path_seg(url);
+    seg.split('@').next().unwrap_or("").to_string()
+}
+
+fn c139_share_post(agent: &ureq::Agent, path: &str, payload: &Value, cookie: &str) -> Result<Value, String> {
+    let raw_auth = c139_auth(cookie);
+    if raw_auth.is_empty() {
+        return Err("移动云盘分享解析需要登录：请到「账号」页登录移动云盘账号后重试".into());
+    }
+    let auth = if raw_auth.to_lowercase().starts_with("basic ") {
+        raw_auth.clone()
+    } else {
+        format!("Basic {}", raw_auth)
+    };
+    let body = yun139_share_encrypt(payload.to_string().as_bytes())?;
+    let h = vec![
+        hdr("User-Agent", "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"),
+        hdr("Accept", "application/json, text/plain, */*"),
+        hdr("Content-Type", "application/json;charset=UTF-8"),
+        hdr("Authorization", &auth),
+        hdr("X-Deviceinfo", "||9|12.27.0|firefox|140.0|12b780037221ab547c682223327dc9cd||linux unknow|1920X526|zh-CN|||"),
+        hdr("hcy-cool-flag", "1"),
+        hdr("CMS-DEVICE", "default"),
+        hdr("x-m4c-caller", "PC"),
+        hdr("X-Yun-Api-Version", "v1"),
+        hdr("Origin", "https://yun.139.com"),
+        hdr("Referer", "https://yun.139.com/"),
+    ];
+    let (st, txt) = http_raw_any(agent, "POST", &format!("{}{}", C139_SHARE_BASE, path), &h, Some(&body))?;
+    if st != 200 {
+        return Err(format!("移动云盘分享请求失败（HTTP {}）：{}", st, txt.chars().take(120).collect::<String>()));
+    }
+    let plain = yun139_share_decrypt(&txt)?;
+    if plain.starts_with(&[0x1f, 0x8b]) {
+        return Err("移动云盘分享响应为压缩格式，暂无法解压".into());
+    }
+    let v: Value = serde_json::from_slice(&plain)
+        .map_err(|_| format!("移动云盘分享响应异常：{}", String::from_utf8_lossy(&plain).chars().take(120).collect::<String>()))?;
+    let code = val_str(&v, &["code"]);
+    let ok = v.get("success").and_then(|x| x.as_bool()).unwrap_or(true);
+    if !ok || (!code.is_empty() && code != "0000" && code != "0" && code != "200") {
+        let msg = val_str(&v, &["message", "msg", "desc"]);
+        return Err(format!("移动云盘分享失败：{}{}", if msg.is_empty() { "请求被拒绝" } else { &msg }, if code.is_empty() { String::new() } else { format!("（code={}）", code) }));
+    }
+    Ok(v)
+}
+
+fn c139_share_list_dir(agent: &ureq::Agent, ctx: &ShareCtx, dir: &str) -> Result<Vec<Entry>, String> {
+    let cookie = cookie_of(Platform::Pan139);
+    let auth = c139_auth(&cookie);
+    let account = c139_account_of(&auth);
+    let pca = if dir.is_empty() { "root" } else { dir };
+    let mut req = json!({
+        "getOutLinkInfoReq": {
+            "account": account,
+            "linkID": ctx.pwd_id,
+            "pCaID": pca,
+        }
+    });
+    if !ctx.passcode.is_empty() {
+        req["getOutLinkInfoReq"]["passwd"] = json!(ctx.passcode);
+        req["getOutLinkInfoReq"]["pwd"] = json!(ctx.passcode);
+    }
+    let v = c139_share_post(agent, "/yun-share/richlifeApp/devapp/IOutLink/getOutLinkInfoV6", &req, &cookie)?;
+    let data = v.get("data").cloned().unwrap_or(Value::Null);
+    let mut out = Vec::new();
+    for it in data.get("caLst").and_then(|x| x.as_array()).into_iter().flatten() {
+        let id = val_str(it, &["caID", "caId", "id"]);
+        if id.is_empty() {
+            continue;
+        }
+        out.push(Entry {
+            id,
+            parent: pca.to_string(),
+            name: val_str(it, &["caName", "name"]),
+            size: 0,
+            is_dir: true,
+            token: String::new(),
+            mtime: compact14_time(&val_str(it, &["udTime", "updateTime", "utime"])),
+        });
+    }
+    for it in data.get("coLst").and_then(|x| x.as_array()).into_iter().flatten() {
+        let id = val_str(it, &["coID", "coId", "id"]);
+        if id.is_empty() {
+            continue;
+        }
+        out.push(Entry {
+            id,
+            parent: pca.to_string(),
+            name: val_str(it, &["coName", "name"]),
+            size: val_u64(it, &["coSize", "size"]),
+            is_dir: false,
+            token: String::new(),
+            mtime: compact14_time(&val_str(it, &["udTime", "updateTime", "utime"])),
+        });
+    }
+    Ok(out)
+}
+
+fn c139_share_parse(agent: &ureq::Agent, parsed: &yunx::Parsed) -> Result<(ShareCtx, Vec<Entry>), String> {
+    let link_id = c139_share_link_id(&parsed.url);
+    if link_id.is_empty() {
+        return Err("未识别到移动云盘分享 ID，请粘贴完整分享链接".into());
+    }
+    let mut ctx = ShareCtx {
+        platform: Platform::Pan139,
+        url: parsed.url.clone(),
+        pwd_id: link_id,
+        passcode: parsed.passcode.clone(),
+        stoken: String::new(),
+        extra: String::new(),
+    };
+    let list = c139_share_list_dir(agent, &ctx, "")?;
+    ctx.stoken = "ok".into();
+    Ok((ctx, list))
+}
+
+fn c139_share_list(agent: &ureq::Agent, ctx: &mut ShareCtx, dir: &str) -> Result<Vec<Entry>, String> {
+    c139_share_list_dir(agent, ctx, dir)
+}
+
+fn c139_share_dl(agent: &ureq::Agent, ctx: &ShareCtx, e: &Entry) -> Result<DlSpec, String> {
+    let cookie = cookie_of(Platform::Pan139);
+    let auth = c139_auth(&cookie);
+    let account = c139_account_of(&auth);
+    let req = json!({
+        "getContentInfoFromOutLinkReq": {
+            "contentId": e.id,
+            "linkID": ctx.pwd_id,
+            "account": account,
+        }
+    });
+    let v = c139_share_post(agent, "/yun-share/richlifeApp/devapp/IOutLink/getContentInfoFromOutLink", &req, &cookie)?;
+    let info = v.pointer("/data/contentInfo").cloned().unwrap_or(Value::Null);
+    let url = val_str(&info, &["cdnDownLoadUrl", "downloadURL", "downloadUrl", "presentURL"]);
+    if url.is_empty() {
+        return Err("移动云盘分享未返回下载链接".into());
+    }
+    Ok(DlSpec {
+        url,
+        headers: vec![
+            hdr("User-Agent", UA_WIN),
+            hdr("Referer", "https://yun.139.com/"),
+            hdr("Cookie", &cookie),
+        ],
+    })
+}
+
+// -------------------------- 蓝奏云分享 --------------------------
+fn lz_html_comment_clean(html: &str) -> String {
+    let re = regex::Regex::new(r"(?s)<!--.*?-->|//[^\r\n]*|/\*.*?\*/").unwrap();
+    re.replace_all(html, "").to_string()
+}
+
+fn lz_share_get(agent: &ureq::Agent, url: &str, referer: &str) -> Result<String, String> {
+    let mut headers = vec![hdr("User-Agent", LZ_WEB_UA), hdr("Referer", referer), hdr("Accept", "text/html,application/xhtml+xml")];
+    let (_, mut txt) = http_raw_any(agent, "GET", url, &headers, None)?;
+    if let Ok(re) = regex::Regex::new(r"arg1='([0-9A-Fa-f]{40})'") {
+        if let Some(c) = re.captures(&txt) {
+            let ck = lz_acw_sc_v2(&c[1]);
+            if !ck.is_empty() {
+                headers.push(hdr("Cookie", &format!("acw_sc__v2={}", ck)));
+                let (_, t2) = http_raw_any(agent, "GET", url, &headers, None)?;
+                txt = t2;
+            }
+        }
+    }
+    Ok(lz_html_comment_clean(&txt))
+}
+
+fn lz_html_json_map(html: &str) -> Result<std::collections::HashMap<String, String>, String> {
+    let start_re = regex::Regex::new(r"(?s)data\s*:\s*\{").unwrap();
+    let m = start_re.find(html).ok_or_else(|| "蓝奏云页面未找到 data 参数".to_string())?;
+    let bytes = html.as_bytes();
+    let mut i = m.end() - 1;
+    let mut depth = 0i32;
+    let mut end = None;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = Some(i + 1);
+                    break;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let end = end.ok_or_else(|| "蓝奏云页面 data 参数不完整".to_string())?;
+    let body = &html[m.end()..end - 1];
+    let kv = regex::Regex::new(r#"'([^']+)'\s*:\s*(?:'([^']*)'|"([^"]*)"|([^,}\s]+))"#).unwrap();
+    let mut map = std::collections::HashMap::new();
+    for cap in kv.captures_iter(body) {
+        let k = cap[1].to_string();
+        let raw_val = cap.get(2).or_else(|| cap.get(3)).or_else(|| cap.get(4)).map(|x| x.as_str().to_string()).unwrap_or_default();
+        if cap.get(2).is_some() || cap.get(3).is_some() {
+            map.insert(k, raw_val);
+        } else if raw_val.chars().all(|c| c.is_ascii_digit()) {
+            map.insert(k, raw_val);
+        } else {
+            let var_re = regex::Regex::new(&format!(r#"(?s)var\s+{}\s*=\s*(?:'([^']*)'|"([^"]*)"|([^;\s]+))\s*;"#, regex::escape(&raw_val))).unwrap();
+            let mut got = String::new();
+            for c in var_re.captures_iter(html) {
+                for idx in [1usize, 2, 3] {
+                    if let Some(x) = c.get(idx) {
+                        if !x.as_str().is_empty() {
+                            got = x.as_str().to_string();
+                        }
+                    }
+                }
+            }
+            map.insert(k, got);
+        }
+    }
+    Ok(map)
+}
+
+fn lz_find_js_fn(html: &str, name: &str) -> Option<String> {
+    let re = regex::Regex::new(&format!(r"(?is)function\s+{}[^{{]*\{{", regex::escape(name))).ok()?;
+    let m = re.find(html)?;
+    let bytes = html.as_bytes();
+    let mut depth = 0i32;
+    let mut i = m.end() - 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(html[m.start()..=i].to_string());
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn lz_ajax_url(data: &str, base: &str) -> String {
+    let re = regex::Regex::new(r#"(?i)((?:https?://[^'"\x60\s]+)?/ajax(?:m|files?)\.php\?(?:[^'"\x60\s#]*&)?file=(\d+)\b(?:&[^'"\x60\s#]*)?)"#).unwrap();
+    if let Some(c) = re.captures(data) {
+        let p = &c[1];
+        if p.to_lowercase().starts_with("http") {
+            return p.to_string();
+        }
+        return format!("{}{}", base.trim_end_matches('/'), p);
+    }
+    let id_re = regex::Regex::new(r#"(?i)\b(?:f_id|fid)\s*=\s*['"]?(\d+)['"]?\s*;"#).unwrap();
+    if let Some(c) = id_re.captures(data) {
+        return format!("{}/ajaxm.php?file={}", base.trim_end_matches('/'), &c[1]);
+    }
+    format!("{}/ajaxm.php", base.trim_end_matches('/'))
+}
+
+fn lz_form_from_map(map: &std::collections::HashMap<String, String>) -> String {
+    map.iter().map(|(k, v)| format!("{}={}", enc(k), enc(v))).collect::<Vec<_>>().join("&")
+}
+
+fn lz_share_file_link(agent: &ureq::Agent, base: &str, share_id: &str, pwd: &str, page: &str) -> Result<(String, String), String> {
+    let mut param;
+    let ajax_src;
+    if page.contains("pwdload") || page.contains("passwddiv") {
+        let f = lz_find_js_fn(page, "down_p").ok_or_else(|| "蓝奏云分享需要提取码，但未找到密码校验逻辑".to_string())?;
+        param = lz_html_json_map(&f)?;
+        param.insert("p".into(), pwd.to_string());
+        ajax_src = f;
+    } else {
+        let iframe_re = regex::Regex::new(r#"(?is)<iframe[^>]*src=["']([^"']+)["']"#).unwrap();
+        let src = iframe_re.captures(page).map(|c| c[1].to_string()).ok_or_else(|| "蓝奏云文件页未找到下载框架".to_string())?;
+        let iframe_url = if src.to_lowercase().starts_with("http") { src } else { format!("{}/{}", base.trim_end_matches('/'), src.trim_start_matches('/')) };
+        let next = lz_share_get(agent, &iframe_url, &format!("{}/{}", base, share_id))?;
+        param = lz_html_json_map(&next)?;
+        ajax_src = next;
+    }
+    let ajax = lz_ajax_url(&ajax_src, base);
+    let form = lz_form_from_map(&param);
+    let referer = format!("{}/{}", base.trim_end_matches('/'), share_id);
+    let headers = vec![
+        hdr("User-Agent", LZ_WEB_UA),
+        hdr("Referer", &referer),
+        hdr("Origin", base),
+        hdr("Accept", "application/json, text/javascript, */*; q=0.01"),
+        hdr("X-Requested-With", "XMLHttpRequest"),
+        hdr("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8"),
+    ];
+    let (st, txt) = http_raw_any(agent, "POST", &ajax, &headers, Some(&form))?;
+    if st != 200 {
+        return Err(format!("蓝奏云下载参数请求失败（HTTP {}）", st));
+    }
+    let v: Value = serde_json::from_str(&txt).map_err(|_| "蓝奏云下载参数返回异常".to_string())?;
+    let zt = v.get("zt").and_then(|x| x.as_i64()).unwrap_or(1);
+    let dom = val_str(&v, &["dom"]);
+    let rel = val_str(&v, &["url"]);
+    if zt != 1 || dom.is_empty() || rel.is_empty() {
+        let msg = val_str(&v, &["inf", "msg"]);
+        return Err(format!("蓝奏云解析失败：{}", if msg.is_empty() { "提取码错误或分享已失效".into() } else { msg }));
+    }
+    let name = val_str(&v, &["inf"]);
+    let url = if rel.to_lowercase().starts_with("http") {
+        rel
+    } else {
+        format!("{}/file/{}", dom.trim_end_matches('/'), rel.trim_start_matches('/'))
+    };
+    Ok((name, url))
+}
+
+fn lz_parse_size(s: &str) -> u64 {
+    let re = regex::Regex::new(r"(?i)([0-9.]+)\s*([bkmg]*)").unwrap();
+    let Some(c) = re.captures(s) else { return 0 };
+    let n: f64 = c[1].parse().unwrap_or(0.0);
+    match c[2].to_lowercase().as_str() {
+        "k" | "kb" => (n * 1024.0) as u64,
+        "m" | "mb" => (n * 1024.0 * 1024.0) as u64,
+        "g" | "gb" => (n * 1024.0 * 1024.0 * 1024.0) as u64,
+        _ => n as u64,
+    }
+}
+
+fn lz_parse_mtime(s: &str) -> i64 {
+    let t = s.trim();
+    if let Ok(n) = t.parse::<i64>() {
+        return norm_unix_ts(n);
+    }
+    let now = now_secs() as i64;
+    let re = regex::Regex::new(r"(\d+)\s*(秒|分钟|小时|天)前").unwrap();
+    if let Some(c) = re.captures(t) {
+        let n: i64 = c[1].parse().unwrap_or(0);
+        return match &c[2] {
+            "秒" => now - n,
+            "分钟" => now - n * 60,
+            "小时" => now - n * 3600,
+            "天" => now - n * 86400,
+            _ => now,
+        };
+    }
+    if t.contains("昨天") { return now - 86400; }
+    if t.contains("前天") { return now - 2 * 86400; }
+    parse_time_str(t)
+}
+
+fn lz_share_page_entries(agent: &ureq::Agent, base: &str, share_id: &str, pwd: &str) -> Result<Vec<Entry>, String> {
+    let url = format!("{}/{}", base.trim_end_matches('/'), share_id);
+    let page = lz_share_get(agent, &url, base)?;
+    if page.contains("取消分享") || page.contains("文件不存在") {
+        return Err("蓝奏云分享已取消或文件不存在".into());
+    }
+    let is_file = page.contains("class=\"fileinfo\"") || page.contains("id=\"file\"") || page.contains("文件描述");
+    if is_file {
+        let title_re = regex::Regex::new(r"(?is)<title>(.+?)\s*-\s*蓝奏云</title>").unwrap();
+        let name_re = regex::Regex::new(r#"(?is)<title>(.+?)\s*-\s*蓝奏云</title>|id="filenajax">(.+?)</div>|var\s+filename\s*=\s*['"](.+?)['"]"#).unwrap();
+        let mut name = name_re.captures(&page).and_then(|c| c.get(1).or_else(|| c.get(2)).or_else(|| c.get(3)).map(|m| m.as_str().to_string())).unwrap_or_default();
+        if name.is_empty() {
+            name = title_re.captures(&page).map(|c| c[1].to_string()).unwrap_or_else(|| share_id.to_string());
+        }
+        let name = name.replace("&amp;", "&").trim().to_string();
+        let size_re = regex::Regex::new(r"(?i)大小\W*([0-9.]+\s*[bkmg]+)").unwrap();
+        let size_s = size_re.captures(&page).map(|c| c[1].to_string()).unwrap_or_default();
+        let size = lz_parse_size(&size_s);
+        let time_re = regex::Regex::new(r"\d+\s*[秒天分小][钟时]?前|[昨前]天|\d{4}-\d{2}-\d{2}").unwrap();
+        let mtime = time_re.find(&page).map(|m| lz_parse_mtime(m.as_str())).unwrap_or(0);
+        return Ok(vec![Entry {
+            id: share_id.to_string(),
+            parent: String::new(),
+            name,
+            size,
+            is_dir: false,
+            token: String::new(),
+            mtime,
+        }]);
+    }
+    // 文件夹页
+    let mut out = Vec::new();
+    let folder_re = regex::Regex::new(r#"(?i)(?:folderlink|mbxfolder).+href="/(.+?)"(?:.+filename")?>(.+?)<"#).unwrap();
+    for c in folder_re.captures_iter(&page) {
+        let id = c[1].trim_matches('/').to_string();
+        if id.is_empty() { continue; }
+        out.push(Entry {
+            id,
+            parent: String::new(),
+            name: c[2].trim().to_string(),
+            size: 0,
+            is_dir: true,
+            token: "folder".into(),
+            mtime: 0,
+        });
+    }
+    let mut form = lz_html_json_map(&page).unwrap_or_default();
+    form.insert("pwd".into(), pwd.to_string());
+    let headers = vec![
+        hdr("User-Agent", LZ_WEB_UA),
+        hdr("Referer", &url),
+        hdr("Origin", base),
+        hdr("Accept", "application/json, text/javascript, */*; q=0.01"),
+        hdr("X-Requested-With", "XMLHttpRequest"),
+        hdr("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8"),
+    ];
+    for pg in 1..=60 {
+        form.insert("pg".into(), pg.to_string());
+        let body = lz_form_from_map(&form);
+        let (st, txt) = http_raw_any(agent, "POST", &format!("{}/filemoreajax.php", base.trim_end_matches('/')), &headers, Some(&body))?;
+        if st != 200 {
+            break;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(&txt) else { break };
+        let arr = v.get("text").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+        if arr.is_empty() {
+            if pg == 1 {
+                if let Some(msg) = v.get("inf").and_then(|x| x.as_str()) {
+                    if !msg.is_empty() && out.is_empty() {
+                        return Err(format!("蓝奏云分享解析失败：{}", msg));
+                    }
+                }
+            }
+            break;
+        }
+        for it in &arr {
+            let id = val_str(it, &["id"]);
+            if id.is_empty() { continue; }
+            out.push(Entry {
+                id,
+                parent: share_id.to_string(),
+                name: val_str(it, &["name_all", "name"]),
+                size: lz_parse_size(&val_str(it, &["size"])),
+                is_dir: false,
+                token: String::new(),
+                mtime: lz_parse_mtime(&val_str(it, &["time"])),
+            });
+        }
+    }
+    Ok(out)
+}
+
+fn lz_share_parse(agent: &ureq::Agent, parsed: &yunx::Parsed) -> Result<(ShareCtx, Vec<Entry>), String> {
+    let base = origin_of(&parsed.url);
+    if base.is_empty() {
+        return Err("蓝奏云链接格式无效".into());
+    }
+    let mut seg = last_path_seg(&parsed.url);
+    if let Some(x) = parsed.url.split("/s/").nth(1) {
+        seg = x.split(&['?', '#', '/'][..]).next().unwrap_or("").to_string();
+    }
+    if seg.is_empty() {
+        return Err("未识别到蓝奏云分享 ID".into());
+    }
+    let list = lz_share_page_entries(agent, &base, &seg, &parsed.passcode)?;
+    let ctx = ShareCtx {
+        platform: Platform::Lanzou,
+        url: parsed.url.clone(),
+        pwd_id: seg,
+        passcode: parsed.passcode.clone(),
+        stoken: base,
+        extra: String::new(),
+    };
+    Ok((ctx, list))
+}
+
+fn lz_share_list(agent: &ureq::Agent, ctx: &mut ShareCtx, dir: &str) -> Result<Vec<Entry>, String> {
+    let id = if dir.is_empty() { ctx.pwd_id.clone() } else { dir.to_string() };
+    let mut list = lz_share_page_entries(agent, &ctx.stoken, &id, &ctx.passcode)?;
+    for e in &mut list {
+        if e.parent.is_empty() {
+            e.parent = id.clone();
+        }
+    }
+    Ok(list)
+}
+
+fn lz_share_dl(agent: &ureq::Agent, ctx: &ShareCtx, e: &Entry) -> Result<DlSpec, String> {
+    let base = ctx.stoken.clone();
+    let url = format!("{}/{}", base.trim_end_matches('/'), e.id);
+    let page = lz_share_get(agent, &url, &base)?;
+    if page.contains("取消分享") || page.contains("文件不存在") {
+        return Err("蓝奏云分享已取消或文件不存在".into());
+    }
+    let (_, dl) = lz_share_file_link(agent, &base, &e.id, &ctx.passcode, &page)?;
+    Ok(DlSpec {
+        url: dl,
+        headers: vec![hdr("User-Agent", LZ_WEB_UA), hdr("Referer", &url)],
+    })
+}
+
+// -------------------------- 光鸭云盘分享 --------------------------
+fn gy_share_post(agent: &ureq::Agent, path: &str, body: &Value) -> Result<Value, String> {
+    let cookie = cookie_of(Platform::Guangya);
+    let cred = gy_parse(&cookie);
+    let h = gy_account_headers(&cred, false);
+    let url = format!("https://api.guangyapan.com{}", path);
+    let (st, txt) = http_raw_any(agent, "POST", &url, &h, Some(&body.to_string()))?;
+    if st != 200 {
+        return Err(format!("光鸭云盘请求失败（HTTP {}）：{}", st, txt.chars().take(140).collect::<String>()));
+    }
+    let v: Value = serde_json::from_str(&txt).map_err(|_| format!("光鸭云盘返回异常：{}", txt.chars().take(140).collect::<String>()))?;
+    let code = v.get("code").and_then(|x| x.as_i64()).unwrap_or(0);
+    if code != 0 && code != 200 {
+        let msg = val_str(&v, &["msg", "message", "error"]);
+        return Err(format!("光鸭云盘分享失败：{}{}", if msg.is_empty() { "请求被拒绝" } else { &msg }, format!("（code={}）", code)));
+    }
+    Ok(v)
+}
+
+fn gy_share_id(url: &str) -> String {
+    if let Ok(re) = regex::Regex::new(r"(?i)[?&](?:shareId|share_id)=([A-Za-z0-9_-]+)") {
+        if let Some(c) = re.captures(url) {
+            return c[1].to_string();
+        }
+    }
+    last_path_seg(url)
+}
+
+fn gy_share_parse(agent: &ureq::Agent, parsed: &yunx::Parsed) -> Result<(ShareCtx, Vec<Entry>), String> {
+    let share_id = gy_share_id(&parsed.url);
+    if share_id.is_empty() {
+        return Err("未识别到光鸭云盘分享 ID，请粘贴完整分享链接".into());
+    }
+    let summary = gy_share_post(agent, "/userres/v1/get_share_summary", &json!({"shareId": share_id.as_str()}))?;
+    let need_code = summary.pointer("/data/needCode").and_then(|x| x.as_bool()).unwrap_or(false);
+    if need_code && parsed.passcode.is_empty() {
+        return Err("该光鸭云盘分享需要提取码，请把提取码一起粘贴".into());
+    }
+    let mut body = json!({"shareId": share_id.as_str()});
+    if need_code || !parsed.passcode.is_empty() {
+        body["code"] = json!(parsed.passcode.as_str());
+    }
+    let tok_v = gy_share_post(agent, "/userres/v1/get_share_access_token", &body)
+        .map_err(|e| if e.contains("209") || e.contains("verifying") { "光鸭云盘分享审核中，暂时无法解析".to_string() } else { e })?;
+    let token = tok_v.pointer("/data/accessToken").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    if token.is_empty() {
+        return Err("光鸭云盘分享未返回访问令牌（提取码错误或分享已失效）".into());
+    }
+    let mut ctx = ShareCtx {
+        platform: Platform::Guangya,
+        url: parsed.url.clone(),
+        pwd_id: share_id,
+        passcode: parsed.passcode.clone(),
+        stoken: token,
+        extra: String::new(),
+    };
+    let list = gy_share_list(agent, &mut ctx, "")?;
+    Ok((ctx, list))
+}
+
+fn gy_share_list(agent: &ureq::Agent, ctx: &mut ShareCtx, dir: &str) -> Result<Vec<Entry>, String> {
+    let mut out = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..40 {
+        let mut body = json!({
+            "pageSize": 100,
+            "accessToken": ctx.stoken,
+            "orderBy": 0,
+            "sortType": 0,
+            "parentId": dir,
+        });
+        if let Some(c) = &cursor {
+            body["cursor"] = json!(c);
+        }
+        let v = gy_share_post(agent, "/userres/v1/get_share_page_files_list", &body)?;
+        let data = v.get("data").cloned().unwrap_or(Value::Null);
+        let arr = data.get("list").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+        if arr.is_empty() { break; }
+        for it in &arr {
+            let id = val_str(it, &["fileId", "file_id", "id"]);
+            if id.is_empty() || !seen.insert(id.clone()) { continue; }
+            let is_dir = it.get("resType").and_then(|x| x.as_i64()).unwrap_or(0) == 2
+                || it.get("isDir").and_then(|x| x.as_bool()).unwrap_or(false)
+                || it.get("isFolder").and_then(|x| x.as_bool()).unwrap_or(false);
+            out.push(Entry {
+                id,
+                parent: dir.to_string(),
+                name: val_str(it, &["fileName", "file_name", "name"]),
+                size: val_u64(it, &["fileSize", "file_size", "size"]),
+                is_dir,
+                token: String::new(),
+                mtime: entry_mtime(it, &["utime", "updateTime", "updatedAt", "mtime", "ctime", "createTime"]),
+            });
+        }
+        let more = data.get("hasMore").and_then(|x| x.as_bool()).unwrap_or(false);
+        let next = val_str(&data, &["cursor", "nextCursor"]);
+        if !more || next.is_empty() {
+            break;
+        }
+        if cursor.as_deref() == Some(next.as_str()) {
+            break;
+        }
+        cursor = Some(next);
+    }
+    Ok(out)
+}
+
+fn gy_share_dl(agent: &ureq::Agent, ctx: &ShareCtx, e: &Entry) -> Result<DlSpec, String> {
+    let mut body = json!({"fileId": e.id, "accessToken": ctx.stoken});
+    if !ctx.pwd_id.is_empty() {
+        body["shareId"] = json!(ctx.pwd_id);
+        body["orderId"] = json!("");
+    }
+    let v = gy_share_post(agent, "/userres/v1/get_share_download_url", &body)?;
+    let data = v.get("data").cloned().unwrap_or(Value::Null);
+    let url = val_str(&data, &["downloadUrl", "download_url", "url"]);
+    if url.is_empty() {
+        return Err("光鸭云盘分享未返回下载链接（可能需要登录或分享限制下载）".into());
+    }
+    Ok(DlSpec {
+        url,
+        headers: vec![
+            hdr("User-Agent", UA_WIN),
+            hdr("Referer", "https://www.guangyapan.com/"),
+            hdr("Origin", "https://www.guangyapan.com"),
+        ],
+    })
+}
+
+// -------------------------- 天翼云盘分享 --------------------------
+fn ty_share_id(url: &str) -> String {
+    if let Some(x) = url.split("/t/").nth(1) {
+        let seg = x.split(&['?', '#', '/'][..]).next().unwrap_or("");
+        if !seg.is_empty() {
+            return seg.to_string();
+        }
+    }
+    if let Ok(re) = regex::Regex::new(r"(?i)[?&](?:code|shareId|share_id)=([A-Za-z0-9_-]+)") {
+        if let Some(c) = re.captures(url) {
+            return c[1].to_string();
+        }
+    }
+    last_path_seg(url)
+}
+
+fn ty_share_api(agent: &ureq::Agent, url: &str, ctx_url: &str, cookie: &str) -> Result<Value, String> {
+    let mut h = vec![
+        hdr("User-Agent", UA_WIN),
+        hdr("Accept", "application/json, text/plain, */*"),
+        hdr("Referer", ctx_url),
+        hdr("Origin", "https://cloud.189.cn"),
+    ];
+    if !cookie.is_empty() {
+        h.push(hdr("Cookie", cookie));
+    }
+    let (st, txt) = http_raw_any(agent, "GET", url, &h, None)?;
+    if st != 200 {
+        return Err(format!("天翼云盘分享请求失败（HTTP {}）：{}", st, txt.chars().take(120).collect::<String>()));
+    }
+    let v: Value = serde_json::from_str(&txt).map_err(|_| format!("天翼云盘返回异常：{}", txt.chars().take(120).collect::<String>()))?;
+    if let Some(code) = v.get("errorCode").or_else(|| v.get("code")).and_then(|x| x.as_i64()) {
+        if code != 0 && code != 200 {
+            let msg = val_str(&v, &["errorMessage", "res_message", "message", "msg"]);
+            return Err(format!("天翼云盘分享失败：{}{}", if msg.is_empty() { "请求被拒绝" } else { &msg }, format!("（code={}）", code)));
+        }
+    }
+    Ok(v)
+}
+
+fn ty_share_list_dir(agent: &ureq::Agent, ctx: &ShareCtx, dir: &str) -> Result<Vec<Entry>, String> {
+    let cookie = cookie_of(Platform::Tianyi);
+    let mut url = format!(
+        "https://cloud.189.cn/api/portal/share/listShareFile.action?shareId={}&pageNum=1&pageSize=200&orderBy=name&desc=false",
+        enc(&ctx.pwd_id)
+    );
+    if !dir.is_empty() {
+        url.push_str(&format!("&fileId={}", enc(dir)));
+    }
+    if !ctx.passcode.is_empty() {
+        url.push_str(&format!("&accessCode={}", enc(&ctx.passcode)));
+    }
+    let v = ty_share_api(agent, &url, &ctx.url, &cookie)?;
+    let root = v.get("fileListAO").or_else(|| v.get("data")).unwrap_or(&v);
+    let folders = root.get("folderList").or_else(|| root.get("dirList")).and_then(|x| x.as_array()).cloned().unwrap_or_default();
+    let files = root.get("fileList").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+    if folders.is_empty() && files.is_empty() {
+        if let Some(msg) = v.get("res_message").or_else(|| v.get("errorMessage")).and_then(|x| x.as_str()) {
+            if !msg.is_empty() {
+                return Err(format!("天翼云盘分享解析失败：{}", msg));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for it in &folders {
+        let id = val_str(it, &["id", "fileId", "folderId"]);
+        if id.is_empty() { continue; }
+        out.push(Entry {
+            id,
+            parent: dir.to_string(),
+            name: val_str(it, &["name", "fileName", "folderName"]),
+            size: 0,
+            is_dir: true,
+            token: String::new(),
+            mtime: entry_mtime(it, &["lastOpTime", "modifyDate", "updateDate", "createDate"]),
+        });
+    }
+    for it in &files {
+        let id = val_str(it, &["id", "fileId"]);
+        if id.is_empty() { continue; }
+        out.push(Entry {
+            id,
+            parent: dir.to_string(),
+            name: val_str(it, &["name", "fileName"]),
+            size: val_u64(it, &["size", "fileSize"]),
+            is_dir: false,
+            token: String::new(),
+            mtime: entry_mtime(it, &["lastOpTime", "modifyDate", "updateDate", "createDate"]),
+        });
+    }
+    Ok(out)
+}
+
+fn ty_share_parse(agent: &ureq::Agent, parsed: &yunx::Parsed) -> Result<(ShareCtx, Vec<Entry>), String> {
+    let id = ty_share_id(&parsed.url);
+    if id.is_empty() {
+        return Err("未识别到天翼云盘分享 ID".into());
+    }
+    let ctx = ShareCtx {
+        platform: Platform::Tianyi,
+        url: parsed.url.clone(),
+        pwd_id: id,
+        passcode: parsed.passcode.clone(),
+        stoken: String::new(),
+        extra: String::new(),
+    };
+    let list = ty_share_list_dir(agent, &ctx, "")?;
+    Ok((ctx, list))
+}
+
+fn ty_share_list(agent: &ureq::Agent, ctx: &mut ShareCtx, dir: &str) -> Result<Vec<Entry>, String> {
+    ty_share_list_dir(agent, ctx, dir)
+}
+
+fn ty_share_dl(agent: &ureq::Agent, ctx: &ShareCtx, e: &Entry) -> Result<DlSpec, String> {
+    let cookie = cookie_of(Platform::Tianyi);
+    let mut q = format!("shareId={}&fileId={}", enc(&ctx.pwd_id), enc(&e.id));
+    if !ctx.passcode.is_empty() {
+        q.push_str(&format!("&accessCode={}", enc(&ctx.passcode)));
+    }
+    for path in [
+        "/api/portal/share/getShareFileDownloadUrl.action",
+        "/api/portal/share/downloadShareFile.action",
+        "/api/portal/share/getFileDownloadUrl.action",
+    ] {
+        let url = format!("https://cloud.189.cn{}{}", path, format!("?{}", q));
+        if let Ok(v) = ty_share_api(agent, &url, &ctx.url, &cookie) {
+            let data = v.get("data").unwrap_or(&v);
+            let dl = val_str(data, &["fileDownloadUrl", "downloadUrl", "url"])
+                .or_empty_then(|| val_str(&v, &["fileDownloadUrl", "downloadUrl", "url"]));
+            if !dl.is_empty() {
+                return Ok(DlSpec {
+                    url: dl,
+                    headers: vec![
+                        hdr("User-Agent", UA_WIN),
+                        hdr("Referer", &ctx.url),
+                        hdr("Cookie", &cookie),
+                    ],
+                });
+            }
+        }
+    }
+    Err("天翼云盘分享未返回下载链接（请确认已登录天翼云盘账号，或该分享限制下载）".into())
+}
+
+trait EmptyThen {
+    fn or_empty_then<F: FnOnce() -> String>(self, f: F) -> String;
+}
+impl EmptyThen for String {
+    fn or_empty_then<F: FnOnce() -> String>(self, f: F) -> String {
+        if self.is_empty() { f() } else { self }
+    }
+}
+
+// -------------------------- 城通网盘分享（网页元信息） --------------------------
+fn ct_share_scrape(agent: &ureq::Agent, url: &str) -> Result<(String, u64, String, String), String> {
+    let h = vec![
+        hdr("User-Agent", UA_WIN),
+        hdr("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"),
+        hdr("Referer", "https://www.ctfile.com/"),
+    ];
+    let (st, html) = http_raw_any(agent, "GET", url, &h, None)?;
+    if st >= 400 {
+        return Err(format!("城通网盘分享页请求失败（HTTP {}）", st));
+    }
+    if html.contains("文件不存在") || html.contains("已取消") || html.contains("分享已过期") {
+        return Err("城通网盘分享不存在、已取消或已过期".into());
+    }
+    let text = |pat: &str| -> String {
+        regex::Regex::new(pat).ok().and_then(|re| re.captures(&html)).map(|c| c[1].trim().to_string()).unwrap_or_default()
+    };
+    let mut name = text(r#"(?is)(?:file_name|fileName|filename)\s*[:=]\s*['"]([^'"]+)['"]"#);
+    if name.is_empty() {
+        name = text(r"(?is)<title>([^<]+)</title>").split(" - ").next().unwrap_or("").trim().to_string();
+    }
+    if name.is_empty() {
+        name = last_path_seg(url);
+    }
+    let size_s = text(r#"(?is)(?:file_size|fileSize|size_str|size)\s*[:=]\s*['"]?([0-9.]+\s*[BKMG]?B?)"#);
+    let size = lz_parse_size(&size_s);
+    let mut dl = text(r#"(?is)(?:down_?url|downloadUrl|download_url|file_url|fileUrl)\s*[:=]\s*['"](https?:[^'"]+)['"]"#);
+    if dl.is_empty() {
+        dl = text(r#"(?is)(?:var|let|const)\s+(?:downurl|downUrl|url)\s*=\s*['"](https?://[^'"]+)['"]"#);
+    }
+    Ok((name, size, dl, html))
+}
+
+fn ct_share_parse(agent: &ureq::Agent, parsed: &yunx::Parsed) -> Result<(ShareCtx, Vec<Entry>), String> {
+    let (name, size, _, _) = ct_share_scrape(agent, &parsed.url)?;
+    let ctx = ShareCtx {
+        platform: Platform::Chengtong,
+        url: parsed.url.clone(),
+        pwd_id: last_path_seg(&parsed.url),
+        passcode: parsed.passcode.clone(),
+        stoken: String::new(),
+        extra: String::new(),
+    };
+    if name.is_empty() {
+        return Err("城通网盘分享页未识别到文件信息（新版页面可能启用了人机校验）".into());
+    }
+    let entry = Entry {
+        id: ctx.pwd_id.clone(),
+        parent: String::new(),
+        name,
+        size,
+        is_dir: false,
+        token: String::new(),
+        mtime: 0,
+    };
+    Ok((ctx, vec![entry]))
+}
+
+fn ct_share_list(_agent: &ureq::Agent, ctx: &mut ShareCtx, _dir: &str) -> Result<Vec<Entry>, String> {
+    Err(format!("城通网盘分享目录浏览暂未接入（分享 {} 为单文件页面）", ctx.pwd_id))
+}
+
+fn ct_share_dl(agent: &ureq::Agent, ctx: &ShareCtx, _e: &Entry) -> Result<DlSpec, String> {
+    let (_, _, dl, _) = ct_share_scrape(agent, &ctx.url)?;
+    if dl.is_empty() {
+        return Err("城通网盘分享页未找到直接下载地址（可能需要打开网页完成人机校验）".into());
+    }
+    Ok(DlSpec {
+        url: dl,
+        headers: vec![
+            hdr("User-Agent", UA_WIN),
+            hdr("Referer", &ctx.url),
+        ],
+    })
+}
 
 // ----------------------------------------------------------------------------
 // 账号信息（昵称 / 登录账号 / 空间容量 / 有效性）与账号密码登录
@@ -3667,22 +8190,72 @@ pub fn account_info(p: Platform, cred: &str) -> AccountInfo {
         Platform::Pan139 => c139_account_info(&agent, cred),
         Platform::Xunlei => xl_account_info(&agent, cred),
         Platform::Lanzou => lz_account_info(&agent, cred),
+        Platform::Aliyun => ali_account_info(&agent, cred),
+        Platform::Tianyi => ty_account_info(&agent, cred),
+        Platform::Chengtong => ct_account_info(&agent, cred),
+        Platform::Guangya => gy_account_info(&agent, cred),
+        Platform::Webdav => dav_account_info(&agent, cred),
         _ => AccountInfo { valid: None, err: "该平台暂不支持在线校验".into(), ..Default::default() },
     }
 }
 
 /// 该平台是否支持「账号密码登录」
 pub fn supports_password_login(p: Platform) -> bool {
-    matches!(p, Platform::Pan123 | Platform::Lanzou)
+    matches!(p, Platform::Pan123 | Platform::Lanzou | Platform::Chengtong | Platform::Webdav)
 }
 
-/// 账号密码登录，成功返回可直接保存的凭证（123: authorToken；蓝奏云: Cookie 整行）
+/// 账号密码登录，成功返回可直接保存的凭证（123: authorToken；蓝奏云: Cookie 整行；城通: session token）
 pub fn login_password(p: Platform, account: &str, password: &str) -> Result<String, String> {
     match p {
         Platform::Pan123 => p123_password_login(account, password),
         Platform::Lanzou => lz_password_login(account, password),
-        _ => Err(format!("{} 暂不支持账号密码登录，请点「网页登录」", p.label())),
+        Platform::Chengtong => ct_password_login(account, password),
+        Platform::Webdav => Err("WebDAV 请填写服务器地址、用户名和密码".into()),
+        _ => Err(format!("{} 暂不支持账号密码登录，请使用手动凭证或网页登录", p.label())),
     }
+}
+
+/// 城通网盘开放接口邮箱密码登录：成功后返回 session token（约 3 天有效）
+fn ct_password_login(account: &str, password: &str) -> Result<String, String> {
+    let email = account.trim();
+    if email.is_empty() || password.is_empty() {
+        return Err("请输入城通网盘注册邮箱和密码".into());
+    }
+    if !email.contains('@') || email.len() > 254 || password.len() > 128 {
+        return Err("城通网盘账号密码登录仅支持注册邮箱（请输入完整邮箱地址）".into());
+    }
+    let ag = ureq::AgentBuilder::new().timeout(Duration::from_secs(20)).build();
+    let body = json!({
+        "email": email,
+        "password": password,
+    });
+    let url = "https://rest.ctfile.com/v1/user/auth/login";
+    let headers = [
+        ("User-Agent".to_string(), UA_WIN.to_string()),
+        ("Content-Type".to_string(), "application/json".to_string()),
+        ("Accept".to_string(), "application/json".to_string()),
+        ("Origin".to_string(), "https://www.ctfile.com".to_string()),
+        ("Referer".to_string(), "https://www.ctfile.com/".to_string()),
+    ];
+    let body_s = body.to_string();
+    let (status, txt) = http_raw_any(&ag, "POST", url, &headers, Some(&body_s))?;
+    let v: Value = serde_json::from_str(&txt).unwrap_or(Value::Null);
+    let code = ct_code(&v);
+    let token = val_str(&v, &["token", "session"]);
+    if status == 200 && code == 200 && !token.is_empty() && token.len() <= 2048 && !token.contains(['\r', '\n', '\0']) {
+        return Ok(token.trim().to_string());
+    }
+    let msg = val_str(&v, &["message", "msg", "error"]);
+    let low = msg.to_lowercase();
+    Err(if low.contains("密码") || low.contains("password") || low.contains("邮箱") || low.contains("email") || low.contains("账号") {
+        "城通网盘登录失败，请检查注册邮箱和密码".to_string()
+    } else if status == 429 || code == 429 || low.contains("频繁") {
+        "城通网盘登录请求过于频繁，请稍后重试".to_string()
+    } else if !msg.is_empty() {
+        format!("城通网盘登录失败：{}", msg.chars().take(80).collect::<String>())
+    } else {
+        format!("城通网盘登录失败（HTTP {}，code={}）", status, code)
+    })
 }
 
 /// 123 云盘设备标识（`loginuuid` 头，32 位十六进制；持久化，跨启动不变）
@@ -3995,11 +8568,291 @@ mod tests {
     }
 
     #[test]
+    fn chengtong_credential_and_ids() {
+        assert_eq!(ct_session("abc123"), "abc123");
+        assert_eq!(ct_session("session=xyz&foo=1"), "xyz");
+        assert_eq!(ct_session(r#"{"session":"s-json"}"#), "s-json");
+        assert_eq!(ct_session("Bearer tok"), "tok");
+        assert_eq!(ct_plain_id("d0"), "0");
+        assert_eq!(ct_plain_id("d123"), "123");
+        assert_eq!(ct_plain_id("f456"), "456");
+        assert_eq!(ct_plain_id(""), "0");
+        assert_eq!(ct_plain_id("456"), "456");
+        assert!(supports_password_login(Platform::Chengtong));
+    }
+
+    #[test]
+    fn guangya_and_webdav_credentials() {
+        let c = gy_parse(r#"{"access_token":"a1","refresh_token":"r1","device_id":"0123456789abcdef0123456789abcdef","client_id":"cid"}"#);
+        assert_eq!(c.access, "a1");
+        assert_eq!(c.refresh, "r1");
+        assert_eq!(c.device, "0123456789abcdef0123456789abcdef");
+        assert_eq!(c.client, "cid");
+        let c2 = gy_parse("access_token=aa; refresh_token=bb");
+        assert_eq!(c2.access, "aa");
+        assert_eq!(c2.refresh, "bb");
+        assert_eq!(c2.client, GY_DEFAULT_CLIENT);
+        assert_eq!(c2.device.len(), 32);
+        assert_eq!(platform_of_key("guangya"), Some(Platform::Guangya));
+        assert_eq!(platform_of_key("webdav"), Some(Platform::Webdav));
+        assert_eq!(key_of(Platform::Guangya), "guangya");
+        assert_eq!(key_of(Platform::Webdav), "webdav");
+
+        let cfg = webdav_config("dav.example.com", "u", "p");
+        assert!(cfg.is_err());
+        let cfg = webdav_config("https://dav.example.com/dav", "u", "p").unwrap();
+        let (u, usr, pw, name) = webdav_prefill(&cfg);
+        assert_eq!(u, "https://dav.example.com/dav/");
+        assert_eq!(usr, "u");
+        assert_eq!(pw, "p");
+        assert!(name.is_empty());
+        assert!(webdav_prefill("bad").0.is_empty());
+        // 自定义名称保存与回填
+        let named = webdav_config_named("https://dav.example.com/dav", "u", "p", "家里的 NAS").unwrap();
+        assert_eq!(webdav_prefill(&named).3, "家里的 NAS");
+        assert_eq!(webdav_identity(&named), "https://dav.example.com/dav");
+        // 自动识别服务器名称
+        assert_eq!(webdav_server_label("https://dav.jianguoyun.com/dav/"), "坚果云");
+        assert_eq!(webdav_server_label("http://192.168.1.5:5005/"), "192.168.1.5:5005");
+        assert_eq!(webdav_server_label("https://nas.example.com:5006/dav/team"), "nas.example.com:5006/dav/team");
+        assert_eq!(webdav_server_label("https://cloud.example.com/"), "cloud.example.com");
+        let d = dav_parse(r#"{"url":"https://dav.jianguoyun.com/dav","username":"u@example.com","password":"p"}"#).unwrap();
+        assert_eq!(d.base, "https://dav.jianguoyun.com/dav/");
+        assert_eq!(d.user, "u@example.com");
+        assert!(dav_parse("not json").is_err());
+        assert!(dav_parse(r#"{"url":"dav.example.com","username":"u","password":"p"}"#).is_err());
+        assert_eq!(dav_child_url(&d, "", "资料 2026"), "https://dav.jianguoyun.com/dav/%E8%B5%84%E6%96%99%202026");
+        assert_eq!(dav_child_url(&d, "/dav/sub/", "a.txt"), "https://dav.jianguoyun.com/dav/sub/a.txt");
+        assert_eq!(dav_url(&d, "/dav/a%20b.txt"), "https://dav.jianguoyun.com/dav/a%20b.txt");
+        assert_eq!(dav_path_of("https://dav.jianguoyun.com/dav/a%20b/"), "/dav/a b");
+        assert_eq!(dav_unquote("%E8%B5%84%E6%96%99+1"), "资料+1");
+        assert_eq!(dav_unescape("a &amp; b &lt; c"), "a & b < c");
+        // RFC 1123 GMT 时间
+        assert_eq!(dav_parse_time("Mon, 28 Dec 2026 00:00:00 GMT"), 1798416000);
+        let xml = r#"<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response><d:response><d:href>/dav/sub/</d:href><d:propstat><d:prop><d:displayname>子目录</d:displayname><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response><d:response><d:href>/dav/a%20b.txt</d:href><d:propstat><d:prop><d:displayname>a b.txt</d:displayname><d:resourcetype/><d:getcontentlength>123</d:getcontentlength><d:getlastmodified>Mon, 28 Dec 2026 00:00:00 GMT</d:getlastmodified></d:prop></d:propstat></d:response></d:multistatus>"#;
+        let blocks = dav_blocks(xml);
+        assert_eq!(blocks.len(), 3);
+        assert!(dav_is_collection(&blocks[1]));
+        assert!(!dav_is_collection(&blocks[2]));
+        assert_eq!(dav_tag(&blocks[2], "getcontentlength").trim(), "123");
+    }
+
+    #[test]
     fn supports_password_login_platforms() {
         assert!(supports_password_login(Platform::Pan123));
         assert!(supports_password_login(Platform::Lanzou));
+        assert!(supports_password_login(Platform::Chengtong));
         assert!(!supports_password_login(Platform::Quark));
         assert!(!supports_password_login(Platform::Xunlei));
+    }
+
+    #[test]
+    fn streaming_md5_matches_oneshot() {
+        let data: Vec<u8> = (0..200_000usize).map(|i| (i * 31 + 7) as u8).collect();
+        for len in [0usize, 1, 55, 56, 57, 63, 64, 65, 119, 120, 128, 1000, 199_999] {
+            let mut c = Md5Ctx::new();
+            for chunk in data[..len].chunks(777) {
+                c.update(chunk);
+            }
+            assert_eq!(hex_of(&c.finish()), hex_of(&md5(&data[..len])), "len {}", len);
+        }
+    }
+
+    #[test]
+    fn oss_http_date_works() {
+        assert_eq!(oss_http_date(0), "Thu, 01 Jan 1970 00:00:00 GMT");
+        // 2026-12-28 00:00:00 UTC 是星期一
+        assert_eq!(oss_http_date(1798416000), "Mon, 28 Dec 2026 00:00:00 GMT");
+    }
+
+    #[test]
+    fn entry_mtime_parses_platform_formats() {
+        // 2026-12-28 10:30:00 北京时间 = 2026-12-28 02:30:00 UTC
+        let expect = days_from_civil(2026, 12, 28) * 86400 + 2 * 3600 + 30 * 60;
+        // 夸克：毫秒数字
+        assert_eq!(json_time_secs(&json!(1798425000000i64)), expect);
+        // 百度 / 115：秒数字
+        assert_eq!(json_time_secs(&json!(1798425000i64)), expect);
+        // 123 / 139：本地时间字符串（按北京时间）
+        assert_eq!(parse_time_str("2026-12-28 10:30:00"), expect);
+        // 迅雷：带 Z 的 ISO 8601（UTC）
+        assert_eq!(parse_time_str("2026-12-28T02:30:00Z"), expect);
+        assert_eq!(parse_time_str("2026-12-28T02:30:00.000Z"), expect);
+        // 带显式时区偏移
+        assert_eq!(parse_time_str("2026-12-28T10:30:00+08:00"), expect);
+        assert_eq!(parse_time_str("2026-12-27T21:30:00-05:00"), expect);
+        // 异常 / 未知输入返回 0
+        assert_eq!(parse_time_str(""), 0);
+        assert_eq!(parse_time_str("昨日"), 0);
+        assert_eq!(json_time_secs(&Value::Null), 0);
+        // entry_mtime 按优先级取第一个有效字段
+        let it = json!({"local_mtime": 0, "server_mtime": 1798425000i64, "updated_at": 1});
+        assert_eq!(entry_mtime(&it, &["local_mtime", "server_mtime", "updated_at"]), expect);
+    }
+
+    /// 真实账号列目录冒烟（默认忽略；显式运行：`SH_LIVE_LIST=quark,uc,baidu,xunlei cargo test live_list_mtime_smoke -- --ignored --nocapture`）
+#[test]
+#[ignore]
+fn live_list_mtime_smoke() {
+    let _ = yunx::load_login();
+    let which = std::env::var("SH_LIVE_LIST").unwrap_or_else(|_| "quark,uc,baidu,xunlei".into());
+    for (key, p) in [
+        ("quark", Platform::Quark),
+        ("uc", Platform::Uc),
+        ("baidu", Platform::Baidu),
+        ("xunlei", Platform::Xunlei),
+    ] {
+        if !which.split(',').any(|x| x.trim() == key) {
+            continue;
+        }
+        match drive_list(p, "") {
+            Ok(list) => {
+                let with_time = list.iter().filter(|e| e.mtime > 0).count();
+                println!("[{}] entries={} with_mtime={}", key, list.len(), with_time);
+                for e in list.iter().take(6) {
+                    println!("    {} dir={} size={} mtime={} ({})", e.name, e.is_dir, e.size, e.mtime, parse_time_str(&e.mtime.to_string()));
+                }
+                assert!(!list.is_empty(), "{} 根目录为空", key);
+                assert!(with_time > 0, "{} 列表项未解析到更新时间字段", key);
+            }
+            Err(e) => println!("[{}] 跳过：{}", key, e),
+        }
+    }
+}
+
+#[test]
+    fn preview_kind_by_extension() {
+        assert_eq!(preview_kind("照片.JPG"), Some("图片"));
+        assert_eq!(preview_kind("界面预览.png"), Some("图片"));
+        assert_eq!(preview_kind("movie.mp4"), Some("视频"));
+        assert_eq!(preview_kind("mv.mkv"), Some("视频"));
+        assert_eq!(preview_kind("voice.mp3"), Some("音频"));
+        assert_eq!(preview_kind("说明书.pdf"), Some("文档"));
+        assert_eq!(preview_kind("report.docx"), Some("文档"));
+        assert_eq!(preview_kind("README.md"), Some("文档"));
+        assert!(is_previewable("demo.webp"));
+        // 不可预览：安装包 / 压缩包 / 无扩展名 / 文件夹典型名称
+        assert_eq!(preview_kind("PowerToysSetup-0.103.3551.0-x64.exe"), None);
+        assert_eq!(preview_kind("设计稿备份.zip"), None);
+        assert_eq!(preview_kind("7z.7z"), None);
+        assert_eq!(preview_kind("Makefile"), None);
+        assert!(!is_previewable("安装包.msi"));
+    }
+
+    /// 真实账号预览冒烟（默认忽略；上传 1x1 PNG → 列目录 → 取直链下载到预览缓存 → 校验字节 → 清理）
+/// 显式运行：`SH_LIVE_PREVIEW=quark cargo test live_preview_smoke -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn live_preview_smoke() {
+    let _ = yunx::load_login();
+    let which = std::env::var("SH_LIVE_PREVIEW").unwrap_or_else(|_| "quark".into());
+    let png = b64_decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+        .expect("解码示例 PNG");
+    for (key, p) in [("quark", Platform::Quark), ("uc", Platform::Uc), ("baidu", Platform::Baidu)] {
+        if !which.split(',').any(|x| x.trim() == key) {
+            continue;
+        }
+        let name = format!("sh_preview_smoke_{}.png", now_secs());
+        let local = std::env::temp_dir().join(&name);
+        let _ = std::fs::write(&local, &png);
+        if let Err(e) = drive_upload(p, "", &local, &name, &mut |_| {}, &|| false) {
+            println!("[{}] 跳过（上传失败）：{}", key, e);
+            let _ = std::fs::remove_file(&local);
+            continue;
+        }
+        // 列表接口有短暂缓存，轮询等待新文件出现
+        let mut entry: Option<Entry> = None;
+        for _ in 0..16 {
+            if let Ok(list) = drive_list(p, "") {
+                if let Some(e) = list.into_iter().find(|e| e.name == name) {
+                    entry = Some(e);
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        let dest = std::env::temp_dir().join(format!("sh_preview_smoke_out_{}.png", key));
+        let _ = std::fs::remove_file(&dest);
+        let res = (|| -> Result<(), String> {
+            let e = entry.ok_or_else(|| "上传后未在列表中找到测试文件".to_string())?;
+            assert_eq!(preview_kind(&e.name), Some("图片"));
+            let n = drive_preview_fetch(p, &e, &dest)?;
+            assert_eq!(n as usize, png.len(), "预览缓存大小不一致");
+            assert_eq!(std::fs::read(&dest).map_err(|x| x.to_string())?, png);
+            drive_delete(p, &e)?;
+            Ok(())
+        })();
+        let _ = std::fs::remove_file(&local);
+        let _ = std::fs::remove_file(&dest);
+        match res {
+            Ok(()) => println!("[{}] 预览下载校验并清理成功", key),
+            Err(e) => panic!("[{}] 预览冒烟失败：{}", key, e),
+        }
+    }
+}
+
+fn live_cookie(key: &str) -> String {
+        let p = std::env::var("APPDATA").ok().map(|d| std::path::PathBuf::from(d).join("SoftwareHub").join("pan_login.json"));
+        let Some(p) = p else { return String::new() };
+        let Ok(txt) = std::fs::read_to_string(&p) else { return String::new() };
+        let Ok(v) = serde_json::from_str::<Value>(&txt) else { return String::new() };
+        let id = v.pointer(&format!("/primary/{}", key)).and_then(|x| x.as_str()).unwrap_or(key);
+        v.pointer(&format!("/accounts/{}", key))
+            .and_then(|x| x.as_array())
+            .and_then(|arr| arr.iter().find(|a| a.get("id").and_then(|x| x.as_str()) == Some(id)))
+            .and_then(|a| a.get("cookie"))
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string()
+    }
+
+    /// 真实账号上传冒烟测试（默认忽略；显式运行：`SH_LIVE_UPLOAD=quark,uc,baidu cargo test live_upload_smoke -- --ignored --nocapture`）
+    #[test]
+    #[ignore]
+    fn live_upload_smoke() {
+        let which = std::env::var("SH_LIVE_UPLOAD").unwrap_or_else(|_| "quark,uc,baidu".into());
+        for (key, p) in [("quark", Platform::Quark), ("uc", Platform::Uc), ("baidu", Platform::Baidu)] {
+            if !which.split(',').any(|k| k.trim() == key) {
+                continue;
+            }
+            let cookie = live_cookie(key);
+            if cookie.is_empty() {
+                println!("[{key}] 未登录，跳过");
+                continue;
+            }
+            yunx::set_pan_cookie(key, &cookie);
+            let stamp = now_ms();
+            let big = std::env::temp_dir().join(format!("sh_upload_smoke_{}_big.bin", stamp));
+            let empty = std::env::temp_dir().join(format!("sh_upload_smoke_{}_empty.txt", stamp));
+            let data: Vec<u8> = (0..(5 * 1024 * 1024 + 123usize)).map(|i| (i.wrapping_mul(31) ^ (i >> 8)) as u8).collect();
+            std::fs::write(&big, &data).unwrap();
+            std::fs::write(&empty, b"").unwrap();
+            for (local, suffix) in [(big.clone(), "big.bin"), (empty.clone(), "empty.txt")] {
+                let name = format!("sh_upload_smoke_{}_{}", stamp, suffix);
+                let t0 = std::time::Instant::now();
+                let mut sent: u64 = 0;
+                let res = drive_upload(p, "", &local, &name, &mut |s| sent = s, &|| false);
+                println!("[{key}] 上传 {name} -> {:?}，耗时 {:?}，最后进度 {}", res, t0.elapsed(), sent);
+                // 网盘列表有短暂缓存，轮询几次再校验/清理
+                let mut found = None;
+                for _ in 0..12 {
+                    let list = drive_list(p, "").unwrap_or_default();
+                    found = list.iter().find(|e| e.name == name).cloned();
+                    if found.is_some() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
+                println!("[{key}] 列表校验：{:?}", found.as_ref().map(|e| (e.id.clone(), e.size)));
+                if let Some(e) = found {
+                    let del = drive_delete(p, &e);
+                    println!("[{key}] 清理 {} -> {:?}", name, del);
+                }
+                res.unwrap_or_else(|e| panic!("[{key}] 上传 {} 失败：{}", name, e));
+            }
+            let _ = std::fs::remove_file(&big);
+            let _ = std::fs::remove_file(&empty);
+        }
     }
 
 }

@@ -58,8 +58,7 @@ pub struct WebLoginSession {
 
 
 // 登录平台规格（登录页地址 / Cookie 与脚本探测规则）来自共享核心，桌面与 Android 共用
-pub use armory_core::weblogin::{spec_for, LoginSpec, Probe};
-
+pub use armory_core::weblogin::{spec_for, specs, LoginSpec, Probe};
 
 // ----------------------------------------------------------------------------
 // 启动登录窗口 / 清理临时数据目录
@@ -554,40 +553,12 @@ mod tests {
     }
 
     #[test]
-    fn parse_123_token() {
-        assert_eq!(
-            parse_123("\"abcdefghijklmnop1234\"").as_deref(),
-            Some("authorToken=abcdefghijklmnop1234")
-        );
-        assert!(parse_123("\"\"").is_none());
-        assert!(parse_123("\"short\"").is_none());
-    }
-
-    #[test]
     fn popup_stays_in_app_for_http() {
         // 微信扫码等第三方登录弹窗必须留在内嵌 WebView2（共享 Cookie 罐），不能丢给系统浏览器
         assert!(keep_in_app_popup("https://open.weixin.qq.com/connect/qrconnect?appid=wx123"));
         assert!(keep_in_app_popup("http://passport.baidu.com/"));
         assert!(!keep_in_app_popup("baiduyun://action=open"));
         assert!(!keep_in_app_popup(""));
-    }
-
-    #[test]
-    fn xunlei_script_uses_api_client_id() {
-        // 网页端 localStorage 键名必须与接口签名用的 clientId 一致，避免字母顺序写错导致永远读不到凭据
-        assert!(SCRIPT_XUNLEI.contains(&format!("'{}'", crate::drive::XL_WEB_CLIENT_ID)));
-        assert!(crate::yunx::account_platforms()
-            .iter()
-            .any(|p| p.key == "xunlei" && p.hint.contains(&format!("credentials_{}", crate::drive::XL_WEB_CLIENT_ID))));
-    }
-
-    #[test]
-    fn video_accounts_have_login_specs() {
-        // 视频账号设置页的三个 Cookie 键必须都有网页登录规格，否则「网页登录」按钮会退回手动编辑
-        for key in [crate::video::COOKIE_BILIBILI, crate::video::COOKIE_XHS, crate::video::COOKIE_PIXIV] {
-            let spec = spec_for(key).unwrap_or_else(|| panic!("缺少视频账号登录规格: {}", key));
-            assert!(matches!(spec.probe, Probe::Cookies { .. }), "{} 应使用 Cookie 探测", key);
-        }
     }
 
     #[test]
@@ -655,16 +626,5 @@ mod tests {
             cookie_probe_decide(&mut base, Some("PHPSESSID=user".into()), true).as_deref(),
             Some("PHPSESSID=user")
         );
-    }
-
-    #[test]
-    fn parse_xunlei_creds() {
-        let inner = r#"{"access_token":"abcdefghijklmnopqrstuvwxyz123456","refresh_token":"zyxwvutsrqponmlkjihgfedcba654321","sub":"u1"}"#;
-        let raw = serde_json::to_string(inner).unwrap();
-        let out = parse_xunlei(&raw).unwrap();
-        assert!(out.contains("access_token"));
-        assert!(parse_xunlei("\"\"").is_none());
-        let bad = serde_json::to_string(r#"{"access_token":"short"}"#).unwrap();
-        assert!(parse_xunlei(&bad).is_none());
     }
 }

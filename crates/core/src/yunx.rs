@@ -28,6 +28,10 @@ pub enum Platform {
     Pan139,
     Xunlei,
     Guangya,
+    Aliyun,
+    Tianyi,
+    Chengtong,
+    Webdav,
     Magnet,
     Video,
     Unknown,
@@ -47,6 +51,10 @@ impl Platform {
             Platform::Pan139 => "移动云盘",
             Platform::Xunlei => "迅雷云盘",
             Platform::Guangya => "光鸭云盘",
+            Platform::Aliyun => "阿里云盘",
+            Platform::Tianyi => "天翼云盘",
+            Platform::Chengtong => "城通网盘",
+            Platform::Webdav => "WebDAV",
             Platform::Magnet => "磁力 / BT",
             Platform::Video => "视频平台",
             Platform::Unknown => "未知链接",
@@ -91,7 +99,7 @@ pub fn detect(text: &str) -> Parsed {
 
     // 提取码：优先 URL 的 ?pwd=，其次正文 提取码/密码/pwd
     let mut passcode = String::new();
-    if let Ok(re) = regex::Regex::new(r"(?i)[?&]pwd=([A-Za-z0-9]{2,12})") {
+    if let Ok(re) = regex::Regex::new(r"(?i)[?&](?:pwd|p)=([A-Za-z0-9]{2,12})") {
         if let Some(c) = re.captures(&url) {
             passcode = c[1].to_string();
         }
@@ -120,7 +128,7 @@ pub fn detect(text: &str) -> Parsed {
         Platform::Lanzou
     } else if host.contains("pan.baidu.com") || host.contains("yun.baidu.com") {
         Platform::Baidu
-    } else if host.contains("115.com") {
+    } else if host.contains("115.com") || host.contains("115cdn.com") {
         Platform::Pan115
     } else if host.contains("123pan") || host.contains("123865") || host.contains("123684") || host.contains("123912") {
         Platform::Pan123
@@ -130,6 +138,12 @@ pub fn detect(text: &str) -> Parsed {
         Platform::Xunlei
     } else if host.contains("guangyapan") || host.contains("gy.cn") {
         Platform::Guangya
+    } else if host.contains("alipan.com") || host.contains("aliyundrive.com") {
+        Platform::Aliyun
+    } else if host.contains("cloud.189.cn") || host.contains("189.cn") {
+        Platform::Tianyi
+    } else if host.contains("ctfile.com") || host.contains("ctfile.net") || host.contains("ctcontents.com") {
+        Platform::Chengtong
     } else if host.contains("bilibili.com")
         || host.contains("b23.tv")
         || host.contains("bili2233.cn")
@@ -201,6 +215,27 @@ pub fn account_platforms() -> Vec<AccountPlatform> {
             hint: "手动兜底：F12 → Network → 刷新页面 → 点任意 pan.baidu.com 请求 → 复制 Cookie 整行（需含 BDUSS）",
         },
         AccountPlatform {
+            key: "aliyun",
+            label: "阿里云盘",
+            web: "https://www.alipan.com/",
+            embed: false,
+            hint: "手动兜底：F12 → Application → Local Storage → www.alipan.com → 复制 token 的整段 JSON（需含 refresh_token）",
+        },
+        AccountPlatform {
+            key: "tianyi",
+            label: "天翼云盘",
+            web: "https://cloud.189.cn/web/login.html",
+            embed: false,
+            hint: "手动兜底：F12 → Network → 刷新页面 → 点任意 cloud.189.cn 请求 → 复制 Cookie 整行（需含 COOKIE_LOGIN_USER）",
+        },
+        AccountPlatform {
+            key: "chengtong",
+            label: "城通网盘",
+            web: "https://www.ctfile.com/",
+            embed: false,
+            hint: "点「去登录」可用城通网盘注册邮箱和密码自动换取开放接口 session token（约 3 天有效，自动保存）；手动兜底：登录城通官网后打开「开放接口登录密钥管理」页面，生成并复制 session token 粘贴到下方即可",
+        },
+        AccountPlatform {
             key: "123",
             label: "123 云盘",
             web: "https://www.123pan.com/",
@@ -240,7 +275,41 @@ pub fn account_platforms() -> Vec<AccountPlatform> {
             label: "光鸭云盘",
             web: "https://www.guangyapan.com/",
             embed: false,
-            hint: "F12 → Network → 刷新页面 → 点任意光鸭请求 → 复制 Cookie 整行",
+            hint: "网页登录会自动读取光鸭云盘网页端登录凭据并保存（无需手动抓包）；手动兜底：粘贴光鸭云盘账号 JSON，格式 {\"access_token\":\"…\",\"refresh_token\":\"…\"}（可选 device_id，32 位十六进制）；程序会自动刷新令牌并回写",
+        },
+        AccountPlatform {
+            key: "webdav",
+            label: "WebDAV（坚果云/绿联）",
+            web: "https://www.jianguoyun.com/",
+            embed: false,
+            hint: "WebDAV 是一种协议，没有统一的网站登录页，无法通过网页登录自动获取 Cookie；请填写 WebDAV 配置 JSON：{\"url\":\"https://dav.jianguoyun.com/dav/\",\"username\":\"登录邮箱\",\"password\":\"应用密码\"}。支持坚果云、Nextcloud、Alist、群晖与绿联 NAS（绿联 NAS：控制面板 → 文件服务 → WebDAV 启用，局域网 http://NAS_IP:5005 或 https://NAS_IP:5006）",
+        },
+    ]
+}
+
+/// 账号页「视频账号」区列出的平台：与云盘账号共用同一套卡片、登录和手动 Cookie 流程
+pub fn video_account_platforms() -> Vec<AccountPlatform> {
+    vec![
+        AccountPlatform {
+            key: crate::video::COOKIE_BILIBILI,
+            label: "哔哩哔哩",
+            web: "https://www.bilibili.com/",
+            embed: false,
+            hint: "手动兜底：F12 → Network → 复制 Cookie 整行（需含 SESSDATA）",
+        },
+        AccountPlatform {
+            key: crate::video::COOKIE_XHS,
+            label: "小红书",
+            web: "https://www.xiaohongshu.com/",
+            embed: false,
+            hint: "手动兜底：F12 → Network → 复制 Cookie 整行（需含 web_session）",
+        },
+        AccountPlatform {
+            key: crate::video::COOKIE_PIXIV,
+            label: "Pixiv",
+            web: "https://www.pixiv.net/",
+            embed: false,
+            hint: "手动兜底：F12 → Network → 复制 Cookie 整行（需含 PHPSESSID）",
         },
     ]
 }
@@ -330,6 +399,27 @@ impl PanAccount {
     }
 }
 
+/// 判断两个账号行是否指向同一平台的同一个账号。
+/// 除 Cookie 完全一致外，还按登录账号 / 昵称兜底，避免同一账号因各设备会话 Cookie 不同而在同步后重复。
+pub fn account_matches(a: &PanAccount, b: &PanAccount) -> bool {
+    let ca = a.cookie.replace(['\r', '\n'], " ").trim().to_string();
+    let cb = b.cookie.replace(['\r', '\n'], " ").trim().to_string();
+    if !ca.is_empty() && ca == cb {
+        return true;
+    }
+    let aa = a.account.trim().to_lowercase();
+    let ab = b.account.trim().to_lowercase();
+    if !aa.is_empty() && !ab.is_empty() {
+        return aa == ab;
+    }
+    let na = a.nickname.trim().to_lowercase();
+    let nb = b.nickname.trim().to_lowercase();
+    if !na.is_empty() && na == nb {
+        return true;
+    }
+    false
+}
+
 fn to_base36(mut n: u64) -> String {
     const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
     if n == 0 {
@@ -358,6 +448,8 @@ pub struct PanLogin {
     pub accounts: std::collections::HashMap<String, Vec<PanAccount>>,
     /// 平台 key -> 主账号 id
     pub primary: std::collections::HashMap<String, String>,
+    /// 开启「并列独立展示」的平台 key 集合：这些平台在账号页每个账号单独占一张卡片
+    pub split_display: std::collections::HashSet<String>,
 }
 
 impl PanLogin {
@@ -426,6 +518,8 @@ impl PanLogin {
         // 迁移完成后清掉旧版兼容字段（cookies / quark_cookie），否则它们会在退出账号后「复活」成幽灵已登录态
         self.cookies.clear();
         self.quark_cookie.clear();
+        // 收敛同一平台指向同一账号的重复行（例如同步后不同设备会话 Cookie 不同導致同一账号出现两条）
+        self.dedupe_accounts();
     }
 
     /// 平台全部账号（主账号排第一位）
@@ -484,8 +578,20 @@ impl PanLogin {
         let pid_pre = self.primary.get(key).cloned().unwrap_or_default();
         let list = self.accounts.entry(key.to_string()).or_default();
         if !cleaned.is_empty() {
-            if let Some(pos) = list.iter().position(|a| a.cookie == cleaned) {
+            let probe = PanAccount {
+                cookie: cleaned.clone(),
+                account: acct.clone(),
+                ..Default::default()
+            };
+            if let Some(pos) = list
+                .iter()
+                .position(|a| a.cookie == cleaned || account_matches(a, &probe))
+            {
                 let id = list[pos].id.clone();
+                // 同一账号重新登录 / 刷新会话：用新 Cookie 覆盖旧凭据，但保留备注与主账号位置
+                if list[pos].cookie != cleaned {
+                    list[pos].cookie = cleaned.clone();
+                }
                 list[pos].login_at = now;
                 if !via.is_empty() {
                     list[pos].via = via.to_string();
@@ -559,6 +665,88 @@ impl PanLogin {
         id
     }
 
+    /// 该平台是否开启「并列独立展示」（多个账号各自占一张卡片）
+    pub fn side_by_side(&self, key: &str) -> bool {
+        self.split_display.contains(key)
+    }
+
+    /// 开关「并列独立展示」
+    pub fn set_side_by_side(&mut self, key: &str, on: bool) {
+        if on {
+            self.split_display.insert(key.to_string());
+        } else {
+            self.split_display.remove(key);
+        }
+    }
+
+    /// 合并同一平台内指向同一账号的重复行（同步 / 登录后收敛），返回是否有改动。
+    /// 保留先出现的那一行（通常是主账号）的 id，Cookie 取登录时间较新的那份，空字段互相补齐。
+    pub fn dedupe_accounts(&mut self) -> bool {
+        let keys: Vec<String> = self.accounts.keys().cloned().collect();
+        let mut changed = false;
+        for key in keys {
+            let Some(list) = self.accounts.get(&key).cloned() else { continue };
+            let mut kept: Vec<PanAccount> = Vec::with_capacity(list.len());
+            let mut id_map: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+            for mut a in list {
+                a.cookie = a.cookie.replace(['\r', '\n'], " ").trim().to_string();
+                if a.cookie.is_empty() {
+                    changed = true;
+                    continue;
+                }
+                if let Some(ex) = kept.iter_mut().find(|x| account_matches(x, &a)) {
+                    if ex.cookie != a.cookie && a.login_at > ex.login_at {
+                        ex.cookie = a.cookie.clone();
+                        ex.login_at = a.login_at;
+                        if !a.via.is_empty() {
+                            ex.via = a.via.clone();
+                        }
+                    } else if ex.login_at == 0 && a.login_at > 0 {
+                        ex.login_at = a.login_at;
+                    }
+                    if ex.nickname.trim().is_empty() && !a.nickname.trim().is_empty() {
+                        ex.nickname = a.nickname.clone();
+                    }
+                    if ex.account.trim().is_empty() && !a.account.trim().is_empty() {
+                        ex.account = a.account.clone();
+                    }
+                    if ex.remark.trim().is_empty() && !a.remark.trim().is_empty() {
+                        ex.remark = a.remark.clone();
+                    }
+                    id_map.insert(a.id.clone(), ex.id.clone());
+                    changed = true;
+                } else {
+                    id_map.insert(a.id.clone(), a.id.clone());
+                    kept.push(a);
+                }
+            }
+            if kept.is_empty() {
+                self.accounts.remove(&key);
+                self.primary.remove(&key);
+                self.split_display.remove(&key);
+                changed = true;
+                continue;
+            }
+            if let Some(pid) = self.primary.get(&key).cloned() {
+                if !kept.iter().any(|a| a.id == pid) {
+                    let mapped = id_map.get(&pid).cloned().unwrap_or_default();
+                    let new_pid = if kept.iter().any(|a| a.id == mapped) {
+                        mapped
+                    } else {
+                        kept[0].id.clone()
+                    };
+                    self.primary.insert(key.clone(), new_pid);
+                    changed = true;
+                }
+            } else {
+                self.primary.insert(key.clone(), kept[0].id.clone());
+                changed = true;
+            }
+            self.accounts.insert(key, kept);
+        }
+        changed
+    }
+
     /// 设为主账号（列目录 / 转存 / 下载 / 解析改用该账号凭证）
     pub fn set_primary(&mut self, key: &str, id: &str) -> bool {
         let ok = self
@@ -616,13 +804,20 @@ impl PanLogin {
 
     /// 回填账号昵称 / 登录账号（校验接口返回后调用）
     pub fn update_meta(&mut self, key: &str, id: &str, nickname: &str, account: &str) {
+        let mut touched = false;
         if let Some(a) = self.accounts.get_mut(key).and_then(|l| l.iter_mut().find(|a| a.id == id)) {
-            if !nickname.trim().is_empty() {
+            if !nickname.trim().is_empty() && a.nickname != nickname.trim() {
                 a.nickname = nickname.trim().to_string();
+                touched = true;
             }
-            if !account.trim().is_empty() {
+            if !account.trim().is_empty() && a.account != account.trim() {
                 a.account = account.trim().to_string();
+                touched = true;
             }
+        }
+        // 校验回填登录账号 / 昵称后，如发现与同平台其它账号实际是同一账号，合并多余行
+        if touched && self.account_count(key) > 1 {
+            self.dedupe_accounts();
         }
     }
 
@@ -630,6 +825,7 @@ impl PanLogin {
     pub fn clear(&mut self, key: &str) {
         self.accounts.remove(key);
         self.primary.remove(key);
+        self.split_display.remove(key);
         self.cookies.remove(key);
         if key == "quark" {
             self.quark_cookie.clear();
@@ -700,6 +896,7 @@ pub fn load_login() -> PanLogin {
 
 pub fn save_login(l: &PanLogin) {
     let mut saved = l.clone();
+    saved.dedupe_accounts();
     saved.sync_legacy();
     sync_memory_cookies(&saved);
     if let Ok(s) = serde_json::to_string_pretty(&saved) {
@@ -979,6 +1176,9 @@ pub fn clipboard_candidate(text: &str) -> Option<Parsed> {
             | Platform::Pan139
             | Platform::Xunlei
             | Platform::Guangya
+            | Platform::Aliyun
+            | Platform::Tianyi
+            | Platform::Chengtong
             | Platform::GitHub
             | Platform::Video
     );
@@ -1002,6 +1202,9 @@ pub fn clipboard_short_name(p: &Platform) -> &'static str {
         Pan139 => "139",
         Xunlei => "迅雷",
         Guangya => "光鸭",
+        Aliyun => "阿里云盘",
+        Tianyi => "天翼云盘",
+        Chengtong => "城通网盘",
         GitHub => "GitHub",
         Video => "视频",
         other => other.label(),
@@ -1035,6 +1238,9 @@ pub fn clipboard_badge(p: &Platform) -> &'static str {
         Pan139 => "139",
         Xunlei => "迅",
         Guangya => "光",
+        Aliyun => "阿",
+        Tianyi => "天",
+        Chengtong => "城",
         GitHub => "GH",
         Video => "视",
         _ => "链",
@@ -1538,6 +1744,13 @@ mod tests {
         assert!(p2.starts_with("quark-"));
         assert_eq!(l.account_count("quark"), 2);
         assert_eq!(l.get("quark"), "ck-1b");
+        // 并列独立展示开关按平台持久化
+        assert!(!l.side_by_side("quark"));
+        l.set_side_by_side("quark", true);
+        assert!(l.side_by_side("quark"));
+        assert!(!l.side_by_side("baidu"));
+        l.set_side_by_side("quark", false);
+        assert!(!l.side_by_side("quark"));
         assert!(l.rename("quark", &p2, "小号"));
         let list = l.accounts_of("quark");
         assert_eq!(list[0].id, "quark");
@@ -1560,6 +1773,46 @@ mod tests {
         l.clear("quark");
         assert!(!l.logged_in("quark"));
         assert_eq!(l.account_count("quark"), 0);
+    }
+
+    #[test]
+    fn same_account_with_different_session_cookie_is_merged() {
+        // 同一账号重新登录（Cookie 刷新）应覆盖原行，不应在「添加账号」时多出一行
+        let mut l = PanLogin::default();
+        let id1 = l.add_account("quark", "__pus=old", false, "web", "13800000000");
+        let id2 = l.add_account("quark", "__pus=new", true, "web", "13800000000");
+        assert_eq!(id1, id2);
+        assert_eq!(l.account_count("quark"), 1);
+        assert_eq!(l.get("quark"), "__pus=new");
+
+        // 旧数据里已存在的重复行（不同设备同步而来、Cookie 不同但账号相同）自动收敛
+        let mut raw = PanLogin::default();
+        raw.accounts.insert(
+            "quark".into(),
+            vec![
+                PanAccount {
+                    id: "quark".into(),
+                    cookie: "__pus=a".into(),
+                    account: "13800000000".into(),
+                    nickname: "阿罗".into(),
+                    login_at: 10,
+                    ..Default::default()
+                },
+                PanAccount {
+                    id: "quark-dup".into(),
+                    cookie: "__pus=b".into(),
+                    account: "13800000000".into(),
+                    login_at: 20,
+                    ..Default::default()
+                },
+            ],
+        );
+        raw.primary.insert("quark".into(), "quark-dup".into());
+        assert!(raw.dedupe_accounts());
+        assert_eq!(raw.account_count("quark"), 1);
+        assert_eq!(raw.primary_id("quark"), "quark", "被合并的主账号 id 应映射回保留行");
+        assert_eq!(raw.accounts_of("quark")[0].id, "quark");
+        assert_eq!(raw.get("quark"), "__pus=b", "合并后应取登录时间较新的 Cookie");
     }
 
     #[test]

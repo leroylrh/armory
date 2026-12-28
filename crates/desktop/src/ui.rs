@@ -23,6 +23,9 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// 暂时隐藏手动 Cookie / 手动凭证入口；逻辑与面板代码保留，后续改回 true 即可恢复。
+const SHOW_MANUAL_CRED_ENTRY: bool = false;
+
 pub const ICON_RGBA: &[u8] = include_bytes!("../../../assets/icon_256.rgba");
 /// 大页签应用图标（32×32 RGBA）：Komi Store / YunX 取自各自 GitHub 仓库
 const TAB_ICON_KOMI: &[u8] = include_bytes!("../../../assets/tab_komi.rgba");
@@ -32,6 +35,24 @@ const PLAT_ICON_ANDROID: &[u8] = include_bytes!("../../../assets/plat_android.rg
 const PLAT_ICON_WINDOWS: &[u8] = include_bytes!("../../../assets/plat_windows.rgba");
 const PLAT_ICON_MACOS: &[u8] = include_bytes!("../../../assets/plat_macos.rgba");
 const PLAT_ICON_LINUX: &[u8] = include_bytes!("../../../assets/plat_linux.rgba");
+/// 云盘平台品牌 logo（64×64 白色 RGBA 蒙版，实心灰阶化后按主题色 tint）
+const PAN_LOGO_QUARK: &[u8] = include_bytes!("../../../assets/pan_logo_quark.rgba");
+const PAN_LOGO_UC: &[u8] = include_bytes!("../../../assets/pan_logo_uc.rgba");
+const PAN_LOGO_BAIDU: &[u8] = include_bytes!("../../../assets/pan_logo_baidu.rgba");
+const PAN_LOGO_123: &[u8] = include_bytes!("../../../assets/pan_logo_123.rgba");
+const PAN_LOGO_115: &[u8] = include_bytes!("../../../assets/pan_logo_115.rgba");
+const PAN_LOGO_XUNLEI: &[u8] = include_bytes!("../../../assets/pan_logo_xunlei.rgba");
+const PAN_LOGO_139: &[u8] = include_bytes!("../../../assets/pan_logo_139.rgba");
+const PAN_LOGO_LANZOU: &[u8] = include_bytes!("../../../assets/pan_logo_lanzou.rgba");
+const PAN_LOGO_GUANGYA: &[u8] = include_bytes!("../../../assets/pan_logo_guangya.rgba");
+const PAN_LOGO_ALIYUN: &[u8] = include_bytes!("../../../assets/pan_logo_aliyun.rgba");
+const PAN_LOGO_TIANYI: &[u8] = include_bytes!("../../../assets/pan_logo_tianyi.rgba");
+const PAN_LOGO_CHENGTONG: &[u8] = include_bytes!("../../../assets/pan_logo_chengtong.rgba");
+const PAN_LOGO_WEBDAV: &[u8] = include_bytes!("../../../assets/pan_logo_webdav.rgba");
+/// 视频平台品牌 logo（64×64 白色 RGBA 蒙版，与云盘 logo 同样统一归一化尺寸）
+const VIDEO_LOGO_BILIBILI: &[u8] = include_bytes!("../../../assets/video_logo_bilibili.rgba");
+const VIDEO_LOGO_XHS: &[u8] = include_bytes!("../../../assets/video_logo_xhs.rgba");
+const VIDEO_LOGO_PIXIV: &[u8] = include_bytes!("../../../assets/video_logo_pixiv.rgba");
 const CATALOG_JSON: &str = include_str!("../../../assets/catalog.json");
 pub const VERSION: &str = armory_core::VERSION;
 /// 自动检测更新的间隔（秒）：启动约 2 秒后首次检查，之后每 6 小时
@@ -345,6 +366,57 @@ enum DriveMsg {
     },
 }
 
+/// 网盘文件预览后台线程回传
+struct PreviewMsg {
+    id: String,
+    name: String,
+    res: Result<std::path::PathBuf, String>,
+}
+
+/// 网盘上传任务状态
+#[derive(Clone)]
+enum UploadState {
+    /// 排队中（已在本地选好，等待开始）
+    Queued,
+    /// 上传中
+    Uploading,
+    /// 已完成
+    Done,
+    /// 失败（附原因）
+    Failed(String),
+    /// 用户取消
+    Canceled,
+}
+
+/// 网盘上传面板中的单个文件任务
+#[derive(Clone)]
+struct UploadTask {
+    name: String,
+    size: u64,
+    /// 当前文件已上传字节数
+    sent: u64,
+    state: UploadState,
+    /// 速度估算：上次进度时间 / 字节数与平滑后的速度（字节/秒）
+    last_tick: Instant,
+    last_sent: u64,
+    speed: f64,
+}
+
+/// 网盘上传后台线程回传消息
+enum UploadMsg {
+    Progress { index: usize, sent: u64 },
+    FileDone { index: usize, res: Result<(), String> },
+    BatchDone { ok: usize, fail: usize, canceled: bool },
+}
+
+/// 已提交、等待写入界面的上传批次（平台 + 目标目录 + 文件列表）
+struct UploadBatch {
+    platform: yunx::Platform,
+    dir: String,
+    dir_label: String,
+    files: Vec<std::path::PathBuf>,
+}
+
 pub struct App {
     base: Catalog,
     custom: CustomFile,
@@ -426,6 +498,8 @@ pub struct App {
     komi_key: KomiKey,
     /// 侧栏平台图标（android / windows / macos / linux）
     plat_icons: std::collections::HashMap<&'static str, egui::TextureHandle>,
+    /// 云盘平台品牌 logo 蒙版（quark / uc / baidu / 123 / 115 / xunlei / 139 / lanzou / guangya）
+    pan_logos: std::collections::HashMap<&'static str, egui::TextureHandle>,
     komi_feed: KomiFeed,
     komi_res_tx: Sender<KomiRes>,
     komi_res_rx: Receiver<KomiRes>,
@@ -514,11 +588,6 @@ pub struct App {
     yunx_rx: Option<Receiver<Result<(yunx::QuarkCtx, Vec<yunx::PanFile>), String>>>,
     /// 视频平台后台解析
     video_rx: Option<Receiver<Result<video::VideoResult, String>>>,
-    /// 视频平台 Cookie 管理弹窗
-    video_login_open: bool,
-    video_cookie_bilibili: String,
-    video_cookie_xhs: String,
-    video_cookie_pixiv: String,
     yunx_dl_rx: Option<Receiver<Result<(String, String), String>>>,
     yunx_filename: String,
     yunx_resolving: Option<String>,
@@ -545,6 +614,8 @@ pub struct App {
     pan_kick_confirm: String,
     /// 账号密码登录弹窗（平台 key；空 = 未打开）与表单
     pan_pwd_key: String,
+    pan_pwd_name: String,
+    pan_pwd_url: String,
     pan_pwd_user: String,
     pan_pwd_pass: String,
     pan_pwd_busy: bool,
@@ -567,6 +638,8 @@ pub struct App {
     drive_confirm_del: Vec<drive::Entry>,
     /// 网盘列表排序：0 名称升序 / 1 名称降序 / 2 大小降序 / 3 大小升序（文件夹始终在前）
     drive_sort: u8,
+    /// 网盘内搜索：按名称筛选当前目录的内容（不递归子目录）
+    drive_search: String,
     /// 是否处于「多选」模式（默认关闭：不显示复选框，避免一进网盘就像批量管理）
     drive_multi: bool,
     /// 移动弹窗：待移动条目（非空 = 弹窗打开）
@@ -584,6 +657,26 @@ pub struct App {
     drive_share_pwd: String,
     drive_share_err: String,
     drive_share_period: u32,
+
+    // ---- 网盘文件上传（工具栏「上传文件」/ 拖入窗口）----
+    drive_upload_rx: Option<Receiver<UploadMsg>>,
+    /// 当前上传批次的任务列表（每行一个文件，带进度与状态）
+    drive_upload_tasks: Vec<UploadTask>,
+    drive_upload_platform: Option<yunx::Platform>,
+    /// 当前批次的目标目录 id 与界面显示名（面包屑路径）
+    drive_upload_dir: String,
+    drive_upload_dir_label: String,
+    /// 取消标志（当前批次）
+    drive_upload_cancel: Arc<AtomicBool>,
+    /// 已提交、等待上一批结束后自动开始的批次队列
+    drive_upload_queue: std::collections::VecDeque<UploadBatch>,
+    /// 上传完成后的延迟刷新时间点（网盘列表有短暂缓存，稍后再刷一次）：（到期时间, 平台, 目标目录）
+    drive_upload_refresh_at: Option<(Instant, yunx::Platform, String)>,
+
+    // ---- 网盘文件预览（行内「预览」：下载到本地缓存后交给系统默认程序打开）----
+    drive_preview_rx: Option<Receiver<PreviewMsg>>,
+    /// 正在加载预览的条目 id（用于按钮禁用 / 「加载中」提示）
+    drive_previewing: Option<String>,
 
     // ---- 调试截图（--shot=<png> / --shot-delay=<ms>）：延迟后用 eframe 截图接口保存并退出 ----
     shot_path: Option<String>,
@@ -786,6 +879,51 @@ fn cat_chip(ui: &mut Ui, text: &str, bg: Color32, fg: Color32, size: f32) {
     );
 }
 
+/// 在指定中心点绘制云盘/视频平台标识：圆角方形底 + 实心灰阶品牌 logo，图片严格居中
+fn pan_logo_paint_at(
+    ui: &egui::Ui,
+    center: egui::Pos2,
+    tex: Option<&egui::TextureHandle>,
+    label: &str,
+    logged: bool,
+    pal: &Palette,
+    size: f32,
+) {
+    let rect = Rect::from_center_size(center, Vec2::splat(size));
+    let (bg, fg) = if logged { (pal.accent, pal.accent_text) } else { pal.chip[2] };
+    let radius = (size * 0.18).round().clamp(4.0, 10.0) as u8;
+    ui.painter().rect_filled(rect, CornerRadius::same(radius), bg);
+    if let Some(tex) = tex {
+        // 蒙版内容已统一归一化为 64×64 画布内最大 58px 且几何居中；按 0.78 倍绘制，保持视觉大小一致
+        let box_sz = (size * 0.78).round();
+        let c = rect.center();
+        let ir = Rect::from_min_size(
+            egui::pos2((c.x - box_sz / 2.0).round(), (c.y - box_sz / 2.0).round()),
+            Vec2::splat(box_sz),
+        );
+        ui.painter().image(
+            tex.id(),
+            ir,
+            Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            fg,
+        );
+    } else {
+        ui.painter().text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            cat_char(label),
+            FontId::new((size * 0.42).clamp(12.0, 14.0), FontFamily::Name("bold".into())),
+            fg,
+        );
+    }
+}
+
+/// 云盘/视频平台标识（占据布局槽位版，用于弹窗标题等行内场景）
+fn pan_logo_chip(ui: &mut Ui, tex: Option<&egui::TextureHandle>, label: &str, logged: bool, pal: &Palette, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    pan_logo_paint_at(ui, rect.center(), tex, label, logged, pal, size);
+}
+
 fn progress_bar(ui: &mut Ui, pal: &Palette, frac: f32, width: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 4.0), Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::same(2), pal.border);
@@ -793,6 +931,18 @@ fn progress_bar(ui: &mut Ui, pal: &Palette, frac: f32, width: f32) {
     if w > 0.5 {
         let r = Rect::from_min_size(rect.min, Vec2::new(w.max(4.0).min(rect.width()), rect.height()));
         ui.painter().rect_filled(r, CornerRadius::same(2), pal.accent);
+    }
+}
+
+/// 网盘上传面板用的 6px 圆角进度条（可指定颜色：上传中强调色 / 完成成功绿 / 失败红）
+fn upload_bar(ui: &mut Ui, pal: &Palette, frac: f32, width: f32, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 6.0), Sense::hover());
+    let radius = CornerRadius::same(3);
+    ui.painter().rect_filled(rect, radius, pal.border);
+    let w = rect.width() * frac.clamp(0.0, 1.0);
+    if w > 0.5 {
+        let r = Rect::from_min_size(rect.min, Vec2::new(w.max(4.0).min(rect.width()), rect.height()));
+        ui.painter().rect_filled(r, radius, color);
     }
 }
 
@@ -1035,6 +1185,29 @@ impl App {
                 plat_icons.insert(key, t);
             }
         }
+        let mut pan_logos = std::collections::HashMap::new();
+        for (key, raw) in [
+            ("quark", PAN_LOGO_QUARK),
+            ("uc", PAN_LOGO_UC),
+            ("baidu", PAN_LOGO_BAIDU),
+            ("123", PAN_LOGO_123),
+            ("115", PAN_LOGO_115),
+            ("xunlei", PAN_LOGO_XUNLEI),
+            ("139", PAN_LOGO_139),
+            ("lanzou", PAN_LOGO_LANZOU),
+            ("guangya", PAN_LOGO_GUANGYA),
+            ("aliyun", PAN_LOGO_ALIYUN),
+            ("tianyi", PAN_LOGO_TIANYI),
+            ("chengtong", PAN_LOGO_CHENGTONG),
+            ("webdav", PAN_LOGO_WEBDAV),
+            ("video_bilibili", VIDEO_LOGO_BILIBILI),
+            ("video_xhs", VIDEO_LOGO_XHS),
+            ("video_pixiv", VIDEO_LOGO_PIXIV),
+        ] {
+            if let Some(t) = raw_mask_texture(&cc.egui_ctx, &format!("pan-logo-{}", key), raw, 64) {
+                pan_logos.insert(key, t);
+            }
+        }
 
         let mut app = App {
             base,
@@ -1090,6 +1263,7 @@ impl App {
             demo_scroll: 0.0,
             komi_key: (0, String::new(), komi::FeedPlatform::current(), komi::FeedCategory::All, None),
             plat_icons,
+            pan_logos,
             komi_feed: KomiFeed::Idle,
             komi_res_tx,
             komi_res_rx,
@@ -1150,10 +1324,6 @@ impl App {
             yunx_ctx: None,
             yunx_rx: None,
             video_rx: None,
-            video_login_open: false,
-            video_cookie_bilibili: String::new(),
-            video_cookie_xhs: String::new(),
-            video_cookie_pixiv: String::new(),
             yunx_dl_rx: None,
             yunx_filename: String::new(),
             yunx_resolving: None,
@@ -1172,6 +1342,8 @@ impl App {
             pan_rename: None,
             pan_kick_confirm: String::new(),
             pan_pwd_key: String::new(),
+            pan_pwd_name: String::new(),
+            pan_pwd_url: String::new(),
             pan_pwd_user: String::new(),
             pan_pwd_pass: String::new(),
             pan_pwd_busy: false,
@@ -1186,6 +1358,7 @@ impl App {
             drive_edit: None,
             drive_confirm_del: Vec::new(),
             drive_sort: 0,
+            drive_search: String::new(),
             drive_multi: false,
             drive_move_entries: Vec::new(),
             drive_move_trail: Vec::new(),
@@ -1200,6 +1373,16 @@ impl App {
             drive_share_pwd: String::new(),
             drive_share_err: String::new(),
             drive_share_period: 7,
+            drive_upload_rx: None,
+            drive_upload_tasks: Vec::new(),
+            drive_upload_platform: None,
+            drive_upload_dir: String::new(),
+            drive_upload_dir_label: String::new(),
+            drive_upload_cancel: Arc::new(AtomicBool::new(false)),
+            drive_upload_queue: std::collections::VecDeque::new(),
+            drive_upload_refresh_at: None,
+            drive_preview_rx: None,
+            drive_previewing: None,
             shot_path: None,
             shot_delay_ms: 3000,
             shot_at: None,
@@ -1424,12 +1607,6 @@ impl App {
                         app.pan_web = Some(weblogin::start(&cc.egui_ctx, spec));
                     }
                 }
-                "--demo-video-modal" => {
-                    // 截图/冒烟测试用：直接打开视频账号 Cookie 弹窗
-                    app.view = View::Yunx;
-                    app.yunx_tab = 1;
-                    app.video_open_login();
-                }
                 "--demo-yunx-fav" | "--demo-share" => {
                     // 仅用于截图验证收藏区与分享解析排版：内存里放示例数据，不写入磁盘
                     app.view = View::Yunx;
@@ -1465,6 +1642,7 @@ impl App {
                                 size: 0,
                                 is_dir: true,
                                 token: String::new(),
+                                mtime: util::now_secs() as i64 - 86_400 * 2,
                             },
                             drive::Entry {
                                 id: "f-1".into(),
@@ -1473,6 +1651,7 @@ impl App {
                                 size: 315_700_000,
                                 is_dir: false,
                                 token: "tok1".into(),
+                                mtime: util::now_secs() as i64 - 3600 * 3,
                             },
                             drive::Entry {
                                 id: "f-2".into(),
@@ -1481,6 +1660,7 @@ impl App {
                                 size: 102_400_000,
                                 is_dir: false,
                                 token: "tok2".into(),
+                                mtime: util::now_secs() as i64 - 86_400 * 5,
                             },
                         ],
                         selected: Default::default(),
@@ -1502,6 +1682,7 @@ impl App {
                                 size: 0,
                                 is_dir: true,
                                 token: String::new(),
+                                mtime: util::now_secs() as i64 - 86_400 * 12,
                             },
                             drive::Entry {
                                 id: "f-1".into(),
@@ -1510,6 +1691,7 @@ impl App {
                                 size: 315_700_000,
                                 is_dir: false,
                                 token: String::new(),
+                                mtime: util::now_secs() as i64 - 1800,
                             },
                             drive::Entry {
                                 id: "f-2".into(),
@@ -1518,11 +1700,51 @@ impl App {
                                 size: 86_000_000,
                                 is_dir: false,
                                 token: String::new(),
+                                mtime: util::now_secs() as i64 - 86_400 * 3,
+                            },
+                            drive::Entry {
+                                id: "f-3".into(),
+                                parent: "d-root".into(),
+                                name: "界面预览.png".into(),
+                                size: 4_200_000,
+                                is_dir: false,
+                                token: String::new(),
+                                mtime: util::now_secs() as i64 - 5400,
+                            },
+                            drive::Entry {
+                                id: "f-4".into(),
+                                parent: "d-root".into(),
+                                name: "功能演示.mp4".into(),
+                                size: 128_000_000,
+                                is_dir: false,
+                                token: String::new(),
+                                mtime: util::now_secs() as i64 - 86_400,
                             },
                         ],
                         selected: Default::default(),
                         error: String::new(),
                     });
+                    if std::env::args().any(|x| x == "--demo-drive-upload") {
+                        // 截图验证上传任务面板（仅内存示例状态，不联网、不写入磁盘）
+                        let now = Instant::now();
+                        let mk = |name: &str, size: u64, sent: u64, state: UploadState, speed: f64| UploadTask {
+                            name: name.into(),
+                            size,
+                            sent,
+                            state,
+                            last_tick: now,
+                            last_sent: sent,
+                            speed,
+                        };
+                        app.drive_upload_tasks = vec![
+                            mk("PowerToysSetup-0.103.3551.0-x64.exe", 315_700_000, 118_000_000, UploadState::Uploading, 22.4 * 1024.0 * 1024.0),
+                            mk("设计稿备份.zip", 86_000_000, 86_000_000, UploadState::Done, 0.0),
+                            mk("说明文档.pdf", 2_400_000, 0, UploadState::Queued, 0.0),
+                            mk("旧版安装包.exe", 9_800_000, 0, UploadState::Failed("网络连接超时，请检查网络后重试".into()), 0.0),
+                        ];
+                        app.drive_upload_platform = Some(yunx::Platform::Quark);
+                        app.drive_upload_dir_label = "/工具安装包".into();
+                    }
                     if std::env::args().any(|x| x == "--demo-drive-many") {
                         // 截图验证：长列表滚动时顶部工具区保持不动
                         if let YunxUi::Drive(d) = &mut app.yunx_state {
@@ -1534,6 +1756,7 @@ impl App {
                                     size: 12_000_000 * i,
                                     is_dir: i % 5 == 0,
                                     token: String::new(),
+                                    mtime: util::now_secs() as i64 - (i as i64) * 3600 - 1200,
                                 });
                             }
                         }
@@ -2909,14 +3132,13 @@ impl App {
                         let _ = tx.send(DriveMsg::ShareParsed { platform, url, res });
                         ui.request_repaint();
                     });
-                } else if matches!(other, yunx::Platform::Pan139 | yunx::Platform::Lanzou) {
-                    self.yunx_state = YunxUi::Error(format!(
-                        "{}分享解析暂未接入；请到「账号」页网页登录后点「进入网盘」浏览、下载和编辑自己的文件。",
-                        other.label()
-                    ));
+                } else if matches!(other, yunx::Platform::Webdav) {
+                    self.yunx_state = YunxUi::Error(
+                        "WebDAV 没有公开分享链接；请在「账号」页填服务器地址、账号和密码后点「进入网盘」。".into(),
+                    );
                 } else {
                     self.yunx_state = YunxUi::Error(format!(
-                        "{}：暂未内嵌解析（支持直链 / GitHub，以及夸克、UC、123 云盘、百度、115、迅雷分享）。可复制链接到浏览器或对应客户端下载。",
+                        "{}：暂未内嵌解析（支持直链 / GitHub，以及夸克、UC、123、百度、115、迅雷、阿里、移动139、天翼、蓝奏、光鸭、城通分享）。",
                         other.label()
                     ));
                 }
@@ -3014,125 +3236,6 @@ impl App {
         self.jobs_open = true;
     }
 
-    fn video_open_login(&mut self) {
-        self.video_cookie_bilibili = self.pan_login.get(video::COOKIE_BILIBILI);
-        self.video_cookie_xhs = self.pan_login.get(video::COOKIE_XHS);
-        self.video_cookie_pixiv = self.pan_login.get(video::COOKIE_PIXIV);
-        self.video_login_open = true;
-    }
-
-    fn video_cookie_modal(&mut self, ctx: &egui::Context) {
-        if !self.video_login_open {
-            return;
-        }
-        let pal = self.pal.clone();
-        let mut save = false;
-        let mut cancel = false;
-        let mut web_start: Option<&'static str> = None;
-        let mut web_cancel = false;
-        let active_key = self.pan_web.as_ref().map(|s| s.key.to_string());
-        let other_web_active = active_key.is_some();
-        let mframe = egui::Frame::new()
-            .fill(pal.panel)
-            .stroke(Stroke::new(1.0, pal.border))
-            .corner_radius(CornerRadius::same(12))
-            .inner_margin(Margin::same(18));
-        let _ = egui::Modal::new(egui::Id::new("video_cookie_modal"))
-            .frame(mframe)
-            .show(ctx, |ui| {
-                ui.set_width(520.0);
-                ui.horizontal(|ui| {
-                    ui.label(bold("视频平台账号（可选）", 17.0, pal.text));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let b = egui::Button::new(bold("×", 18.0, pal.muted))
-                            .fill(Color32::TRANSPARENT)
-                            .stroke(Stroke::NONE)
-                            .corner_radius(CornerRadius::same(6))
-                            .min_size(Vec2::splat(30.0));
-                        if ui.add(b).on_hover_text("关闭").clicked() {
-                            cancel = true;
-                        }
-                    });
-                });
-                ui.add_space(4.0);
-                ui.add(
-                    egui::Label::new(reg(
-                        "不登录也能解析 B 站（最高 720P）等公开内容；小红书需要登录 Cookie，B 站登录后可尝试 1080P，Pixiv 登录后可看受限作品。\n获取方式：点下方「网页登录」在弹出的窗口里登录对应网站，成功后自动获取并填入 Cookie；也可浏览器登录后 F12 → 网络请求里复制 Cookie 请求头手动粘贴。凭证只保存在本机。",
-                        11.5,
-                        pal.muted,
-                    ))
-                    .wrap(),
-                );
-                ui.add_space(10.0);
-                for (label, hint_txt, val, key) in [
-                    ("哔哩哔哩 Cookie", "SESSDATA=...; bili_jct=...", &mut self.video_cookie_bilibili, video::COOKIE_BILIBILI),
-                    ("小红书 Cookie", "web_session=...; a1=...", &mut self.video_cookie_xhs, video::COOKIE_XHS),
-                    ("Pixiv Cookie", "PHPSESSID=...", &mut self.video_cookie_pixiv, video::COOKIE_PIXIV),
-                ] {
-                    let web_active = active_key.as_deref() == Some(key);
-                    ui.horizontal(|ui| {
-                        ui.label(reg(label, 12.0, pal.text2));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if web_active {
-                                if button(ui, &pal, "取消登录", Btn::Ghost).clicked() {
-                                    web_cancel = true;
-                                }
-                                pill(ui, "等待网页登录…", pal.accent_bg, pal.accent);
-                            } else if button(ui, &pal, "网页登录", Btn::Soft)
-                                .on_hover_text("打开内置浏览器登录该平台，登录成功后自动获取并填入 Cookie")
-                                .clicked()
-                            {
-                                web_start = Some(if other_web_active { "__busy__" } else { key });
-                            }
-                        });
-                    });
-                    ui.add(
-                        egui::TextEdit::multiline(val)
-                            .desired_rows(2)
-                            .hint_text(hint(hint_txt, &pal))
-                            .desired_width(f32::INFINITY),
-                    );
-                    ui.add_space(6.0);
-                }
-                ui.horizontal(|ui| {
-                    if button(ui, &pal, "保存", Btn::Primary).clicked() {
-                        save = true;
-                    }
-                    if button(ui, &pal, "取消", Btn::Ghost).clicked() {
-                        cancel = true;
-                    }
-                });
-            });
-        if web_cancel {
-            if let Some(s) = &self.pan_web {
-                s.cancel.store(true, Ordering::Relaxed);
-            }
-        }
-        if let Some(k) = web_start {
-            if k == "__busy__" {
-                self.toast("当前已有登录窗口，请先完成或取消", ToastKind::Warn);
-            } else {
-                self.pan_begin_login(ctx, k, false);
-            }
-        }
-        if cancel {
-            self.video_login_open = false;
-            return;
-        }
-        if save {
-            let b = self.video_cookie_bilibili.trim().to_string();
-            let x = self.video_cookie_xhs.trim().to_string();
-            let p = self.video_cookie_pixiv.trim().to_string();
-            self.pan_login.set(video::COOKIE_BILIBILI, &b);
-            self.pan_login.set(video::COOKIE_XHS, &x);
-            self.pan_login.set(video::COOKIE_PIXIV, &p);
-            yunx::save_login(&self.pan_login);
-            self.video_login_open = false;
-            self.toast("视频平台账号已保存", ToastKind::Ok);
-        }
-    }
-
-    /// 退出网盘浏览，回到账号列表
     fn yunx_leave_drive(&mut self) {
         self.yunx_state = YunxUi::Idle;
         self.drive_busy = false;
@@ -3140,6 +3243,7 @@ impl App {
         self.drive_confirm_del.clear();
         self.drive_creating = false;
         self.drive_multi = false;
+        self.drive_search.clear();
         self.drive_move_entries.clear();
         self.drive_share_open = false;
         self.drive_share_busy = false;
@@ -3155,6 +3259,7 @@ impl App {
         self.drive_edit = None;
         self.drive_confirm_del.clear();
         self.drive_multi = false;
+        self.drive_search.clear();
         self.yunx_state = YunxUi::Drive(DriveUi {
             platform: p,
             trail: Vec::new(),
@@ -3200,6 +3305,10 @@ impl App {
             YunxUi::Drive(d) => {
                 let p = d.platform;
                 let files = d.files.clone();
+                // 进入其它目录时清空搜索；同一目录刷新（F5 / 上传后）保留搜索词
+                if d.trail != trail {
+                    self.drive_search.clear();
+                }
                 self.yunx_state = YunxUi::Drive(DriveUi {
                     platform: p,
                     trail: trail.clone(),
@@ -3228,6 +3337,332 @@ impl App {
         self.yunx_enter_dir(ctx, trail);
     }
 
+    // ---------------------------------------------------------------- 网盘上传
+    /// 当前网盘目录的显示名（如「根目录」或「/软件/工具」），用于上传面板标题
+    fn drive_dir_label(trail: &[(String, String)]) -> String {
+        if trail.is_empty() {
+            "根目录".to_string()
+        } else {
+            format!("/{}", trail.iter().map(|t| t.1.as_str()).collect::<Vec<_>>().join("/"))
+        }
+    }
+
+    /// 若当前正停留在指定平台、指定目录的网盘页，则刷新列表（上传完成 / 延迟补刷时调用）
+    fn yunx_refresh_dir_if(&mut self, ctx: &egui::Context, p: yunx::Platform, dir: &str) {
+        if let YunxUi::Drive(d) = &self.yunx_state {
+            let cur = d.trail.last().map(|t| t.0.as_str()).unwrap_or("");
+            if d.platform == p && cur == dir {
+                self.yunx_refresh(ctx);
+            }
+        }
+    }
+
+    /// 提交一批本地文件上传到当前网盘目录；已有批次在传时自动排队
+    fn drive_upload_submit(&mut self, ctx: &egui::Context, files: Vec<std::path::PathBuf>) {
+        let YunxUi::Drive(d) = self.yunx_state.clone() else {
+            self.toast("请先进入个人网盘再上传文件", ToastKind::Warn);
+            return;
+        };
+        let p = d.platform;
+        if !drive::supports_upload(p) {
+            self.toast(format!("{}暂不支持上传", p.label()), ToastKind::Warn);
+            return;
+        }
+        let mut valid: Vec<std::path::PathBuf> = Vec::new();
+        let mut skipped_dir = 0usize;
+        let mut skipped_missing = 0usize;
+        for f in files {
+            match std::fs::metadata(&f) {
+                Ok(m) if m.is_file() => valid.push(f),
+                Ok(_) => skipped_dir += 1,
+                Err(_) => skipped_missing += 1,
+            }
+        }
+        if skipped_dir > 0 {
+            self.toast(
+                if valid.is_empty() {
+                    format!("暂不支持上传文件夹（已忽略 {} 个），请选择文件或压缩后再上传", skipped_dir)
+                } else {
+                    format!("已忽略 {} 个文件夹（暂不支持上传文件夹）", skipped_dir)
+                },
+                ToastKind::Warn,
+            );
+        }
+        if skipped_missing > 0 {
+            self.toast(format!("有 {} 个文件不存在或无法读取，已跳过", skipped_missing), ToastKind::Err);
+        }
+        if valid.is_empty() {
+            return;
+        }
+        let dir = d.trail.last().map(|t| t.0.clone()).unwrap_or_default();
+        let dir_label = Self::drive_dir_label(&d.trail);
+        let batch = UploadBatch { platform: p, dir, dir_label, files: valid };
+        if self.drive_upload_rx.is_some() {
+            let n = batch.files.len();
+            self.drive_upload_queue.push_back(batch);
+            self.toast(format!("已加入上传队列（{} 个文件），上一批完成后自动开始", n), ToastKind::Info);
+            ctx.request_repaint();
+            return;
+        }
+        self.drive_upload_start(ctx, batch);
+    }
+
+    /// 启动一个上传批次：后台线程按顺序逐个上传文件，进度 / 结果通过通道回传
+    fn drive_upload_start(&mut self, ctx: &egui::Context, batch: UploadBatch) {
+        let UploadBatch { platform, dir, dir_label, files } = batch;
+        let tasks: Vec<UploadTask> = files
+            .iter()
+            .map(|f| {
+                let name = f
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "未命名文件".into());
+                let size = std::fs::metadata(f).map(|m| m.len()).unwrap_or(0);
+                UploadTask {
+                    name,
+                    size,
+                    sent: 0,
+                    state: UploadState::Queued,
+                    last_tick: Instant::now(),
+                    last_sent: 0,
+                    speed: 0.0,
+                }
+            })
+            .collect();
+        let (tx, rx) = channel();
+        self.drive_upload_rx = Some(rx);
+        self.drive_upload_tasks = tasks;
+        self.drive_upload_platform = Some(platform);
+        self.drive_upload_dir = dir.clone();
+        self.drive_upload_dir_label = dir_label;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.drive_upload_cancel = cancel.clone();
+        let ui = ctx.clone();
+        std::thread::spawn(move || {
+            let mut ok = 0usize;
+            let mut fail = 0usize;
+            let mut canceled_any = false;
+            for (i, path) in files.iter().enumerate() {
+                if cancel.load(Ordering::Relaxed) {
+                    canceled_any = true;
+                    let _ = tx.send(UploadMsg::FileDone { index: i, res: Err(drive::UPLOAD_CANCELED.into()) });
+                    continue;
+                }
+                let name = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                let total = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+                let c2 = cancel.clone();
+                let tx2 = tx.clone();
+                let mut last_emit = Instant::now() - Duration::from_millis(200);
+                let res = drive::drive_upload(
+                    platform,
+                    &dir,
+                    path,
+                    &name,
+                    &mut |sent| {
+                        // 节流约 80ms 推送一次进度，避免刷屏
+                        if last_emit.elapsed() >= Duration::from_millis(80) || sent >= total {
+                            last_emit = Instant::now();
+                            let _ = tx2.send(UploadMsg::Progress { index: i, sent });
+                            ui.request_repaint();
+                        }
+                    },
+                    &|| c2.load(Ordering::Relaxed),
+                );
+                match &res {
+                    Ok(()) => ok += 1,
+                    Err(e) if e == drive::UPLOAD_CANCELED => canceled_any = true,
+                    Err(_) => fail += 1,
+                }
+                let _ = tx.send(UploadMsg::FileDone { index: i, res });
+                ui.request_repaint();
+            }
+            let _ = tx.send(UploadMsg::BatchDone { ok, fail, canceled: canceled_any });
+            ui.request_repaint();
+        });
+    }
+
+    /// 处理上传后台线程的消息：更新进度 / 状态、完成提示、刷新列表、启动排队批次
+    fn drive_upload_poll(&mut self, ctx: &egui::Context) {
+        let mut msgs: Vec<UploadMsg> = Vec::new();
+        let mut disc = false;
+        if let Some(rx) = &self.drive_upload_rx {
+            loop {
+                match rx.try_recv() {
+                    Ok(m) => msgs.push(m),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        disc = true;
+                        break;
+                    }
+                }
+            }
+        }
+        let mut finished: Option<(usize, usize, bool)> = None;
+        for m in msgs {
+            match m {
+                UploadMsg::Progress { index, sent } => {
+                    if let Some(t) = self.drive_upload_tasks.get_mut(index) {
+                        let now = Instant::now();
+                        let dt = now.duration_since(t.last_tick).as_secs_f64();
+                        if dt >= 0.25 {
+                            let db = sent.saturating_sub(t.last_sent) as f64;
+                            let inst = db / dt;
+                            t.speed = if t.speed <= 0.0 { inst } else { t.speed * 0.55 + inst * 0.45 };
+                            t.last_tick = now;
+                            t.last_sent = sent;
+                        }
+                        t.sent = sent.min(t.size);
+                        if matches!(t.state, UploadState::Queued) {
+                            t.state = UploadState::Uploading;
+                        }
+                    }
+                }
+                UploadMsg::FileDone { index, res } => {
+                    if let Some(t) = self.drive_upload_tasks.get_mut(index) {
+                        match res {
+                            Ok(()) => {
+                                t.sent = t.size;
+                                t.state = UploadState::Done;
+                            }
+                            Err(e) if e == drive::UPLOAD_CANCELED => t.state = UploadState::Canceled,
+                            Err(e) => t.state = UploadState::Failed(e),
+                        }
+                        t.speed = 0.0;
+                    }
+                }
+                UploadMsg::BatchDone { ok, fail, canceled } => finished = Some((ok, fail, canceled)),
+            }
+        }
+        if disc && finished.is_none() {
+            // 后台线程异常退出：给仍在进行中的任务标记失败，避免面板一直卡在「上传中」
+            for t in &mut self.drive_upload_tasks {
+                if matches!(t.state, UploadState::Uploading | UploadState::Queued) {
+                    t.state = UploadState::Failed("上传线程意外结束".into());
+                }
+            }
+            finished = Some((0, 0, false));
+        }
+        if let Some((ok, fail, canceled)) = finished {
+            self.drive_upload_rx = None;
+            if canceled {
+                self.toast(format!("上传已取消（已完成 {} 个，失败 {} 个）", ok, fail), ToastKind::Info);
+            } else if fail == 0 {
+                self.toast(format!("上传完成：{} 个文件", ok), ToastKind::Ok);
+            } else if ok == 0 {
+                self.toast(format!("上传失败：{} 个文件未上传成功", fail), ToastKind::Err);
+            } else {
+                self.toast(format!("上传结束：成功 {} 个，失败 {} 个", ok, fail), ToastKind::Warn);
+            }
+            // 立即刷新 + 约 2 秒后再补刷一次（网盘列表有短暂缓存，刚上传的文件可能晚一两秒才出现）
+            if let Some(p) = self.drive_upload_platform {
+                let dir = self.drive_upload_dir.clone();
+                if ok > 0 {
+                    self.yunx_refresh_dir_if(ctx, p, &dir);
+                    self.drive_upload_refresh_at = Some((Instant::now() + Duration::from_millis(2200), p, dir));
+                }
+            }
+            if let Some(next) = self.drive_upload_queue.pop_front() {
+                self.drive_upload_start(ctx, next);
+            }
+        }
+        if let Some((due, p, dir)) = self.drive_upload_refresh_at.clone() {
+            if Instant::now() >= due {
+                self.drive_upload_refresh_at = None;
+                self.yunx_refresh_dir_if(ctx, p, &dir);
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(300));
+            }
+        }
+    }
+
+    /// 顶部上传任务面板：列出当前批次的文件、进度条、速度 / 状态；返回（点击取消, 点击关闭）
+    fn drive_upload_panel_ui(&self, ui: &mut Ui, pal: &Palette, d: &DriveUi) -> (bool, bool) {
+        let mut cancel = false;
+        let mut clear = false;
+        if self.drive_upload_tasks.is_empty() || self.drive_upload_platform != Some(d.platform) {
+            return (false, false);
+        }
+        let active = self.drive_upload_rx.is_some()
+            || self.drive_upload_tasks.iter().any(|t| matches!(t.state, UploadState::Uploading | UploadState::Queued));
+        let tasks = &self.drive_upload_tasks;
+        let total_n = tasks.len();
+        let done_n = tasks.iter().filter(|t| matches!(t.state, UploadState::Done)).count();
+        let failed_n = tasks.iter().filter(|t| matches!(t.state, UploadState::Failed(_))).count();
+        let sum_done: u64 = tasks.iter().map(|t| t.sent).sum();
+        let sum_total: u64 = tasks.iter().map(|t| t.size).sum();
+        let overall = if sum_total > 0 { (sum_done as f64 / sum_total as f64) as f32 } else { 0.0 };
+        let canceling = self.drive_upload_cancel.load(Ordering::Relaxed);
+        ui.add_space(6.0);
+        egui::Frame::new()
+            .fill(pal.panel_hover)
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::same(8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let title = if active { "正在上传" } else { "上传结果" };
+                    ui.label(bold(format!("{} · {}", title, shorten(&self.drive_upload_dir_label, 26)), 12.5, pal.text));
+                    let mut summary = format!("{}/{} 完成", done_n, total_n);
+                    if failed_n > 0 {
+                        summary.push_str(&format!(" · {} 失败", failed_n));
+                    }
+                    if !self.drive_upload_queue.is_empty() {
+                        summary.push_str(&format!(" · 另有 {} 批排队", self.drive_upload_queue.len()));
+                    }
+                    pill(ui, &summary, pal.accent_bg, pal.accent);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if active {
+                            let lbl = if canceling { "取消中…" } else { "取消上传" };
+                            if button(ui, &pal, lbl, Btn::Ghost).clicked() && !canceling {
+                                cancel = true;
+                            }
+                        } else if button(ui, &pal, "关闭", Btn::Ghost).clicked() {
+                            clear = true;
+                        }
+                        if active {
+                            ui.label(reg(format!("总进度 {:.0}%", overall * 100.0), 11.5, pal.muted));
+                        }
+                    });
+                });
+                ui.add_space(2.0);
+                for (i, t) in tasks.iter().enumerate() {
+                    if i >= 4 {
+                        ui.label(reg(format!("… 另有 {} 个文件", total_n - 4), 11.0, pal.muted));
+                        break;
+                    }
+                    let frac = if t.size > 0 { (t.sent as f32 / t.size as f32).clamp(0.0, 1.0) } else if matches!(t.state, UploadState::Done) { 1.0 } else { 0.0 };
+                    let (bar_color, state_txt, state_color) = match &t.state {
+                        UploadState::Queued => (pal.muted, "排队中".to_string(), pal.muted),
+                        UploadState::Uploading => (
+                            pal.accent,
+                            format!("{} / {} · {}", util::fmt_bytes(t.sent), util::fmt_bytes(t.size), if t.speed > 1.0 { util::fmt_speed(t.speed) } else { "准备中".into() }),
+                            pal.accent,
+                        ),
+                        UploadState::Done => (pal.ok, format!("已完成 · {}", util::fmt_bytes(t.size)), pal.ok),
+                        UploadState::Canceled => (pal.muted, "已取消".to_string(), pal.muted),
+                        UploadState::Failed(e) => (pal.danger, shorten(e, 34), pal.danger),
+                    };
+                    ui.horizontal(|ui| {
+                        ui.allocate_ui_with_layout(Vec2::new(200.0, 18.0), Layout::left_to_right(Align::Center), |ui| {
+                            ui.set_min_width(200.0);
+                            ui.set_max_width(200.0);
+                            ui.add(egui::Label::new(reg(shorten(&t.name, 30), 12.0, pal.text)).truncate());
+                        });
+                        upload_bar(ui, &pal, frac, 240.0, bar_color);
+                        let resp = ui.add(egui::Label::new(reg(state_txt.clone(), 11.5, state_color)).truncate());
+                        if let UploadState::Failed(e) = &t.state {
+                            resp.on_hover_text(e);
+                        }
+                    });
+                }
+                if !active && self.drive_upload_queue.is_empty() {
+                    ui.label(reg("提示：可直接将本地文件拖入窗口，上传到当前文件夹", 11.0, pal.muted));
+                }
+            });
+        (cancel, clear)
+    }
+
     fn yunx_share_download(&mut self, ctx: &egui::Context, entries: Vec<drive::Entry>) {
         let YunxUi::Share(s) = self.yunx_state.clone() else { return };
         if entries.is_empty() {
@@ -3247,6 +3682,82 @@ impl App {
             let _ = tx.send(DriveMsg::Dl { items, open_dir: None });
             ui.request_repaint();
         });
+    }
+
+    /// 网盘文件预览缓存路径：按平台 + 条目 id 哈希 + 更新时间 + 文件名区分，避免不同目录同名文件互相覆盖
+    fn drive_preview_cache_path(p: yunx::Platform, e: &drive::Entry) -> std::path::PathBuf {
+        let safe = drive::sanitize_component(&e.name);
+        let mut h: u64 = 1469598103934665603;
+        for b in e.id.as_bytes() {
+            h ^= *b as u64;
+            h = h.wrapping_mul(1099511628211);
+        }
+        util::appdata_dir()
+            .join("preview")
+            .join(format!("{}_{:x}_{}_{}", p.label(), h, e.mtime, safe))
+    }
+
+    /// 点击行内「预览」：已缓存直接打开，否则后台下载到预览缓存后交给系统默认程序播放 / 查看
+    fn yunx_drive_preview(&mut self, ctx: &egui::Context, e: drive::Entry) {
+        let YunxUi::Drive(d) = self.yunx_state.clone() else { return };
+        let p = d.platform;
+        let kind = drive::preview_kind(&e.name).unwrap_or("文件");
+        let cache = Self::drive_preview_cache_path(p, &e);
+        let cached_ok = std::fs::metadata(&cache)
+            .map(|m| e.size == 0 || m.len() == e.size)
+            .unwrap_or(false);
+        if cached_ok {
+            match open::that(&cache) {
+                Ok(_) => self.toast(format!("已打开预览：{}（系统默认程序）", e.name), ToastKind::Ok),
+                Err(x) => self.toast(format!("打开预览失败：{}（{}）", e.name, x), ToastKind::Err),
+            }
+            return;
+        }
+        if self.drive_preview_rx.is_some() {
+            self.toast("有文件正在加载预览，请稍候", ToastKind::Info);
+            return;
+        }
+        let (tx, rx) = channel();
+        self.drive_preview_rx = Some(rx);
+        self.drive_previewing = Some(e.id.clone());
+        self.toast(format!("正在加载{}预览：{}…", kind, e.name), ToastKind::Info);
+        let ui = ctx.clone();
+        std::thread::spawn(move || {
+            let res = drive::drive_preview_fetch(p, &e, &cache).map(|_| cache.clone());
+            let _ = tx.send(PreviewMsg { id: e.id.clone(), name: e.name.clone(), res });
+            ui.request_repaint();
+        });
+    }
+
+    fn drive_preview_poll(&mut self) {
+        let mut msgs: Vec<PreviewMsg> = Vec::new();
+        let mut disc = false;
+        if let Some(rx) = &self.drive_preview_rx {
+            loop {
+                match rx.try_recv() {
+                    Ok(m) => msgs.push(m),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        disc = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if msgs.is_empty() && !disc {
+            return;
+        }
+        self.drive_preview_rx = None;
+        self.drive_previewing = None;
+        for m in msgs {
+            match m.res {
+                Ok(path) => match open::that(&path) {
+                    Ok(_) => self.toast(format!("已打开预览：{}（系统默认程序）", m.name), ToastKind::Ok),
+                    Err(x) => self.toast(format!("打开预览失败：{}（{}）", m.name, x), ToastKind::Err),
+                },
+                Err(x) => self.toast(format!("预览失败：{}", x), ToastKind::Err),
+            }
+        }
     }
 
     fn yunx_drive_download(&mut self, ctx: &egui::Context, entries: Vec<drive::Entry>) {
@@ -7886,9 +8397,6 @@ impl App {
         self.komi_file = komi::load();
         self.yunx_favs = yunx::load_favs();
         self.pan_login = yunx::load_login();
-        self.video_cookie_bilibili = self.pan_login.get(video::COOKIE_BILIBILI);
-        self.video_cookie_xhs = self.pan_login.get(video::COOKIE_XHS);
-        self.video_cookie_pixiv = self.pan_login.get(video::COOKIE_PIXIV);
     }
 
     // ------------------------------------------------------------------ 发现新版本
@@ -8855,20 +9363,44 @@ impl App {
         let mut move_single: Option<drive::Entry> = None;
         let mut move_selected = false;
         let mut share_entry: Option<drive::Entry> = None;
+        let mut preview_entry: Option<drive::Entry> = None;
+        let mut upload_pick = false;
+        let mut upload_cancel = false;
+        let mut upload_clear = false;
+        let mut clear_search = false;
         let multi = self.drive_multi;
+        let search_query = self.drive_search.trim().to_lowercase();
+        let search_active = !search_query.is_empty();
         ui.spacing_mut().item_spacing.y = 8.0;
         // 顶部（路径导航 / 批量操作 / 新建与删除确认）固定在滚动区外，不随文件列表滚动
         settings_card(ui, &pal, |ui| {
             ui.horizontal(|ui| {
                 let (bg, fg) = pal.chip[0];
-                pill(ui, &format!("{} 网盘", d.platform.label()), bg, fg);
-                let here = if d.trail.is_empty() { "根目录" } else { d.trail.last().map(|t| t.1.as_str()).unwrap_or("根目录") };
-                ui.add(egui::Label::new(reg(format!("我的网盘 · {}", shorten(here, 30)), 12.5, pal.text2)).truncate());
+                pill(ui, d.platform.label(), bg, fg);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let search_resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.drive_search)
+                            .hint_text(hint("搜索当前目录…", &pal))
+                            .desired_width(220.0),
+                    );
+                    if search_resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        self.drive_search.clear();
+                    }
+                    if !self.drive_search.is_empty() {
+                        if button_w(ui, &pal, "清除", Btn::Ghost, 52.0).clicked() {
+                            self.drive_search.clear();
+                        }
+                    }
+                    let q_now = self.drive_search.trim().to_lowercase();
+                    if !q_now.is_empty() {
+                        let matched = d.files.iter().filter(|f| f.name.to_lowercase().contains(&q_now)).count();
+                        pill(ui, &format!("匹配 {} / 共 {} 项", matched, d.files.len()), pal.accent_bg, pal.accent);
+                    } else {
+                        ui.label(reg(format!("共 {} 项", d.files.len()), 12.0, pal.muted));
+                    }
                     if self.drive_multi && !d.selected.is_empty() {
                         pill(ui, &format!("已选 {} 项", d.selected.len()), pal.accent_bg, pal.accent);
                     }
-                    ui.label(reg(format!("共 {} 项", d.files.len()), 12.0, pal.muted));
                 });
             });
             // 面包屑 + 目录操作
@@ -8896,6 +9428,13 @@ impl App {
                     }
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if drive::supports_upload(d.platform)
+                        && button(ui, &pal, "上传文件", Btn::Primary)
+                            .on_hover_text("选择一个或多个本地文件上传到当前文件夹；也可直接把文件拖入窗口")
+                            .clicked()
+                    {
+                        upload_pick = true;
+                    }
                     if button(ui, &pal, "新建文件夹", Btn::Soft).clicked() {
                         start_create = true;
                     }
@@ -8908,7 +9447,7 @@ impl App {
                 });
             });
             if self.drive_creating {
-                ui.add_space(4.0);
+                ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.label(reg("新文件夹名称：", 12.0, pal.muted));
                     ui.add(egui::TextEdit::singleline(&mut self.drive_new_name).desired_width(280.0));
@@ -8951,9 +9490,25 @@ impl App {
                         });
                     });
             }
-            let sel_all: Vec<drive::Entry> = d.files.iter().filter(|f| d.selected.contains(&f.id)).cloned().collect();
+            // 上传任务面板（仅在当前平台有上传任务时显示：进度条 / 速度 / 状态 / 取消）
+            if drive::supports_upload(d.platform) && !self.drive_upload_tasks.is_empty() && self.drive_upload_platform == Some(d.platform) {
+                let (c, cl) = self.drive_upload_panel_ui(ui, &pal, &d);
+                upload_cancel = c;
+                upload_clear = cl;
+            }
+            let visible_entries: Vec<drive::Entry> = d
+                .files
+                .iter()
+                .filter(|f| !search_active || f.name.to_lowercase().contains(&search_query))
+                .cloned()
+                .collect();
+            let sel_all: Vec<drive::Entry> = visible_entries
+                .iter()
+                .filter(|f| d.selected.contains(&f.id))
+                .cloned()
+                .collect();
             let sel_dirs_n = sel_all.iter().filter(|f| f.is_dir).count();
-            let all_selected = !d.files.is_empty() && d.selected.len() >= d.files.len();
+            let all_selected = !visible_entries.is_empty() && sel_all.len() >= visible_entries.len();
             let (sort_lbl, sort_tip) = match self.drive_sort {
                 1 => ("排序：名称 ↓", "当前按名称 Z→A，点击切换排序方式"),
                 2 => ("排序：大小 ↓", "当前按大小从大到小，点击切换排序方式"),
@@ -8968,7 +9523,15 @@ impl App {
                     {
                         multi_on = true;
                     }
-                    ui.label(reg("单击文件夹进入 · 双击文件下载 · 行尾「更多」里可重命名 / 移动 / 分享 / 删除", 11.5, pal.muted));
+                    ui.label(reg(
+                        if drive::supports_upload(d.platform) {
+                            "单击文件夹进入 · 双击文件下载 · 可直接把本地文件拖入窗口上传 · 行尾「更多」可重命名 / 移动 / 分享 / 删除"
+                        } else {
+                            "单击文件夹进入 · 双击文件下载 · 行尾「更多」里可重命名 / 移动 / 分享 / 删除"
+                        },
+                        11.5,
+                        pal.muted,
+                    ));
                 } else {
                     if button(ui, &pal, "✓ 多选", Btn::Soft)
                         .on_hover_text("退出多选模式（Esc）")
@@ -8976,7 +9539,7 @@ impl App {
                     {
                         multi_off = true;
                     }
-                    let all_lbl = if all_selected { "取消全选".to_string() } else { format!("全选（{}）", d.files.len()) };
+                    let all_lbl = if all_selected { "取消全选".to_string() } else { format!("全选（{}）", visible_entries.len()) };
                     if button(ui, &pal, &all_lbl, Btn::Ghost).on_hover_text("全选 / 取消全选（Ctrl+A）").clicked() {
                         toggle_all = true;
                     }
@@ -9060,7 +9623,15 @@ impl App {
                     }
                     sa.show(ui, |ui| {
                         // 文件夹始终在前；同类按当前排序方式（名称 A→Z / Z→A，大小大到小 / 小到大）
-                        let mut files = d.files.clone();
+                        // 当前页搜索：按名称过滤当前目录内容
+                        let q_now = self.drive_search.trim().to_lowercase();
+                        let search_now = !q_now.is_empty();
+                        let mut files: Vec<drive::Entry> = d
+                            .files
+                            .iter()
+                            .filter(|f| !search_now || f.name.to_lowercase().contains(&q_now))
+                            .cloned()
+                            .collect();
                         match self.drive_sort {
                             1 => files.sort_by(|a, b| {
                                 b.is_dir.cmp(&a.is_dir).then_with(|| b.name.to_lowercase().cmp(&a.name.to_lowercase()))
@@ -9072,34 +9643,47 @@ impl App {
                             }),
                         }
                         if files.is_empty() {
-                            ui.add_space(28.0);
+                            ui.add_space(40.0);
                             ui.vertical_centered(|ui| {
                                 if self.drive_busy {
-                                    ui.label(bold("正在读取目录…", 14.0, pal.text2));
+                                    ui.label(reg("正在读取目录…", 13.5, pal.muted));
                                 } else if !d.error.is_empty() {
                                     ui.label(bold("目录读取失败", 14.0, pal.text2));
-                                    ui.add_space(4.0);
-                                    ui.label(reg("可点上方「重试」，或检查账号登录态后重新进入", 11.5, pal.muted));
+                                } else if search_now && !d.files.is_empty() {
+                                    ui.label(reg(
+                                        format!("没有匹配「{}」的文件或文件夹", shorten(self.drive_search.trim(), 24)),
+                                        13.5,
+                                        pal.muted,
+                                    ));
+                                    ui.add_space(8.0);
+                                    if button(ui, &pal, "清除搜索", Btn::Soft).clicked() {
+                                        clear_search = true;
+                                    }
                                 } else {
-                                    ui.label(bold("这个目录是空的", 14.0, pal.text2));
-                                    ui.add_space(4.0);
-                                    ui.label(reg("点上方「新建文件夹」开始整理，或按 Esc 返回上一级 / 账号列表", 11.5, pal.muted));
+                                    ui.label(reg("目录为空", 13.5, pal.muted));
                                 }
                             });
                         }
+                        const DRIVE_CARD_H: f32 = 64.0;
                         for f in &files {
                             let editing_id = self.drive_edit.as_ref().map(|x| x.0.clone());
                             if editing_id.as_deref() == Some(f.id.as_str()) {
-                                let row_rect = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 32.0));
+                                let row_rect = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), DRIVE_CARD_H));
+                                ui.painter().rect_filled(row_rect, CornerRadius::same(8), pal.panel);
+                                ui.painter().rect_stroke(
+                                    row_rect,
+                                    CornerRadius::same(8),
+                                    Stroke::new(1.0, pal.border_strong),
+                                    egui::StrokeKind::Inside,
+                                );
                                 ui.allocate_rect(row_rect, Sense::hover());
                                 ui.scope_builder(
                                     egui::UiBuilder::new()
-                                        .max_rect(row_rect.shrink2(Vec2::new(8.0, 0.0)))
+                                        .max_rect(row_rect.shrink2(Vec2::new(12.0, 0.0)))
                                         .layout(Layout::left_to_right(Align::Center)),
                                     |ui| {
-                                        if f.is_dir {
-                                            pill(ui, "文件夹", pal.panel_hover, pal.muted);
-                                        }
+                                        drive_entry_icon(ui, &pal, f.is_dir);
+                                        ui.add_space(2.0);
                                         let mut txt = self.drive_edit.as_ref().map(|x| x.1.clone()).unwrap_or_default();
                                         let resp = ui.add(egui::TextEdit::singleline(&mut txt).desired_width(300.0));
                                         if resp.changed() {
@@ -9115,16 +9699,28 @@ impl App {
                                         }
                                     },
                                 );
+                                ui.add_space(8.0);
                                 continue;
                             }
                             let is_sel = d.selected.contains(&f.id);
-                            let row_h = 34.0f32;
-                            let row_rect = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), row_h));
-                            // 悬停 / 选中底色先画（位于文字与按钮下层）
-                            if ui.rect_contains_pointer(row_rect) || (multi && is_sel) {
-                                let bg = if multi && is_sel { pal.accent_bg } else { pal.panel_hover };
-                                ui.painter().rect_filled(row_rect, CornerRadius::same(6), bg);
-                            }
+                            let row_rect = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), DRIVE_CARD_H));
+                            // 卡片底色：默认白底细描边，悬停加深描边与底色，多选选中高亮
+                            let hovered = ui.rect_contains_pointer(row_rect);
+                            let selected = multi && is_sel;
+                            let (fill, border_col) = if selected {
+                                (pal.accent_bg, pal.accent)
+                            } else if hovered {
+                                (pal.panel_hover, pal.border_strong)
+                            } else {
+                                (pal.panel, pal.border)
+                            };
+                            ui.painter().rect_filled(row_rect, CornerRadius::same(8), fill);
+                            ui.painter().rect_stroke(
+                                row_rect,
+                                CornerRadius::same(8),
+                                Stroke::new(1.0, border_col),
+                                egui::StrokeKind::Inside,
+                            );
                             // 整行交互先注册：名称 / 更多菜单等子控件后注册在其上层，仍优先拿到点击
                             let row_resp = ui
                                 .interact(row_rect, ui.id().with(("drive_row", f.id.as_str())), Sense::click())
@@ -9136,7 +9732,7 @@ impl App {
                             ui.advance_cursor_after_rect(row_rect);
                             ui.scope_builder(
                                 egui::UiBuilder::new()
-                                    .max_rect(row_rect.shrink2(Vec2::new(8.0, 0.0)))
+                                    .max_rect(row_rect.shrink2(Vec2::new(12.0, 0.0)))
                                     .layout(Layout::left_to_right(Align::Center)),
                                 |ui| {
                                     // 默认非多选模式不显示复选框；进入「多选」后才出现
@@ -9146,30 +9742,51 @@ impl App {
                                             sel_change = Some((f.id.clone(), checked));
                                         }
                                     }
-                                    let name_resp = ui.add(
-                                        egui::Label::new(reg(shorten(&f.name, if f.is_dir { 44 } else { 52 }), 12.5, pal.text))
-                                            .sense(Sense::click())
-                                            .truncate(),
+                                    drive_entry_icon(ui, &pal, f.is_dir);
+                                    ui.add_space(2.0);
+                                    // 两行文本：第一行名称，第二行大小 · 更新时间；固定两行高度，在卡片内垂直居中
+                                    let has_preview = !f.is_dir && drive::preview_kind(&f.name).is_some();
+                                    let text_w = (ui.available_width() - if has_preview { 180.0 } else { 114.0 }).max(120.0);
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(text_w, 38.0),
+                                        Layout::top_down(Align::Min),
+                                        |ui| {
+                                            ui.spacing_mut().item_spacing.y = 3.0;
+                                            let name_txt = shorten(&f.name, if f.is_dir { 42 } else { 50 });
+                                            let name_resp = ui.add(
+                                                egui::Label::new(reg(name_txt, 13.5, pal.text))
+                                                    .sense(Sense::click())
+                                                    .truncate(),
+                                            );
+                                            if name_resp.hovered() && (multi || f.is_dir) {
+                                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                            }
+                                            if name_resp.clicked() {
+                                                if multi {
+                                                    sel_change = Some((f.id.clone(), !is_sel));
+                                                } else if f.is_dir {
+                                                    enter = Some((f.id.clone(), f.name.clone()));
+                                                }
+                                            }
+                                            if name_resp.double_clicked() && !multi && !f.is_dir {
+                                                dl = vec![f.clone()];
+                                            }
+                                            let mut meta = String::new();
+                                            if !f.is_dir {
+                                                meta.push_str(&yunx::human_size(f.size));
+                                            }
+                                            if f.mtime > 0 {
+                                                if !meta.is_empty() {
+                                                    meta.push_str(" · ");
+                                                }
+                                                meta.push_str(&fmt_pan_time(f.mtime));
+                                            }
+                                            ui.label(reg(if meta.is_empty() { "—".to_string() } else { meta }, 11.5, pal.muted));
+                                        },
                                     );
-                                    if name_resp.hovered() && (multi || f.is_dir) {
-                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                    }
-                                    if f.is_dir {
-                                        pill(ui, "文件夹", pal.panel_hover, pal.muted);
-                                    }
-                                    if name_resp.clicked() {
-                                        if multi {
-                                            sel_change = Some((f.id.clone(), !is_sel));
-                                        } else if f.is_dir {
-                                            enter = Some((f.id.clone(), f.name.clone()));
-                                        }
-                                    }
-                                    if name_resp.double_clicked() && !multi && !f.is_dir {
-                                        dl = vec![f.clone()];
-                                    }
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         // 删除 / 重命名 / 移动 / 分享 等单项操作统一收进行尾「更多」菜单；下载单独放在行上
-                                        ui.menu_button(RichText::new("更多").size(11.5).color(pal.text2), |ui| {
+                                        ui.menu_button(RichText::new("更多").size(12.0).color(pal.text2), |ui| {
                                             ui.set_min_width(150.0);
                                             if f.is_dir {
                                                 if ui.button("进入").clicked() {
@@ -9207,7 +9824,7 @@ impl App {
                                         });
                                         if f.is_dir {
                                             if button_w(ui, &pal, "下载", Btn::Soft, 56.0)
-                                                .on_hover_text("下载整个文件夹（含所有子目录，保留目录结构）")
+                                                .on_hover_text("下载整个文件夹（含所有子目录）")
                                                 .clicked()
                                             {
                                                 dl = vec![f.clone()];
@@ -9216,7 +9833,17 @@ impl App {
                                             if button_w(ui, &pal, "下载", Btn::Soft, 56.0).clicked() {
                                                 dl = vec![f.clone()];
                                             }
-                                            ui.label(reg(yunx::human_size(f.size), 11.5, pal.muted));
+                                            if let Some(kind) = drive::preview_kind(&f.name) {
+                                                let loading = self.drive_previewing.as_deref() == Some(f.id.as_str());
+                                                let label = if loading { "加载中" } else { "预览" };
+                                                let resp = ui
+                                                    .add_enabled_ui(!loading, |ui| button_w(ui, &pal, label, Btn::Soft, 56.0))
+                                                    .inner
+                                                    .on_hover_text(format!("预览{}（使用系统默认程序打开）", kind));
+                                                if resp.clicked() {
+                                                    preview_entry = Some(f.clone());
+                                                }
+                                            }
                                         }
                                     });
                                 },
@@ -9269,6 +9896,7 @@ impl App {
                                     ui.close_menu();
                                 }
                             });
+                            ui.add_space(8.0);
                         }
                     });
                 });
@@ -9292,7 +9920,13 @@ impl App {
                 toggle_all = true;
             }
             if del && is_multi && self.drive_confirm_del.is_empty() {
-                let sel: Vec<drive::Entry> = d.files.iter().filter(|f| d.selected.contains(&f.id)).cloned().collect();
+                let q = self.drive_search.trim().to_lowercase();
+                let sel: Vec<drive::Entry> = d
+                    .files
+                    .iter()
+                    .filter(|f| d.selected.contains(&f.id) && (q.is_empty() || f.name.to_lowercase().contains(&q)))
+                    .cloned()
+                    .collect();
                 if !sel.is_empty() {
                     self.drive_confirm_del = sel;
                 }
@@ -9328,7 +9962,13 @@ impl App {
             self.drive_move_open(ctx, vec![e]);
         }
         if move_selected {
-            let sel: Vec<drive::Entry> = d.files.iter().filter(|f| d.selected.contains(&f.id)).cloned().collect();
+            let q = self.drive_search.trim().to_lowercase();
+            let sel: Vec<drive::Entry> = d
+                .files
+                .iter()
+                .filter(|f| d.selected.contains(&f.id) && (q.is_empty() || f.name.to_lowercase().contains(&q)))
+                .cloned()
+                .collect();
             self.drive_move_open(ctx, sel);
         }
         if let Some(e) = share_entry {
@@ -9352,13 +9992,28 @@ impl App {
             }
         }
         if toggle_all {
+            let q = self.drive_search.trim().to_lowercase();
             if let YunxUi::Drive(cur) = &mut self.yunx_state {
-                if cur.selected.len() == cur.files.len() {
-                    cur.selected.clear();
+                let ids: Vec<String> = cur
+                    .files
+                    .iter()
+                    .filter(|f| q.is_empty() || f.name.to_lowercase().contains(&q))
+                    .map(|f| f.id.clone())
+                    .collect();
+                let all_sel = !ids.is_empty() && ids.iter().all(|id| cur.selected.contains(id));
+                if all_sel {
+                    for id in &ids {
+                        cur.selected.remove(id);
+                    }
                 } else {
-                    cur.selected = cur.files.iter().map(|f| f.id.clone()).collect();
+                    for id in ids {
+                        cur.selected.insert(id);
+                    }
                 }
             }
+        }
+        if clear_search {
+            self.drive_search.clear();
         }
         if start_create {
             self.drive_creating = true;
@@ -9392,11 +10047,31 @@ impl App {
         if refresh {
             self.yunx_refresh(ctx);
         }
+        if let Some(e) = preview_entry {
+            self.yunx_drive_preview(ctx, e);
+        }
         if !dl.is_empty() {
             self.yunx_drive_download(ctx, dl);
         }
         if back_accounts {
             self.yunx_leave_drive();
+        }
+        if upload_pick {
+            // 原生「选择文件」对话框（多选）；阻塞等待用户选择，返回后提交到当前目录
+            let picked = util::pick_files(None, "选择要上传到网盘的文件（可多选）");
+            if !picked.is_empty() {
+                self.drive_upload_submit(ctx, picked);
+            }
+        }
+        if upload_cancel {
+            self.drive_upload_cancel.store(true, Ordering::Relaxed);
+            // 取消当前批次时，一并取消排队中的后续批次
+            self.drive_upload_queue.clear();
+            self.toast("正在取消上传…", ToastKind::Info);
+        }
+        if upload_clear {
+            self.drive_upload_tasks.clear();
+            self.drive_upload_platform = None;
         }
     }
 
@@ -9418,7 +10093,7 @@ impl App {
                 pill(ui, "正在刷新账号信息…", pal.sky_bg, pal.sky);
             }
             ui.label(reg(
-                "每个平台可登录多个账号；主账号用于列目录 / 转存 / 下载 / 解析",
+                "每个平台可登录多个账号；主账号用于列目录 / 转存 / 下载 / 解析；多账号可在「更多」里开启并列展开",
                 11.5,
                 pal.muted,
             ));
@@ -9435,22 +10110,46 @@ impl App {
         });
         ui.add_space(4.0);
         let mut toggle: Option<String> = None;
-        let mut open_web: Option<&'static str> = None;
         let mut save_p: Option<(String, String)> = None;
         let mut web_start: Option<String> = None;
         let mut drive_open: Option<String> = None;
         let mut modal_open: Option<String> = None;
+        let mut modal_account: Option<String> = None;
+        let mut enter_account: Option<(String, String)> = None;
         let mut login_open: Option<String> = None;
         let mut web_cancel = false;
         let mut cancel = false;
         let active_key = self.pan_web.as_ref().map(|s| s.key.to_string());
-        // 平台卡片列表独立滚动：上方「云盘账号」标题与刷新栏固定，不随卡片滚动
+        // 云盘账号 + 视频账号共用同一套卡片与登录 / 手动 Cookie 流程；视频账号单独分组显示
+        let video_plats = yunx::video_account_platforms();
+        let video_logged_n = self.pan_login.logged_count(&video_plats);
+        let video_total = video_plats.len();
+        let all_plats: Vec<(&yunx::AccountPlatform, bool)> = plats
+            .iter()
+            .map(|p| (p, false))
+            .chain(video_plats.iter().map(|p| (p, true)))
+            .collect();
         let mut sa = ScrollArea::vertical().auto_shrink([false; 2]).id_salt("yunx_acc_scroll");
         if self.demo_scroll > 0.0 {
             sa = sa.vertical_scroll_offset(self.demo_scroll);
         }
         sa.show(ui, |ui| {
-            for p in plats {
+            let mut video_header_shown = false;
+            for &(p, is_video) in &all_plats {
+                if is_video && !video_header_shown {
+                    video_header_shown = true;
+                    ui.add_space(10.0);
+                    section_title(ui, pal, "视频账号");
+                    ui.horizontal(|ui| {
+                        pill(
+                            ui,
+                            &format!("已登录 {}/{}", video_logged_n, video_total),
+                            pal.accent_bg,
+                            pal.accent,
+                        );
+                    });
+                    ui.add_space(4.0);
+                }
                 let logged = self.pan_login.logged_in(p.key);
                 let editing = self.pan_edit_platform == p.key;
                 let web_supported = weblogin::spec_for(p.key).is_some();
@@ -9462,6 +10161,171 @@ impl App {
                 let primary = accounts.first().cloned();
                 let info = primary.as_ref().and_then(|a| self.pan_infos.get(&a.id).cloned());
                 let invalid = info.as_ref().and_then(|i| i.valid) == Some(false);
+                let pan_logo = self.pan_logos.get(p.key).cloned();
+                let side_by_side = accounts.len() > 1
+                    && self.pan_login.side_by_side(p.key)
+                    && !editing
+                    && !web_active;
+                if side_by_side {
+                    let primary_id = self.pan_login.primary_id(p.key);
+                    for a in &accounts {
+                        let is_primary = a.id == primary_id;
+                        let ainfo = self.pan_infos.get(&a.id).cloned();
+                        let ainvalid = ainfo.as_ref().and_then(|i| i.valid) == Some(false);
+                        let mut card_hover = false;
+                        let card_frame = egui::Frame::new()
+                            .fill(pal.panel)
+                            .stroke(Stroke::new(
+                                1.0,
+                                if ainvalid { pal.warn } else { pal.border },
+                            ))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::same(12))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    let left = ui
+                                        .horizontal(|ui| {
+                                            let (chip_slot, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
+                                            let gap = ui.spacing().item_spacing.x;
+                                            let (reserve, n_btn) = (60.0 + 92.0, 2usize);
+                                            let text_w = (ui.available_width() - reserve - gap * n_btn as f32).max(140.0);
+                                            let text_col = ui.allocate_ui_with_layout(
+                                                Vec2::new(text_w, 44.0),
+                                                Layout::top_down(Align::Min),
+                                                |ui| {
+                                                    ui.set_max_width(text_w);
+                                                    ui.set_min_width(text_w);
+                                                    ui.set_min_height(44.0);
+                                                    ui.spacing_mut().item_spacing.y = 3.0;
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(bold(p.label, 14.0, pal.text));
+                                                        pill(ui, "已登录", pal.ok_bg, pal.ok);
+                                                        if is_primary {
+                                                            pill(ui, "主账号", pal.accent_bg, pal.accent);
+                                                        } else {
+                                                            pill(ui, "子账号", pal.panel_hover, pal.muted);
+                                                        }
+                                                    });
+                                                    let name = {
+                                                        let n = a.display_name();
+                                                        if n.is_empty() {
+                                                            "已登录账号".to_string()
+                                                        } else if a.remark.trim().is_empty() && a.nickname.trim().is_empty() {
+                                                            drive::mask_account(&n)
+                                                        } else {
+                                                            n
+                                                        }
+                                                    };
+                                                    let acct_txt = {
+                                                        let acc = ainfo
+                                                            .as_ref()
+                                                            .map(|i| i.account.clone())
+                                                            .filter(|s| !s.is_empty())
+                                                            .unwrap_or_else(|| a.account.clone());
+                                                        if acc.trim().is_empty()
+                                                            || (p.key == "webdav" && (acc.starts_with("http://") || acc.starts_with("https://")))
+                                                        {
+                                                            String::new()
+                                                        } else {
+                                                            format!("· {}", drive::mask_account(&acc))
+                                                        }
+                                                    };
+                                                    let usage = ainfo.as_ref().and_then(|inf| {
+                                                        match (inf.used, inf.total) {
+                                                            (Some(used), Some(total)) if total > 0 => Some((used, total)),
+                                                            _ => None,
+                                                        }
+                                                    });
+                                                    ui.horizontal_centered(|ui| {
+                                                        ui.add(egui::Label::new(bold(name, 13.0, pal.text)).truncate());
+                                                        if !acct_txt.is_empty() {
+                                                            ui.add(egui::Label::new(reg(acct_txt, 11.5, pal.muted)).truncate());
+                                                        }
+                                                        if ainvalid {
+                                                            pill(ui, "登录态失效", pal.warn_bg, pal.warn);
+                                                        }
+                                                        if let Some((used, total)) = usage {
+                                                            let frac = (used as f64 / total as f64).clamp(0.0, 1.0) as f32;
+                                                            ui.add_space(4.0);
+                                                            progress_bar(ui, pal, frac, 84.0);
+                                                            ui.add(egui::Label::new(reg(
+                                                                format!(
+                                                                    "已用 {} / {}（{:.0}%）",
+                                                                    util::fmt_bytes(used),
+                                                                    util::fmt_bytes(total),
+                                                                    frac * 100.0
+                                                                ),
+                                                                11.0,
+                                                                pal.muted,
+                                                            )).truncate());
+                                                        }
+                                                    });
+                                                },
+                                            );
+                                            pan_logo_paint_at(
+                                                ui,
+                                                egui::pos2(chip_slot.center().x, text_col.response.rect.center().y),
+                                                pan_logo.as_ref(),
+                                                p.label,
+                                                true,
+                                                &pal,
+                                                34.0,
+                                            );
+                                        })
+                                        .response;
+                                    if can_drive {
+                                        let lr = left
+                                            .interact(Sense::click())
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .on_hover_text(if is_primary {
+                                                "点击卡片直接进入网盘"
+                                            } else {
+                                                "点击进入该账号网盘（会将其设为主账号）"
+                                            });
+                                        card_hover = lr.hovered();
+                                        if lr.clicked() {
+                                            enter_account = Some((p.key.to_string(), a.id.clone()));
+                                        }
+                                    }
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if can_drive {
+                                            if button_w(ui, pal, "进入网盘", Btn::Primary, 92.0)
+                                                .on_hover_text(if is_primary {
+                                                    "使用主账号进入网盘"
+                                                } else {
+                                                    "切换为主账号并进入网盘"
+                                                })
+                                                .clicked()
+                                            {
+                                                enter_account = Some((p.key.to_string(), a.id.clone()));
+                                            }
+                                        } else if button_w(ui, pal, "账号信息", Btn::Soft, 92.0).clicked() {
+                                            modal_open = Some(p.key.to_string());
+                                            modal_account = Some(a.id.clone());
+                                        }
+                                        if button_w(ui, pal, "更多", Btn::Ghost, 60.0)
+                                            .on_hover_text("账号详情：登录信息、多账号并列展开、退出登录")
+                                            .clicked()
+                                        {
+                                            modal_open = Some(p.key.to_string());
+                                            modal_account = Some(a.id.clone());
+                                        }
+                                    });
+                                });
+                            });
+                        if card_hover {
+                            ui.painter().rect_stroke(
+                                card_frame.response.rect,
+                                CornerRadius::same(8),
+                                Stroke::new(1.5, pal.accent),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        ui.add_space(6.0);
+                    }
+                    continue;
+                }
                 let mut card_hover = false;
                 let card_frame = egui::Frame::new()
                     .fill(pal.panel)
@@ -9483,8 +10347,8 @@ impl App {
                             // 左侧（图标 + 文字列）单独成组：已登录且支持网盘的卡片整块可点，直接进入网盘
                             let left = ui
                                 .horizontal(|ui| {
-                            let (c0, c1) = if logged { (pal.accent, pal.accent_text) } else { pal.chip[2] };
-                            cat_chip(ui, &cat_char(p.label), c0, c1, 34.0);
+                            // 先占住 logo 槽位，待左侧文字列绘制完成后按其高度垂直居中绘制（避免仅顶部对齐）
+                            let (chip_slot, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
                             // 右侧按钮组会占用固定宽度（外加与左侧文字列的 1 个间隔）：先预留出来，
                             // 左侧文字列限制在该宽度内自动换行，避免长描述 / 进度行一直延伸到按钮下面造成重叠。
                             let gap = ui.spacing().item_spacing.x;
@@ -9493,33 +10357,26 @@ impl App {
                             } else if logged {
                                 (60.0 + 92.0, 2)
                             } else {
-                                let mut w = 92.0;
-                                let mut n = 1;
+                                let mut w = 0.0;
+                                let mut n = 0;
                                 if web_supported || pwd_supported { w += 88.0; n += 1; }
-                                if web_supported { w += 96.0; n += 1; }
-                                (w, n)
+                                if SHOW_MANUAL_CRED_ENTRY && (web_supported || pwd_supported || can_drive) { w += 96.0; n += 1; }
+                                (w, n.max(1))
                             };
                             let text_w = (ui.available_width() - reserve - gap * n_btn as f32).max(140.0);
-                            ui.vertical(|ui| {
+                            let text_col = ui.allocate_ui_with_layout(
+                                Vec2::new(text_w, 44.0),
+                                Layout::top_down(Align::Min),
+                                |ui| {
                                 ui.set_max_width(text_w);
                                 ui.set_min_width(text_w);
+                                // 网盘卡片固定两行：标题徽章行 + 账号/容量信息行，统一高度 44
+                                ui.set_min_height(44.0);
                                 ui.spacing_mut().item_spacing.y = 3.0;
                                 ui.horizontal(|ui| {
                                     ui.label(bold(p.label, 14.0, pal.text));
-                                    if logged {
-                                        pill(ui, "已登录", pal.ok_bg, pal.ok);
-                                        if accounts.len() > 1 {
-                                            pill(ui, &format!("{} 个账号", accounts.len()), pal.accent_bg, pal.accent);
-                                        }
-                                    } else {
-                                        pill(ui, "未登录", pal.panel_hover, pal.muted);
-                                    }
-                                    if p.embed {
-                                        pill(ui, "解析 + 网盘", pal.accent_bg, pal.accent);
-                                    } else if can_drive {
-                                        pill(ui, "网盘浏览", pal.accent_bg, pal.accent);
-                                    } else if web_supported {
-                                        pill(ui, "仅保存 Cookie", pal.panel_hover, pal.muted);
+                                    if logged && accounts.len() > 1 {
+                                        pill(ui, &format!("{} 个账号", accounts.len()), pal.accent_bg, pal.accent);
                                     }
                                 });
                                 if logged {
@@ -9541,65 +10398,107 @@ impl App {
                                                 .map(|i| i.account.clone())
                                                 .filter(|s| !s.is_empty())
                                                 .unwrap_or_else(|| a.account.clone());
-                                            if acc.trim().is_empty() {
+                                            if acc.trim().is_empty()
+                                                || (p.key == "webdav" && (acc.starts_with("http://") || acc.starts_with("https://")))
+                                            {
                                                 String::new()
                                             } else {
-                                                format!(" · {}", drive::mask_account(&acc))
+                                                format!("· {}", drive::mask_account(&acc))
                                             }
                                         };
-                                        ui.horizontal(|ui| {
-                                            ui.label(bold(name, 13.0, pal.text));
+                                        let usage = info.as_ref().and_then(|inf| {
+                                            match (inf.used, inf.total) {
+                                                (Some(used), Some(total)) if total > 0 => Some((used, total)),
+                                                _ => None,
+                                            }
+                                        });
+                                        // 第二行：用户名 + 容量合并展示（单行，不再单独占用一行进度条）
+                                        ui.horizontal_centered(|ui| {
+                                            ui.add(egui::Label::new(bold(name, 13.0, pal.text)).truncate());
                                             if !acct_txt.is_empty() {
-                                                ui.label(reg(acct_txt, 11.5, pal.muted));
+                                                ui.add(egui::Label::new(reg(acct_txt, 11.5, pal.muted)).truncate());
                                             }
                                             if invalid {
                                                 pill(ui, "登录态失效", pal.warn_bg, pal.warn);
                                             }
+                                            if let Some((used, total)) = usage {
+                                                let frac = (used as f64 / total as f64).clamp(0.0, 1.0) as f32;
+                                                ui.add_space(4.0);
+                                                progress_bar(ui, pal, frac, 84.0);
+                                                ui.add(egui::Label::new(reg(
+                                                    format!(
+                                                        "已用 {} / {}（{:.0}%）",
+                                                        util::fmt_bytes(used),
+                                                        util::fmt_bytes(total),
+                                                        frac * 100.0
+                                                    ),
+                                                    11.0,
+                                                    pal.muted,
+                                                )).truncate());
+                                            }
                                         });
-                                        // 空间容量条（有配额数据时展示：已用 / 总量 + 进度条）
-                                        if let Some(inf) = &info {
-                                            if let (Some(used), Some(total)) = (inf.used, inf.total) {
-                                                if total > 0 {
-                                                    let frac = (used as f64 / total as f64).clamp(0.0, 1.0) as f32;
-                                                    ui.horizontal(|ui| {
-                                                        progress_bar(ui, pal, frac, 190.0);
-                                                        ui.label(reg(
-                                                            format!(
-                                                                "已用 {} / {}（{:.0}%）",
-                                                                util::fmt_bytes(used),
-                                                                util::fmt_bytes(total),
-                                                                frac * 100.0
-                                                            ),
-                                                            11.0,
-                                                            pal.muted,
-                                                        ));
-                                                    });
-                                                }
-                                            }
-                                        }
-                                        if invalid {
-                                            let e = info.as_ref().map(|i| i.err.clone()).unwrap_or_default();
-                                            if !e.is_empty() {
-                                                ui.label(reg(format!("{}（点「更多」重新登录或退出）", e), 11.0, pal.warn));
-                                            }
-                                        }
                                     }
                                 } else {
-                                    let desc = if pwd_supported && web_supported {
-                                        "点「去登录」：支持账号密码登录（自动换取登录凭据），也可网页登录 / 手动粘贴 Cookie"
+                                    let desc = if is_video {
+                                        if SHOW_MANUAL_CRED_ENTRY {
+                                            "点「去登录」自动获取登录 Cookie，也可手动粘贴"
+                                        } else {
+                                            "点「去登录」自动获取登录 Cookie"
+                                        }
+                                    } else if pwd_supported && web_supported {
+                                        if SHOW_MANUAL_CRED_ENTRY {
+                                            "点「去登录」：支持账号密码登录（自动换取登录凭据），也可网页登录 / 手动粘贴 Cookie"
+                                        } else {
+                                            "点「去登录」：支持账号密码登录或网页登录"
+                                        }
                                     } else if web_supported {
-                                        "点「去登录」弹出内置浏览器，登录后自动获取登录态；登录后可进入网盘浏览、下载、编辑文件"
+                                        if SHOW_MANUAL_CRED_ENTRY {
+                                            "点「去登录」弹出内置浏览器，登录后自动获取登录态；登录后可进入网盘浏览、下载、编辑文件"
+                                        } else {
+                                            "点「去登录」打开官方登录页，登录后自动获取登录态"
+                                        }
+                                    } else if p.key == "webdav" {
+                                        if SHOW_MANUAL_CRED_ENTRY {
+                                            "点「去登录」填写服务器地址、用户名和密码（应用密码）并连接保存；WebDAV 是协议而非网站，没有统一登录页，因此无法自动获取 Cookie（支持坚果云 / Nextcloud / Alist / 群晖 / 绿联 NAS）"
+                                        } else {
+                                            "点「去登录」填写服务器地址、用户名和密码并连接保存"
+                                        }
+                                    } else if pwd_supported {
+                                        if SHOW_MANUAL_CRED_ENTRY {
+                                            "点「去登录」使用官方账号密码自动换取登录凭证；也可点「手动凭证」粘贴官网生成的凭证"
+                                        } else {
+                                            "点「去登录」使用官方账号密码登录"
+                                        }
+                                    } else if p.key == "chengtong" {
+                                        "点「去登录」使用官方账号密码登录"
+                                    } else if p.key == "guangya" {
+                                        "点「去登录」使用官方账号登录"
+                                    } else if p.key == "webdav" {
+                                        "点「去登录」填写服务器地址、用户名和应用密码"
                                     } else if p.embed {
-                                        "该平台暂不支持网页登录：可手动粘贴 Cookie 后解析分享直链"
+                                        if SHOW_MANUAL_CRED_ENTRY {
+                                            "该平台暂不支持网页登录：可手动粘贴 Cookie 后解析分享直链"
+                                        } else {
+                                            "该平台暂不支持网页登录"
+                                        }
                                     } else {
-                                        "该平台暂不支持网页登录：Cookie 先保存备用；请求该平台时会自动附带"
+                                        "该平台暂不支持网页登录"
                                     };
-                                    ui.label(reg(desc, 11.5, pal.muted));
+                                    ui.add(egui::Label::new(reg(desc, 11.5, pal.muted)).truncate());
                                     if editing && self.pan_add_new {
                                         pill(ui, "将保存为「添加账号」的新账号（不影响主账号）", pal.accent_bg, pal.accent);
                                     }
                                 }
                             });
+                            pan_logo_paint_at(
+                                ui,
+                                egui::pos2(chip_slot.center().x, text_col.response.rect.center().y),
+                                pan_logo.as_ref(),
+                                p.label,
+                                logged,
+                                &pal,
+                                34.0,
+                            );
                                 })
                                 .response;
                             // 已登录且支持网盘时，左侧卡片区域整块可点：单击直接进入网盘
@@ -9621,7 +10520,7 @@ impl App {
                                     pill(ui, "等待网页登录…", pal.accent_bg, pal.accent);
                                 } else if logged {
                                     if button_w(ui, pal, "更多", Btn::Ghost, 60.0)
-                                        .on_hover_text("账号详情：登录信息、多账号、退出登录")
+                                        .on_hover_text("账号详情：登录信息、多账号并列展开、退出登录")
                                         .clicked()
                                     {
                                         modal_open = Some(p.key.to_string());
@@ -9639,12 +10538,18 @@ impl App {
                                             web_start = Some(if other_web_active { "__busy__".into() } else { p.key.to_string() });
                                         }
                                     }
-                                    let mlbl = if editing { "收起" } else { "手动 Cookie" };
-                                    if web_supported && button_w(ui, pal, mlbl, Btn::Ghost, 96.0).clicked() {
+                                    let mlbl = if editing {
+                                        "收起"
+                                    } else if matches!(p.key, "chengtong" | "guangya" | "webdav") {
+                                        "手动凭证"
+                                    } else {
+                                        "手动 Cookie"
+                                    };
+                                    if SHOW_MANUAL_CRED_ENTRY
+                                        && (web_supported || pwd_supported || can_drive)
+                                        && button_w(ui, pal, mlbl, Btn::Ghost, 96.0).clicked()
+                                    {
                                         toggle = Some(p.key.to_string());
-                                    }
-                                    if button_w(ui, pal, "打开网页 ↗", Btn::Ghost, 92.0).clicked() {
-                                        open_web = Some(p.web);
                                     }
                                 }
                             });
@@ -9675,8 +10580,13 @@ impl App {
                                 .inner_margin(Margin::same(10))
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
+                                    let cred_word = if matches!(p.key, "chengtong" | "guangya" | "webdav") { "凭证" } else { "Cookie" };
                                     ui.label(bold(
-                                        if self.pan_add_new { "如何获取 Cookie（手动兜底，保存为新账号）" } else { "如何获取 Cookie（手动兜底）" },
+                                        if self.pan_add_new {
+                                            format!("如何获取 {}（手动兜底，保存为新账号）", cred_word)
+                                        } else {
+                                            format!("如何获取 {}（手动兜底）", cred_word)
+                                        },
                                         12.5,
                                         pal.text,
                                     ));
@@ -9686,7 +10596,16 @@ impl App {
                             ui.add(
                                 egui::TextEdit::multiline(&mut self.pan_cookie_edit)
                                     .desired_rows(3)
-                                    .hint_text(hint(format!("粘贴{} Cookie…", p.label), &pal))
+                                    .hint_text(hint(
+                                        if p.key == "chengtong" {
+                                            format!("粘贴{} session token…", p.label)
+                                        } else if matches!(p.key, "guangya" | "webdav") {
+                                            format!("粘贴{}配置 JSON…", p.label)
+                                        } else {
+                                            format!("粘贴{} Cookie…", p.label)
+                                        },
+                                        &pal,
+                                    ))
                                     .desired_width(f32::INFINITY),
                             );
                             ui.add_space(6.0);
@@ -9711,114 +10630,20 @@ impl App {
                 }
             ui.add_space(6.0);
             }
-
-            // 视频账号（放在云盘账号之后）：B 站 / 小红书 / Pixiv 网页 Cookie，可选；同样支持内嵌网页登录自动获取
-            ui.add_space(10.0);
-            section_title(ui, pal, "视频账号");
-            let video_cookie_items = [
-                (video::VideoPlatform::Bilibili, "公开内容最高 720P；登录后可尝试 1080P"),
-                (video::VideoPlatform::Xhs, "小红书解析需要登录 Cookie（web_session）"),
-                (video::VideoPlatform::Pixiv, "登录后可查看受限作品并下载原图"),
-            ];
-            let configured_n = video_cookie_items
-                .iter()
-                .filter(|(vp, _)| {
-                    vp.cookie_key()
-                        .map(|k| !self.pan_login.get(k).trim().is_empty())
-                        .unwrap_or(false)
-                })
-                .count();
-            ui.horizontal(|ui| {
-                pill(
-                    ui,
-                    &format!("已配置 {}/{}", configured_n, video_cookie_items.len()),
-                    pal.accent_bg,
-                    pal.accent,
-                );
-                ui.label(reg("可选 · 不登录也能解析公开视频；可网页登录自动获取 Cookie；凭证只保存在本机", 11.5, pal.muted));
-            });
-            ui.add_space(4.0);
-            for (vp, desc) in video_cookie_items {
-                let vkey = vp.cookie_key().unwrap_or("");
-                let configured = !self.pan_login.get(vkey).trim().is_empty();
-                let web_active = active_key.as_deref() == Some(vkey);
-                let other_web_active = active_key.is_some() && !web_active;
-                egui::Frame::new()
-                    .fill(pal.panel)
-                    .stroke(Stroke::new(
-                        if web_active { 1.5 } else { 1.0 },
-                        if web_active { pal.accent } else { pal.border },
-                    ))
-                    .corner_radius(CornerRadius::same(8))
-                    .inner_margin(Margin::same(12))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            let (c0, c1) = if configured { (pal.accent, pal.accent_text) } else { pal.chip[2] };
-                            cat_chip(ui, vp.badge(), c0, c1, 34.0);
-                            let gap = ui.spacing().item_spacing.x;
-                            // 右侧按钮组固定宽度先预留出来（等待网页登录时是「取消登录」+ 提示 pill，否则是「网页登录」+「设置/修改 Cookie」）
-                            let (reserve, n_btn) = if web_active { (84.0 + 112.0, 2) } else { (96.0 + 100.0, 2) };
-                            let text_w = (ui.available_width() - reserve - gap * n_btn as f32).max(140.0);
-                            ui.vertical(|ui| {
-                                ui.set_max_width(text_w);
-                                ui.set_min_width(text_w);
-                                ui.spacing_mut().item_spacing.y = 3.0;
-                                ui.horizontal(|ui| {
-                                    ui.label(bold(vp.label(), 14.0, pal.text));
-                                    if configured {
-                                        pill(ui, "已配置", pal.ok_bg, pal.ok);
-                                    } else {
-                                        pill(ui, "未配置", pal.panel_hover, pal.muted);
-                                    }
-                                });
-                                ui.label(reg(desc, 11.5, pal.muted));
-                            });
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if web_active {
-                                    if button_w(ui, pal, "取消登录", Btn::Ghost, 84.0).clicked() {
-                                        web_cancel = true;
-                                    }
-                                    pill(ui, "等待网页登录…", pal.accent_bg, pal.accent);
-                                } else {
-                                    let lbl = if configured { "修改 Cookie" } else { "设置 Cookie" };
-                                    if button_w(ui, pal, lbl, Btn::Ghost, 100.0)
-                                        .on_hover_text("打开视频账号 Cookie 配置弹窗（B 站 / 小红书 / Pixiv），可手动粘贴 Cookie")
-                                        .clicked()
-                                    {
-                                        self.video_open_login();
-                                    }
-                                    if button_w(ui, pal, "网页登录", Btn::Soft, 96.0)
-                                        .on_hover_text("打开内置浏览器登录该平台，登录成功后自动获取并保存 Cookie")
-                                        .clicked()
-                                    {
-                                        web_start = Some(if other_web_active { "__busy__".into() } else { vkey.to_string() });
-                                    }
-                                }
-                            });
-                        });
-                        if web_active {
-                            ui.add_space(6.0);
-                            egui::Frame::new()
-                                .fill(pal.accent_bg)
-                                .corner_radius(CornerRadius::same(6))
-                                .inner_margin(Margin::same(8))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.label(reg(
-                                        format!(
-                                            "已在独立窗口打开 {} 登录页：扫码 / 验证码 / 密码登录成功后会自动获取并保存 Cookie 并关闭窗口；关闭窗口或点「取消登录」可放弃。",
-                                            vp.label()
-                                        ),
-                                        11.5,
-                                        pal.accent,
-                                    ));
-                                });
-                        }
-                    });
-                ui.add_space(6.0);
-            }
         });
+        if let Some((k, id)) = enter_account {
+            if self.pan_login.primary_id(&k) != id {
+                if self.pan_login.set_primary(&k, &id) {
+                    yunx::save_login(&self.pan_login);
+                }
+            }
+            drive_open = Some(k);
+        }
+        if let (Some(k), Some(id)) = (modal_open.clone(), modal_account.take()) {
+            if self.pan_login.primary_id(&k) != id && self.pan_login.set_primary(&k, &id) {
+                yunx::save_login(&self.pan_login);
+            }
+        }
         if let Some(k) = drive_open {
             if let Some(pl) = drive::platform_of_key(&k) {
                 if drive::is_logged(pl) {
@@ -9843,9 +10668,6 @@ impl App {
                 self.pan_cookie_edit = self.pan_login.get(&k);
                 self.pan_add_new = false;
             }
-        }
-        if let Some(w) = open_web {
-            util::open_url(w);
         }
         if cancel {
             self.pan_edit_platform.clear();
@@ -9875,11 +10697,12 @@ impl App {
                 self.pan_edit_platform.clear();
                 self.pan_cookie_edit.clear();
                 let can_check = drive::platform_of_key(&k).map(drive::is_drive_platform).unwrap_or(false);
+                let word = if matches!(k.as_str(), "chengtong" | "guangya" | "webdav") { "凭证" } else { "Cookie" };
                 if can_check {
                     self.start_pan_refresh(ctx, Some((k.clone(), id)));
-                    self.toast(format!("已保存 {} Cookie，正在校验并获取账号信息…", label), ToastKind::Info);
+                    self.toast(format!("已保存 {} {}，正在校验并获取账号信息…", label, word), ToastKind::Info);
                 } else {
-                    self.toast(format!("已保存 {} Cookie（该平台暂不支持在线校验）", label), ToastKind::Ok);
+                    self.toast(format!("已保存 {} {}（该平台暂不支持在线校验）", label, word), ToastKind::Ok);
                 }
             }
         }
@@ -9891,8 +10714,17 @@ impl App {
         let pwd_supported = drive::platform_of_key(key).map(drive::supports_password_login).unwrap_or(false);
         if pwd_supported {
             self.pan_pwd_key = key.to_string();
+            self.pan_pwd_name.clear();
+            self.pan_pwd_url.clear();
             self.pan_pwd_user.clear();
             self.pan_pwd_pass.clear();
+            if key == "webdav" && !new_account {
+                let (u, usr, pw, name) = drive::webdav_prefill(&self.pan_login.get(key));
+                self.pan_pwd_name = name;
+                self.pan_pwd_url = u;
+                self.pan_pwd_user = usr;
+                self.pan_pwd_pass = pw;
+            }
         } else if let Some(spec) = weblogin::spec_for(key) {
             if self.pan_web.is_some() {
                 self.toast("当前已有登录窗口，请先完成或取消", ToastKind::Warn);
@@ -9925,7 +10757,7 @@ impl App {
                     if !drive::is_drive_platform(pl) {
                         continue;
                     }
-                    if let Some(a) = self.pan_login.accounts_of(p.key).into_iter().next() {
+                    for a in self.pan_login.accounts_of(p.key) {
                         if !a.cookie.trim().is_empty() {
                             targets.push((p.key.to_string(), a.id.clone(), pl, a.cookie.clone()));
                         }
@@ -9958,7 +10790,11 @@ impl App {
         }
         let key = self.pan_modal.clone();
         let pal = self.pal.clone();
-        let Some(p) = yunx::account_platforms().into_iter().find(|p| p.key == key) else {
+        let Some(p) = yunx::account_platforms()
+            .into_iter()
+            .chain(yunx::video_account_platforms())
+            .find(|p| p.key == key)
+        else {
             self.pan_modal.clear();
             return;
         };
@@ -9983,10 +10819,12 @@ impl App {
         let mut rename_cancel = false;
         let mut rename_save: Option<String> = None;
         let mut set_primary: Option<String> = None;
+        let mut split_change: Option<bool> = None;
         let mut kick_ask: Option<String> = None;
         let mut kick_cancel = false;
         let mut kick_do: Option<String> = None;
         let expand = self.pan_modal_expand;
+        let pan_logo = self.pan_logos.get(p.key).cloned();
         let mframe = egui::Frame::new()
             .fill(pal.panel)
             .stroke(Stroke::new(1.0, pal.border))
@@ -9996,7 +10834,7 @@ impl App {
             ui.set_width(480.0);
             // ---------- 标题栏：头像 + 显示名 + 平台 · 已登录 ----------
             ui.horizontal(|ui| {
-                cat_chip(ui, &cat_char(&p.label), pal.accent, pal.accent_text, 42.0);
+                pan_logo_chip(ui, pan_logo.as_ref(), p.label, true, &pal, 42.0);
                 ui.add_space(4.0);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
@@ -10044,11 +10882,19 @@ impl App {
                         .map(|i| i.account.clone())
                         .filter(|s| !s.trim().is_empty())
                         .unwrap_or_else(|| primary.account.clone());
-                    let acct_txt = if acct.trim().is_empty() {
+                    let acct_txt = if acct.trim().is_empty()
+                        || (key == "webdav" && (acct.starts_with("http://") || acct.starts_with("https://")))
+                    {
                         "—".to_string()
                     } else {
                         drive::mask_account(&acct)
                     };
+                    if key == "webdav" {
+                        let server = drive::webdav_prefill(&primary.cookie).0;
+                        if !server.is_empty() {
+                            info_row(ui, &pal, "服务器地址", &server);
+                        }
+                    }
                     info_row(ui, &pal, "登录账号", &acct_txt);
                     info_row(ui, &pal, "登录时间", &fmt_pan_time(primary.login_at));
                     info_row(ui, &pal, "登录方式", primary.via_label());
@@ -10116,6 +10962,21 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(bold(format!("账号（{}）", accounts.len()), 13.5, pal.text));
                 ui.label(reg("主账号用于列目录 / 转存 / 下载 / 解析", 11.5, pal.muted));
+                if accounts.len() > 1 {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let on = self.pan_login.side_by_side(&key);
+                        if button_w(ui, &pal, if on { "并列展开：开" } else { "并列展开：关" }, if on { Btn::Soft } else { Btn::Ghost }, 102.0)
+                            .on_hover_text(if on {
+                                "当前已开启：每个账号在账号页各自占一张独立卡片；点击关闭，恢复只显示主账号卡片"
+                            } else {
+                                "点击开启：每个账号在账号页各自占一张独立卡片并列展示，可分别查看容量 / 切换进入"
+                            })
+                            .clicked()
+                        {
+                            split_change = Some(!on);
+                        }
+                    });
+                }
             });
             ui.add_space(4.0);
             for a in &accounts {
@@ -10229,16 +11090,15 @@ impl App {
                 {
                     action = Some(("pwd".to_string(), false));
                 }
-                if button(ui, &pal, "手动 Cookie", Btn::Ghost).clicked() {
+                if SHOW_MANUAL_CRED_ENTRY
+                    && button(ui, &pal, if matches!(p.key, "chengtong" | "guangya" | "webdav") { "手动凭证" } else { "手动 Cookie" }, Btn::Ghost).clicked()
+                {
                     action = Some(("cookie".to_string(), false));
-                }
-                if button(ui, &pal, "打开网页 ↗", Btn::Ghost).clicked() {
-                    action = Some(("openweb".to_string(), false));
                 }
             });
             ui.add_space(4.0);
             ui.label(reg(
-                "凭证只保存在本机；主账号被退出时，同平台剩余账号会自动补成主账号。",
+                "凭证只保存在本机；主账号被退出时，同平台剩余账号会自动补成主账号。多账号可在此界面右上角切换「并列展开」，让每个账号各自独立展示。",
                 11.0,
                 pal.muted,
             ));
@@ -10262,6 +11122,18 @@ impl App {
             if self.pan_login.rename(&key, &id, &text) {
                 yunx::save_login(&self.pan_login);
                 self.toast("备注已保存", ToastKind::Ok);
+            }
+        }
+        if let Some(on) = split_change {
+            self.pan_login.set_side_by_side(&key, on);
+            yunx::save_login(&self.pan_login);
+            if on {
+                if !self.pan_info_busy {
+                    self.start_pan_refresh(ctx, None);
+                }
+                self.toast("已开启多账号并列独立展示", ToastKind::Ok);
+            } else {
+                self.toast("已切换为仅展示主账号卡片", ToastKind::Info);
             }
         }
         if let Some(id) = set_primary {
@@ -10326,10 +11198,6 @@ impl App {
                     self.pan_cookie_edit = if new_account { String::new() } else { self.pan_login.get(&key) };
                     return;
                 }
-                "openweb" => {
-                    util::open_url(p.web);
-                    return;
-                }
                 _ => return,
             }
         }
@@ -10353,6 +11221,7 @@ impl App {
         };
         let web_supported = weblogin::spec_for(&key).is_some();
         let adding = self.pan_add_new;
+        let pan_logo = self.pan_logos.get(key.as_str()).cloned();
         let mut submit = false;
         let mut cancel = false;
         let mut go_web = false;
@@ -10365,10 +11234,12 @@ impl App {
         let _ = egui::Modal::new(egui::Id::new("pan_pwd_modal")).frame(mframe).show(ctx, |ui| {
             ui.set_width(430.0);
             ui.horizontal(|ui| {
-                cat_chip(ui, &cat_char(p.label), pal.accent, pal.accent_text, 40.0);
+                pan_logo_chip(ui, pan_logo.as_ref(), p.label, true, &pal, 40.0);
                 ui.add_space(4.0);
                 ui.label(bold(
-                    if adding {
+                    if key == "webdav" {
+                        if adding { "添加 WebDAV 连接".to_string() } else { "WebDAV 连接配置".to_string() }
+                    } else if adding {
                         format!("添加{}账号", p.label)
                     } else {
                         format!("{}账号密码登录", p.label)
@@ -10387,19 +11258,7 @@ impl App {
                     }
                 });
             });
-            ui.add_space(4.0);
-            ui.add(
-                egui::Label::new(reg(
-                    format!(
-                        "输入 {} 官方账号和密码，登录成功后自动换取登录凭据；遇到验证码 / 安全验证请改用网页登录",
-                        p.label
-                    ),
-                    11.5,
-                    pal.muted,
-                ))
-                .wrap(),
-            );
-            ui.add_space(10.0);
+            ui.add_space(6.0);
             egui::Frame::new()
                 .fill(pal.panel_hover)
                 .corner_radius(CornerRadius::same(8))
@@ -10408,38 +11267,89 @@ impl App {
                     ui.set_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 6.0;
                     let enabled = !self.pan_pwd_busy;
-                    ui.label(reg(
-                        if key == "123" { "123 云盘账号（手机号 / 邮箱）" } else { "蓝奏云账号（手机号 / 邮箱 / 用户名）" },
-                        12.0,
-                        pal.text2,
-                    ));
-                    ui.add_enabled(
-                        enabled,
-                        egui::TextEdit::singleline(&mut self.pan_pwd_user)
-                            .hint_text(hint("账号", &pal))
-                            .desired_width(f32::INFINITY),
-                    );
-                    ui.add_space(2.0);
-                    ui.label(reg("密码", 12.0, pal.text2));
-                    let te = egui::TextEdit::singleline(&mut self.pan_pwd_pass)
-                        .password(true)
-                        .hint_text(hint("输入密码", &pal))
-                        .desired_width(f32::INFINITY);
-                    let resp = ui.add_enabled(enabled, te);
-                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        submit = true;
+                    if key == "webdav" {
+                        ui.label(reg("连接名称（可选）", 12.0, pal.text2));
+                        ui.add_enabled(
+                            enabled,
+                            egui::TextEdit::singleline(&mut self.pan_pwd_name)
+                                .hint_text(hint("留空自动识别，如「坚果云」「家里的 NAS」", &pal))
+                                .desired_width(f32::INFINITY),
+                        );
+                        ui.add_space(2.0);
+                        ui.label(reg("服务器地址", 12.0, pal.text2));
+                        ui.add_enabled(
+                            enabled,
+                            egui::TextEdit::singleline(&mut self.pan_pwd_url)
+                                .hint_text(hint("https://dav.jianguoyun.com/dav/", &pal))
+                                .desired_width(f32::INFINITY),
+                        );
+                        ui.add_space(2.0);
+                        ui.label(reg("用户名 / 邮箱", 12.0, pal.text2));
+                        ui.add_enabled(
+                            enabled,
+                            egui::TextEdit::singleline(&mut self.pan_pwd_user)
+                                .hint_text(hint("登录邮箱或用户名", &pal))
+                                .desired_width(f32::INFINITY),
+                        );
+                        ui.add_space(2.0);
+                        ui.label(reg("密码 / 应用密码", 12.0, pal.text2));
+                        let te = egui::TextEdit::singleline(&mut self.pan_pwd_pass)
+                            .password(true)
+                            .hint_text(hint("输入密码或应用密码", &pal))
+                            .desired_width(f32::INFINITY);
+                        let resp = ui.add_enabled(enabled, te);
+                        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            submit = true;
+                        }
+                    } else {
+                        ui.label(reg(
+                            if key == "123" {
+                                "123 云盘账号（手机号 / 邮箱）"
+                            } else if key == "chengtong" {
+                                "城通网盘注册邮箱"
+                            } else {
+                                "蓝奏云账号（手机号 / 邮箱 / 用户名）"
+                            },
+                            12.0,
+                            pal.text2,
+                        ));
+                        ui.add_enabled(
+                            enabled,
+                            egui::TextEdit::singleline(&mut self.pan_pwd_user)
+                                .hint_text(hint("账号", &pal))
+                                .desired_width(f32::INFINITY),
+                        );
+                        ui.add_space(2.0);
+                        ui.label(reg("密码", 12.0, pal.text2));
+                        let te = egui::TextEdit::singleline(&mut self.pan_pwd_pass)
+                            .password(true)
+                            .hint_text(hint("输入密码", &pal))
+                            .desired_width(f32::INFINITY);
+                        let resp = ui.add_enabled(enabled, te);
+                        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            submit = true;
+                        }
                     }
                 });
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                let lbl = if self.pan_pwd_busy { "登录中…" } else { "登录" };
+                let lbl = if self.pan_pwd_busy {
+                    if key == "webdav" { "连接中…" } else { "登录中…" }
+                } else if key == "webdav" {
+                    "连接并保存"
+                } else {
+                    "登录"
+                };
                 if button(ui, &pal, lbl, Btn::Primary).clicked() && !self.pan_pwd_busy {
                     submit = true;
                 }
                 if web_supported && button(ui, &pal, "网页登录（推荐）", Btn::Soft).clicked() {
                     go_web = true;
                 }
-                if button(ui, &pal, "手动 Cookie", Btn::Ghost).clicked() {
+                if SHOW_MANUAL_CRED_ENTRY
+                    && key != "webdav"
+                    && button(ui, &pal, if key == "chengtong" { "手动凭证" } else { "手动 Cookie" }, Btn::Ghost).clicked()
+                {
                     go_cookie = true;
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -10448,12 +11358,12 @@ impl App {
                     }
                 });
             });
-            ui.add_space(4.0);
-            ui.label(reg("密码只用于本次向官方接口换取凭据，不会保存、不会上传", 11.0, pal.muted));
         });
         if cancel {
             self.pan_pwd_key.clear();
             self.pan_add_new = false;
+            self.pan_pwd_name.clear();
+            self.pan_pwd_url.clear();
             self.pan_pwd_user.clear();
             self.pan_pwd_pass.clear();
             return;
@@ -10483,6 +11393,24 @@ impl App {
         if submit && !self.pan_pwd_busy {
             let user = self.pan_pwd_user.trim().to_string();
             let pass = self.pan_pwd_pass.clone();
+            if key == "webdav" {
+                let url = self.pan_pwd_url.trim().to_string();
+                let name = self.pan_pwd_name.trim().to_string();
+                if url.is_empty() || user.is_empty() || pass.is_empty() {
+                    self.toast("请填写 WebDAV 服务器地址、用户名和密码", ToastKind::Warn);
+                    return;
+                }
+                let (tx, rx) = channel();
+                self.pan_pwd_rx = Some(rx);
+                self.pan_pwd_busy = true;
+                let ui_c = ctx.clone();
+                std::thread::spawn(move || {
+                    let res = drive::webdav_config_named(&url, &user, &pass, &name);
+                    let _ = tx.send(res);
+                    ui_c.request_repaint();
+                });
+                return;
+            }
             if user.is_empty() || pass.is_empty() {
                 self.toast("请输入账号和密码", ToastKind::Warn);
                 return;
@@ -10662,6 +11590,58 @@ fn info_row(ui: &mut Ui, pal: &Palette, label: &str, value: &str) {
         ui.add_sized([64.0, 18.0], egui::Label::new(reg(label, 12.0, pal.muted)));
         ui.label(reg(value, 12.5, pal.text));
     });
+}
+
+/// 网盘条目行首图标：文件夹（实心）与文件（折角描边文档）用不同形状区分，只用主题灰阶配色
+fn drive_entry_icon(ui: &mut egui::Ui, pal: &Palette, is_dir: bool) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(24.0, 24.0), Sense::hover());
+    let p = ui.painter();
+    let min = rect.min;
+    if is_dir {
+        // 文件夹：后方标签页 + 前方主体
+        let tab = Rect::from_min_size(egui::pos2(min.x + 3.0, min.y + 4.5), Vec2::new(9.5, 6.5));
+        p.rect_filled(
+            tab,
+            CornerRadius { nw: 2, ne: 2, sw: 0, se: 0 },
+            pal.muted,
+        );
+        let body = Rect::from_min_size(egui::pos2(min.x + 2.0, min.y + 7.5), Vec2::new(20.0, 12.0));
+        p.rect_filled(body, CornerRadius::same(2), pal.text2);
+    } else {
+        // 文件：右上折角的文档，内有三行文本线
+        let x0 = min.x + 4.5;
+        let x1 = min.x + 19.5;
+        let y0 = min.y + 2.0;
+        let y1 = min.y + 22.0;
+        let fold = 5.0;
+        let paper = vec![
+            egui::pos2(x0, y0),
+            egui::pos2(x1 - fold, y0),
+            egui::pos2(x1, y0 + fold),
+            egui::pos2(x1, y1),
+            egui::pos2(x0, y1),
+        ];
+        p.add(egui::Shape::convex_polygon(
+            paper,
+            pal.panel_hover,
+            Stroke::new(1.2, pal.text2),
+        ));
+        let fold_pts = vec![
+            egui::pos2(x1 - fold, y0),
+            egui::pos2(x1 - fold, y0 + fold),
+            egui::pos2(x1, y0 + fold),
+        ];
+        p.add(egui::Shape::convex_polygon(
+            fold_pts,
+            pal.border_strong,
+            Stroke::new(1.0, pal.text2),
+        ));
+        for (i, w) in [8.0f32, 6.5, 4.5].iter().enumerate() {
+            let ly = y0 + 8.4 + i as f32 * 3.0;
+            let r = Rect::from_min_size(egui::pos2(x0 + 2.6, ly), Vec2::new(*w, 1.2));
+            p.rect_filled(r, CornerRadius::same(1), pal.muted);
+        }
+    }
 }
 
 /// 把 Unix 秒格式化成北京时间「YYYY-MM-DD HH:MM」
@@ -11155,6 +12135,15 @@ fn raw_icon_texture(ctx: &egui::Context, name: &str, raw: &[u8]) -> Option<egui:
         return None;
     }
     let img = egui::ColorImage::from_rgba_unmultiplied([32, 32], raw);
+    Some(ctx.load_texture(name.to_string(), img, egui::TextureOptions::LINEAR))
+}
+
+/// 由 size×size 原始 RGBA 蒙版创建纹理（云盘品牌 logo）
+fn raw_mask_texture(ctx: &egui::Context, name: &str, raw: &[u8], size: usize) -> Option<egui::TextureHandle> {
+    if raw.len() != size * size * 4 {
+        return None;
+    }
+    let img = egui::ColorImage::from_rgba_unmultiplied([size, size], raw);
     Some(ctx.load_texture(name.to_string(), img, egui::TextureOptions::LINEAR))
 }
 
@@ -12349,7 +13338,9 @@ impl eframe::App for App {
                     match info.valid {
                         Some(true) => {
                             if !info.nickname.trim().is_empty() || !info.account.trim().is_empty() {
-                                self.pan_login.update_meta(&key, &id, &info.nickname, &info.account);
+                                // WebDAV 的 account 字段保存服务器地址作为连接身份，刷新只更新昵称，不用用户名覆盖
+                                let acct_field = if key == "webdav" { "" } else { info.account.as_str() };
+                                self.pan_login.update_meta(&key, &id, &info.nickname, acct_field);
                                 changed = true;
                             }
                         }
@@ -12386,11 +13377,28 @@ impl eframe::App for App {
                 Ok(cred) => {
                     let key = self.pan_pwd_key.clone();
                     let acct = self.pan_pwd_user.trim().to_string();
+                    let custom_name = self.pan_pwd_name.trim().to_string();
                     let add_new = self.pan_add_new;
                     self.pan_add_new = false;
-                    let id = self.pan_login.add_account(&key, &cred, add_new, "password", &acct);
+                    // WebDAV 以服务器地址作为账号身份，同一用户名在不同服务器上是不同连接
+                    let identity = if key == "webdav" {
+                        drive::webdav_identity(&cred)
+                    } else {
+                        acct.clone()
+                    };
+                    let id = self.pan_login.add_account(&key, &cred, add_new, "password", &identity);
+                    if key == "webdav" {
+                        let display = if !custom_name.is_empty() {
+                            custom_name
+                        } else {
+                            drive::webdav_server_label(&identity)
+                        };
+                        self.pan_login.update_meta("webdav", &id, &display, "");
+                    }
                     yunx::save_login(&self.pan_login);
                     self.pan_pwd_key.clear();
+                    self.pan_pwd_name.clear();
+                    self.pan_pwd_url.clear();
                     self.pan_pwd_pass.clear();
                     let label = yunx::account_platforms()
                         .iter()
@@ -12399,7 +13407,14 @@ impl eframe::App for App {
                         .unwrap_or("云盘");
                     if drive::platform_of_key(&key).map(drive::is_drive_platform).unwrap_or(false) {
                         self.start_pan_refresh(ctx, Some((key.clone(), id)));
-                        self.toast(format!("{} 登录成功，正在校验并获取账号信息…", label), ToastKind::Info);
+                        self.toast(
+                            if key == "webdav" {
+                                format!("{} 配置已保存，正在校验连接…", label)
+                            } else {
+                                format!("{} 登录成功，正在校验并获取账号信息…", label)
+                            },
+                            ToastKind::Info,
+                        );
                     } else {
                         self.toast(format!("{} 登录成功", label), ToastKind::Ok);
                     }
@@ -12420,31 +13435,18 @@ impl eframe::App for App {
                 .map(|s| s.label)
                 .or_else(|| yunx::account_platforms().iter().find(|p| p.key == key).map(|p| p.label))
                 .unwrap_or("账号");
-            let is_video_key = matches!(key, video::COOKIE_BILIBILI | video::COOKIE_XHS | video::COOKIE_PIXIV);
             match ev {
                 weblogin::WebLoginEvent::Captured(cred) => {
-                    // 视频 Cookie 只有一个账号位，不走「添加账号」
-                    let add_new = self.pan_add_new && !is_video_key;
+                    let add_new = self.pan_add_new;
                     self.pan_add_new = false;
                     let id = self.pan_login.add_account(key, &cred, add_new, "web", "");
                     yunx::save_login(&self.pan_login);
                     if self.pan_edit_platform == key {
                         self.pan_cookie_edit = self.pan_login.get(key);
                     }
-                    if is_video_key {
-                        // 视频 Cookie 弹窗若开着，同步回填到对应输入框，方便用户确认后点保存
-                        match key {
-                            video::COOKIE_BILIBILI => self.video_cookie_bilibili = cred.clone(),
-                            video::COOKIE_XHS => self.video_cookie_xhs = cred.clone(),
-                            video::COOKIE_PIXIV => self.video_cookie_pixiv = cred.clone(),
-                            _ => {}
-                        }
-                    }
                     if drive::platform_of_key(key).map(drive::is_drive_platform).unwrap_or(false) {
                         self.start_pan_refresh(ctx, Some((key.to_string(), id)));
                         self.toast(format!("已通过网页登录获取 {} 登录信息，正在校验并获取账号信息…", label), ToastKind::Info);
-                    } else if is_video_key {
-                        self.toast(format!("已通过网页登录获取 {} Cookie 并保存", label), ToastKind::Ok);
                     } else {
                         self.toast(format!("已通过网页登录获取 {} 登录信息并保存", label), ToastKind::Ok);
                     }
@@ -12482,6 +13484,9 @@ impl eframe::App for App {
                 }
             }
         }
+        // 网盘上传进度 / 结果 / 延迟刷新
+        self.drive_upload_poll(ctx);
+        self.drive_preview_poll();
         // 网盘 / 分享后台消息
         let mut dmsgs: Vec<DriveMsg> = Vec::new();
         let mut ddisc = false;
@@ -12731,6 +13736,23 @@ impl eframe::App for App {
         // 5) 清理过期 toast
         self.toasts.retain(|t| t.born.elapsed() < Duration::from_millis(TOAST_LIFE_MS));
 
+        // 5.5) 网盘拖入上传：仅当停在内嵌「云盘」页的个人网盘视图时接收拖入文件
+        let in_drive_page = self.view == View::Yunx && self.yunx_tab == 1 && matches!(self.yunx_state, YunxUi::Drive(_));
+        let drive_upload_ok = matches!(&self.yunx_state, YunxUi::Drive(d) if drive::supports_upload(d.platform));
+        let mut drop_hover: Option<(usize, bool, bool)> = None;
+        if in_drive_page {
+            let hovered: Vec<std::path::PathBuf> = ctx.input(|i| i.raw.hovered_files.iter().filter_map(|f| f.path.clone()).collect());
+            if !hovered.is_empty() {
+                let has_dir = hovered.iter().any(|p| std::fs::metadata(p).map(|m| m.is_dir()).unwrap_or(false));
+                drop_hover = Some((hovered.len(), has_dir, drive_upload_ok));
+                ctx.request_repaint();
+            }
+            let dropped: Vec<std::path::PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+            if !dropped.is_empty() {
+                self.drive_upload_submit(ctx, dropped);
+            }
+        }
+
         // 6) 界面
         self.workspace_tabs(ctx);
         self.sidebar(ctx);
@@ -12738,9 +13760,6 @@ impl eframe::App for App {
         self.jobs_panel(ctx);
         self.job_delete_modal(ctx);
         self.uninstall_confirm_modal(ctx);
-        if self.video_login_open {
-            self.video_cookie_modal(ctx);
-        }
         self.central(ctx);
         if self.add_open {
             self.add_modal(ctx);
@@ -12756,6 +13775,40 @@ impl eframe::App for App {
         let pal_now = self.pal.clone();
         self.drive_share_modal(ctx, &pal_now);
         self.drive_move_modal(ctx, &pal_now);
+        // 拖入文件悬停在网盘页时：全屏提示层（松开鼠标即上传到当前文件夹）
+        if let Some((n, has_dir, supported)) = drop_hover {
+            let screen = ctx.screen_rect();
+            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("drive_drop_overlay")));
+            painter.rect_filled(screen, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0, 0, 0, 120));
+            let card = Rect::from_center_size(screen.center(), Vec2::new(500.0, 150.0));
+            painter.rect_filled(card, CornerRadius::same(14), pal_now.panel);
+            let edge = if supported { pal_now.accent } else { pal_now.warn };
+            painter.rect_stroke(card, CornerRadius::same(14), Stroke::new(2.0_f32, edge), egui::StrokeKind::Inside);
+            let (title, sub) = if !supported {
+                ("当前网盘暂不支持上传".to_string(), "已支持夸克、UC、百度、阿里、123、移动139、迅雷、蓝奏、城通、光鸭与 WebDAV · 请切换到这些平台后再拖入（115、天翼暂不支持直传）".to_string())
+            } else if has_dir {
+                (
+                    format!("松开鼠标，上传 {} 个文件到当前文件夹", n),
+                    "文件夹暂不支持拖入上传，其余文件会正常上传 · 可在顶部查看进度并取消".to_string(),
+                )
+            } else {
+                (format!("松开鼠标，上传 {} 个文件到当前文件夹", n), "上传期间可在顶部查看进度 / 速度，并可随时取消".to_string())
+            };
+            painter.text(
+                card.center() - Vec2::new(0.0, 20.0),
+                Align2::CENTER_CENTER,
+                title,
+                FontId::new(18.0, FontFamily::Name("bold".into())),
+                pal_now.text,
+            );
+            painter.text(
+                card.center() + Vec2::new(0.0, 22.0),
+                Align2::CENTER_CENTER,
+                sub,
+                FontId::new(12.5, FontFamily::Proportional),
+                pal_now.text2,
+            );
+        }
 
         let busy = self.scanning
             || self.jobs.running_count() > 0
@@ -12770,6 +13823,9 @@ impl eframe::App for App {
             || matches!(self.komi_detail, Some((_, KomiDetailState::Loading)))
             || matches!(self.yunx_state, YunxUi::Parsing(_))
             || self.drive_busy
+            || self.drive_upload_rx.is_some()
+            || self.drive_upload_refresh_at.is_some()
+            || self.drive_preview_rx.is_some()
             || self.pan_info_busy
             || self.pan_pwd_busy
             || self.pan_web.is_some();

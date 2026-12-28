@@ -13,6 +13,9 @@ open = "5"
 # 同步 / 导出加密：AES-256-GCM + PBKDF2-HMAC-SHA256 + 系统随机数
 ring = "0.17"
 base64 = "0.22"
+# 移动云盘分享接口：AES-128-CBC / PKCS7
+aes = "0.8"
+cbc = "0.1"
 
 [target.'cfg(windows)'.dependencies]
 # 桌面端 util 的文件夹选择框 / 提权卸载入口（Android 端不编译）
