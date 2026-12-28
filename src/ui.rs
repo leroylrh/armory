@@ -616,6 +616,7 @@ pub struct App {
     pan_kick_confirm: String,
     /// 账号密码登录弹窗（平台 key；空 = 未打开）与表单
     pan_pwd_key: String,
+    pan_pwd_name: String,
     pan_pwd_url: String,
     pan_pwd_user: String,
     pan_pwd_pass: String,
@@ -1345,6 +1346,7 @@ impl App {
             pan_rename: None,
             pan_kick_confirm: String::new(),
             pan_pwd_key: String::new(),
+            pan_pwd_name: String::new(),
             pan_pwd_url: String::new(),
             pan_pwd_user: String::new(),
             pan_pwd_pass: String::new(),
@@ -10159,7 +10161,6 @@ impl App {
         });
         ui.add_space(4.0);
         let mut toggle: Option<String> = None;
-        let mut open_web: Option<&'static str> = None;
         let mut save_p: Option<(String, String)> = None;
         let mut web_start: Option<String> = None;
         let mut drive_open: Option<String> = None;
@@ -10250,7 +10251,9 @@ impl App {
                                                             .map(|i| i.account.clone())
                                                             .filter(|s| !s.is_empty())
                                                             .unwrap_or_else(|| a.account.clone());
-                                                        if acc.trim().is_empty() {
+                                                        if acc.trim().is_empty()
+                                                            || (p.key == "webdav" && (acc.starts_with("http://") || acc.starts_with("https://")))
+                                                        {
                                                             String::new()
                                                         } else {
                                                             format!("· {}", drive::mask_account(&acc))
@@ -10382,11 +10385,11 @@ impl App {
                             } else if logged {
                                 (60.0 + 92.0, 2)
                             } else {
-                                let mut w = 92.0;
-                                let mut n = 1;
+                                let mut w = 0.0;
+                                let mut n = 0;
                                 if web_supported || pwd_supported { w += 88.0; n += 1; }
                                 if web_supported || pwd_supported || can_drive { w += 96.0; n += 1; }
-                                (w, n)
+                                (w, n.max(1))
                             };
                             let text_w = (ui.available_width() - reserve - gap * n_btn as f32).max(140.0);
                             let text_col = ui.allocate_ui_with_layout(
@@ -10435,7 +10438,9 @@ impl App {
                                                 .map(|i| i.account.clone())
                                                 .filter(|s| !s.is_empty())
                                                 .unwrap_or_else(|| a.account.clone());
-                                            if acc.trim().is_empty() {
+                                            if acc.trim().is_empty()
+                                                || (p.key == "webdav" && (acc.starts_with("http://") || acc.starts_with("https://")))
+                                            {
                                                 String::new()
                                             } else {
                                                 format!("· {}", drive::mask_account(&acc))
@@ -10558,9 +10563,6 @@ impl App {
                                         && button_w(ui, pal, mlbl, Btn::Ghost, 96.0).clicked()
                                     {
                                         toggle = Some(p.key.to_string());
-                                    }
-                                    if button_w(ui, pal, "打开网页 ↗", Btn::Ghost, 92.0).clicked() {
-                                        open_web = Some(p.web);
                                     }
                                 }
                             });
@@ -10796,9 +10798,6 @@ impl App {
                 self.pan_add_new = false;
             }
         }
-        if let Some(w) = open_web {
-            util::open_url(w);
-        }
         if cancel {
             self.pan_edit_platform.clear();
             self.pan_add_new = false;
@@ -10844,11 +10843,13 @@ impl App {
         let pwd_supported = drive::platform_of_key(key).map(drive::supports_password_login).unwrap_or(false);
         if pwd_supported {
             self.pan_pwd_key = key.to_string();
+            self.pan_pwd_name.clear();
             self.pan_pwd_url.clear();
             self.pan_pwd_user.clear();
             self.pan_pwd_pass.clear();
             if key == "webdav" && !new_account {
-                let (u, usr, pw) = drive::webdav_prefill(&self.pan_login.get(key));
+                let (u, usr, pw, name) = drive::webdav_prefill(&self.pan_login.get(key));
+                self.pan_pwd_name = name;
                 self.pan_pwd_url = u;
                 self.pan_pwd_user = usr;
                 self.pan_pwd_pass = pw;
@@ -11006,11 +11007,19 @@ impl App {
                         .map(|i| i.account.clone())
                         .filter(|s| !s.trim().is_empty())
                         .unwrap_or_else(|| primary.account.clone());
-                    let acct_txt = if acct.trim().is_empty() {
+                    let acct_txt = if acct.trim().is_empty()
+                        || (key == "webdav" && (acct.starts_with("http://") || acct.starts_with("https://")))
+                    {
                         "—".to_string()
                     } else {
                         drive::mask_account(&acct)
                     };
+                    if key == "webdav" {
+                        let server = drive::webdav_prefill(&primary.cookie).0;
+                        if !server.is_empty() {
+                            info_row(ui, &pal, "服务器地址", &server);
+                        }
+                    }
                     info_row(ui, &pal, "登录账号", &acct_txt);
                     info_row(ui, &pal, "登录时间", &fmt_pan_time(primary.login_at));
                     info_row(ui, &pal, "登录方式", primary.via_label());
@@ -11209,9 +11218,6 @@ impl App {
                 if button(ui, &pal, if matches!(p.key, "chengtong" | "guangya" | "webdav") { "手动凭证" } else { "手动 Cookie" }, Btn::Ghost).clicked() {
                     action = Some(("cookie".to_string(), false));
                 }
-                if button(ui, &pal, "打开网页 ↗", Btn::Ghost).clicked() {
-                    action = Some(("openweb".to_string(), false));
-                }
             });
             ui.add_space(4.0);
             ui.label(reg(
@@ -11315,10 +11321,6 @@ impl App {
                     self.pan_cookie_edit = if new_account { String::new() } else { self.pan_login.get(&key) };
                     return;
                 }
-                "openweb" => {
-                    util::open_url(p.web);
-                    return;
-                }
                 _ => return,
             }
         }
@@ -11381,7 +11383,7 @@ impl App {
             });
             ui.add_space(4.0);
             let reg_desc = if key == "webdav" {
-                "WebDAV 是协议，没有统一的网站登录页，无法自动获取 Cookie。请填写服务器地址、用户名和密码（坚果云 / Nextcloud / 群晖 / 绿联 NAS 建议使用应用密码），点击「连接并保存」会校验连接。".to_string()
+                "WebDAV 是协议，没有统一的网站登录页，无法自动获取 Cookie。请填写名称（可选，留空自动识别服务器）、服务器地址、用户名和密码（坚果云 / Nextcloud / 群晖 / 绿联 NAS 建议使用应用密码），点击「连接并保存」会校验连接。".to_string()
             } else if web_supported {
                 format!(
                     "输入 {} 官方账号和密码，登录成功后自动换取登录凭据；遇到验证码 / 安全验证请改用网页登录",
@@ -11404,6 +11406,14 @@ impl App {
                     ui.spacing_mut().item_spacing.y = 6.0;
                     let enabled = !self.pan_pwd_busy;
                     if key == "webdav" {
+                        ui.label(reg("连接名称（可选）", 12.0, pal.text2));
+                        ui.add_enabled(
+                            enabled,
+                            egui::TextEdit::singleline(&mut self.pan_pwd_name)
+                                .hint_text(hint("留空自动识别，如「坚果云」「家里的 NAS」", &pal))
+                                .desired_width(f32::INFINITY),
+                        );
+                        ui.add_space(2.0);
                         ui.label(reg("服务器地址", 12.0, pal.text2));
                         ui.add_enabled(
                             enabled,
@@ -11495,6 +11505,7 @@ impl App {
         if cancel {
             self.pan_pwd_key.clear();
             self.pan_add_new = false;
+            self.pan_pwd_name.clear();
             self.pan_pwd_url.clear();
             self.pan_pwd_user.clear();
             self.pan_pwd_pass.clear();
@@ -11527,6 +11538,7 @@ impl App {
             let pass = self.pan_pwd_pass.clone();
             if key == "webdav" {
                 let url = self.pan_pwd_url.trim().to_string();
+                let name = self.pan_pwd_name.trim().to_string();
                 if url.is_empty() || user.is_empty() || pass.is_empty() {
                     self.toast("请填写 WebDAV 服务器地址、用户名和密码", ToastKind::Warn);
                     return;
@@ -11536,7 +11548,7 @@ impl App {
                 self.pan_pwd_busy = true;
                 let ui_c = ctx.clone();
                 std::thread::spawn(move || {
-                    let res = drive::webdav_config(&url, &user, &pass);
+                    let res = drive::webdav_config_named(&url, &user, &pass, &name);
                     let _ = tx.send(res);
                     ui_c.request_repaint();
                 });
@@ -13469,7 +13481,9 @@ impl eframe::App for App {
                     match info.valid {
                         Some(true) => {
                             if !info.nickname.trim().is_empty() || !info.account.trim().is_empty() {
-                                self.pan_login.update_meta(&key, &id, &info.nickname, &info.account);
+                                // WebDAV 的 account 字段保存服务器地址作为连接身份，刷新只更新昵称，不用用户名覆盖
+                                let acct_field = if key == "webdav" { "" } else { info.account.as_str() };
+                                self.pan_login.update_meta(&key, &id, &info.nickname, acct_field);
                                 changed = true;
                             }
                         }
@@ -13506,11 +13520,27 @@ impl eframe::App for App {
                 Ok(cred) => {
                     let key = self.pan_pwd_key.clone();
                     let acct = self.pan_pwd_user.trim().to_string();
+                    let custom_name = self.pan_pwd_name.trim().to_string();
                     let add_new = self.pan_add_new;
                     self.pan_add_new = false;
-                    let id = self.pan_login.add_account(&key, &cred, add_new, "password", &acct);
+                    // WebDAV 以服务器地址作为账号身份，同一用户名在不同服务器上是不同连接
+                    let identity = if key == "webdav" {
+                        drive::webdav_identity(&cred)
+                    } else {
+                        acct.clone()
+                    };
+                    let id = self.pan_login.add_account(&key, &cred, add_new, "password", &identity);
+                    if key == "webdav" {
+                        let display = if !custom_name.is_empty() {
+                            custom_name
+                        } else {
+                            drive::webdav_server_label(&identity)
+                        };
+                        self.pan_login.update_meta("webdav", &id, &display, "");
+                    }
                     yunx::save_login(&self.pan_login);
                     self.pan_pwd_key.clear();
+                    self.pan_pwd_name.clear();
                     self.pan_pwd_url.clear();
                     self.pan_pwd_pass.clear();
                     let label = yunx::account_platforms()

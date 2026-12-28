@@ -4191,6 +4191,8 @@ struct DavCred {
     base: String,
     user: String,
     pass: String,
+    /// 用户为该连接起的名称（空 = 按服务器地址自动识别）
+    name: String,
 }
 
 fn dav_parse(raw: &str) -> Result<DavCred, String> {
@@ -4208,13 +4210,52 @@ fn dav_parse(raw: &str) -> Result<DavCred, String> {
     }
     let user = val_str(&v, &["username", "user", "account", "name", "email"]);
     let pass = val_str(&v, &["password", "pass", "pwd", "token"]);
-    Ok(DavCred { base: url, user, pass })
+    // 连接名称单独存在 title / label / remark / display_name 字段，避免与用户名字段混淆
+    let name = val_str(&v, &["title", "label", "remark", "display_name"]);
+    Ok(DavCred { base: url, user, pass, name })
 }
 
-/// 根据 WebDAV 配置表单生成可保存的 JSON 凭证
-pub fn webdav_config(url: &str, user: &str, pass: &str) -> Result<String, String> {
+/// 根据 WebDAV 地址自动识别服务器名称：常见服务用品牌名，其余用「主机[:端口]/路径」区分。
+pub fn webdav_server_label(url: &str) -> String {
+    let t = url.trim();
+    let rest = t.split_once("://").map(|(_, r)| r).unwrap_or(t);
+    let rest = rest.split(['?', '#']).next().unwrap_or(rest);
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, ""),
+    };
+    let host = authority.rsplit('@').next().unwrap_or(authority).trim();
+    if host.is_empty() {
+        return "WebDAV".to_string();
+    }
+    let lower = host.to_ascii_lowercase();
+    if lower == "dav.jianguoyun.com" || lower.ends_with(".jianguoyun.com") {
+        return "坚果云".to_string();
+    }
+    if lower.contains("nextcloud") {
+        return format!("Nextcloud · {}", host);
+    }
+    if lower.contains("owncloud") {
+        return format!("ownCloud · {}", host);
+    }
+    if lower.contains("alist") {
+        return format!("Alist · {}", host);
+    }
+    let path = path.trim_matches('/');
+    if path.is_empty() {
+        host.to_string()
+    } else {
+        // 路径超过一段时只保留前两段，避免名称过长
+        let short: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).take(2).collect();
+        format!("{}/{}", host, short.join("/"))
+    }
+}
+
+/// 根据 WebDAV 配置表单生成可保存的 JSON 凭证（可附带连接名称）
+pub fn webdav_config_named(url: &str, user: &str, pass: &str, name: &str) -> Result<String, String> {
     let url = url.trim();
     let user = user.trim();
+    let name = name.trim();
     if url.is_empty() || (!url.starts_with("http://") && !url.starts_with("https://")) {
         return Err("WebDAV 地址需以 http:// 或 https:// 开头，例如 https://dav.jianguoyun.com/dav/".into());
     }
@@ -4225,14 +4266,31 @@ pub fn webdav_config(url: &str, user: &str, pass: &str) -> Result<String, String
     if !base.ends_with('/') {
         base.push('/');
     }
-    Ok(json!({ "url": base, "username": user, "password": pass }).to_string())
+    let mut v = json!({ "url": base, "username": user, "password": pass });
+    if !name.is_empty() {
+        v["title"] = json!(name);
+    }
+    Ok(v.to_string())
 }
 
-/// 从已保存的 WebDAV 配置中取出 (url, username, password)，用于编辑时回填
-pub fn webdav_prefill(raw: &str) -> (String, String, String) {
+/// 根据 WebDAV 配置表单生成可保存的 JSON 凭证
+pub fn webdav_config(url: &str, user: &str, pass: &str) -> Result<String, String> {
+    webdav_config_named(url, user, pass, "")
+}
+
+/// 从已保存的 WebDAV 配置中取出 (url, username, password, name)，用于编辑时回填
+pub fn webdav_prefill(raw: &str) -> (String, String, String, String) {
     match dav_parse(raw) {
-        Ok(c) => (c.base, c.user, c.pass),
-        Err(_) => (String::new(), String::new(), String::new()),
+        Ok(c) => (c.base, c.user, c.pass, c.name),
+        Err(_) => (String::new(), String::new(), String::new(), String::new()),
+    }
+}
+
+/// 从 WebDAV 凭证中提取规范化后的服务器地址（用于区分不同服务器的账号身份）
+pub fn webdav_identity(raw: &str) -> String {
+    match dav_parse(raw) {
+        Ok(c) => c.base.trim_end_matches('/').to_ascii_lowercase(),
+        Err(_) => String::new(),
     }
 }
 
@@ -4571,8 +4629,13 @@ fn dav_account_info(agent: &ureq::Agent, raw: &str) -> AccountInfo {
         Ok((st, xml)) => {
             if (200..300).contains(&st) {
                 info.valid = Some(true);
-                info.nickname = if c.user.is_empty() { "WebDAV".to_string() } else { c.user.clone() };
-                info.account = String::new();
+                // 昵称用自定义名称 / 自动识别的服务器名称；登录账号保留用户名（界面脱敏展示）
+                info.nickname = if !c.name.trim().is_empty() {
+                    c.name.trim().to_string()
+                } else {
+                    webdav_server_label(&c.base)
+                };
+                info.account = c.user.clone();
                 if let Some(block) = dav_blocks(&xml).into_iter().next() {
                     let used = dav_tag(&block, "quota-used-bytes").trim().parse::<u64>().unwrap_or(0);
                     let avail = dav_tag(&block, "quota-available-bytes").trim().parse::<u64>().unwrap_or(0);
@@ -7416,11 +7479,21 @@ mod tests {
         let cfg = webdav_config("dav.example.com", "u", "p");
         assert!(cfg.is_err());
         let cfg = webdav_config("https://dav.example.com/dav", "u", "p").unwrap();
-        let (u, usr, pw) = webdav_prefill(&cfg);
+        let (u, usr, pw, name) = webdav_prefill(&cfg);
         assert_eq!(u, "https://dav.example.com/dav/");
         assert_eq!(usr, "u");
         assert_eq!(pw, "p");
+        assert!(name.is_empty());
         assert!(webdav_prefill("bad").0.is_empty());
+        // 自定义名称保存与回填
+        let named = webdav_config_named("https://dav.example.com/dav", "u", "p", "家里的 NAS").unwrap();
+        assert_eq!(webdav_prefill(&named).3, "家里的 NAS");
+        assert_eq!(webdav_identity(&named), "https://dav.example.com/dav");
+        // 自动识别服务器名称
+        assert_eq!(webdav_server_label("https://dav.jianguoyun.com/dav/"), "坚果云");
+        assert_eq!(webdav_server_label("http://192.168.1.5:5005/"), "192.168.1.5:5005");
+        assert_eq!(webdav_server_label("https://nas.example.com:5006/dav/team"), "nas.example.com:5006/dav/team");
+        assert_eq!(webdav_server_label("https://cloud.example.com/"), "cloud.example.com");
         let d = dav_parse(r#"{"url":"https://dav.jianguoyun.com/dav","username":"u@example.com","password":"p"}"#).unwrap();
         assert_eq!(d.base, "https://dav.jianguoyun.com/dav/");
         assert_eq!(d.user, "u@example.com");
