@@ -10372,20 +10372,8 @@ impl App {
                                 ui.spacing_mut().item_spacing.y = 3.0;
                                 ui.horizontal(|ui| {
                                     ui.label(bold(p.label, 14.0, pal.text));
-                                    if logged {
-                                        pill(ui, "已登录", pal.ok_bg, pal.ok);
-                                        if accounts.len() > 1 {
-                                            pill(ui, &format!("{} 个账号", accounts.len()), pal.accent_bg, pal.accent);
-                                        }
-                                    } else {
-                                        pill(ui, "未登录", pal.panel_hover, pal.muted);
-                                    }
-                                    if p.embed {
-                                        pill(ui, "解析 + 网盘", pal.accent_bg, pal.accent);
-                                    } else if can_drive {
-                                        pill(ui, "网盘浏览", pal.accent_bg, pal.accent);
-                                    } else if web_supported {
-                                        pill(ui, "仅保存 Cookie", pal.panel_hover, pal.muted);
+                                    if logged && accounts.len() > 1 {
+                                        pill(ui, &format!("{} 个账号", accounts.len()), pal.accent_bg, pal.accent);
                                     }
                                 });
                                 if logged {
