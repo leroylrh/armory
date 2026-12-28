@@ -3,7 +3,7 @@
 //! 仅 Android 目标编译；非 Android 目标由 lib.rs 提供空实现，方便桌面预览。
 
 use crate::share;
-use jni::objects::{GlobalRef, JObject, JString, JValue};
+use jni::objects::{GlobalRef, JByteArray, JObject, JString, JValue};
 use jni::sys::{jobject, JavaVM as RawJavaVM};
 use jni::JavaVM;
 use std::fs::File;
@@ -279,6 +279,38 @@ fn call_activity_string(
     let s = env.get_string(&js).map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
     let _ = env.delete_local_ref(js);
     Ok(s)
+}
+
+/// 读取已安装应用的图标（RGBA8888，size×size）；失败返回 None
+pub fn app_icon_rgba(pkg: &str, size: i32) -> Option<Vec<u8>> {
+    if size <= 0 {
+        return None;
+    }
+    let (_, act) = share::target()?;
+    let mut out: Option<Vec<u8>> = None;
+    with_attached_env(|env| {
+        let activity = unsafe { JObject::from_raw(act as jobject) };
+        if let Ok(pkg_s) = env.new_string(pkg) {
+            if let Ok(v) = env.call_method(
+                &activity,
+                "getAppIconRgba",
+                "(Ljava/lang/String;I)[B",
+                &[(&pkg_s).into(), JValue::Int(size)],
+            ) {
+                if let Ok(obj) = v.l() {
+                    if !obj.is_null() {
+                        let arr = unsafe { JByteArray::from_raw(obj.into_raw()) };
+                        if let Ok(bytes) = env.convert_byte_array(&arr) {
+                            out = Some(bytes);
+                        }
+                        let _ = env.delete_local_ref(arr);
+                    }
+                }
+            }
+            let _ = env.delete_local_ref(pkg_s);
+        }
+    });
+    out.filter(|b| b.len() == (size as usize) * (size as usize) * 4)
 }
 
 /// 列出设备上已安装的可启动应用（JSON 数组字符串）

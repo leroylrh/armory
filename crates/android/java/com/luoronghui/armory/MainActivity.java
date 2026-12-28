@@ -392,6 +392,39 @@ public class MainActivity extends android.app.NativeActivity {
         }
     }
 
+    /** 读取应用图标并转为 RGBA8888 字节数组（size×size），失败返回 null */
+    public byte[] getAppIconRgba(String pkg, int size) {
+        if (pkg == null || size <= 0) return null;
+        try {
+            PackageManager pm = getPackageManager();
+            android.graphics.drawable.Drawable d = pm.getApplicationIcon(pkg);
+            if (d == null) return null;
+            android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(
+                    size, size, android.graphics.Bitmap.Config.ARGB_8888);
+            android.graphics.Canvas c = new android.graphics.Canvas(bmp);
+            android.graphics.Path path = new android.graphics.Path();
+            float r = size * 0.22f;
+            path.addRoundRect(new android.graphics.RectF(0, 0, size, size), r, r, android.graphics.Path.Direction.CCW);
+            c.clipPath(path);
+            d.setBounds(0, 0, size, size);
+            d.draw(c);
+            int[] px = new int[size * size];
+            bmp.getPixels(px, 0, size, 0, 0, size, size);
+            bmp.recycle();
+            byte[] out = new byte[size * size * 4];
+            int j = 0;
+            for (int p : px) {
+                out[j++] = (byte) ((p >> 16) & 0xff);
+                out[j++] = (byte) ((p >> 8) & 0xff);
+                out[j++] = (byte) (p & 0xff);
+                out[j++] = (byte) ((p >>> 24) & 0xff);
+            }
+            return out;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     public String openApp(String pkg) {
         try {
             Intent it = getPackageManager().getLaunchIntentForPackage(pkg);

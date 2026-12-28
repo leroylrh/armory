@@ -37,7 +37,7 @@ pub use share::{init as init_share, poll_shared_text, store_shared_text, take_sh
 
 #[cfg(target_os = "android")]
 pub use sys::{
-    back_toast, cancel_download_notification, copy_text, exit_app, has_install_permission,
+    app_icon_rgba, back_toast, cancel_download_notification, copy_text, exit_app, has_install_permission,
     has_notification_permission, ime_bottom_px, install_apk, is_ignoring_battery_optimizations, list_installed_apps_json,
     notification_permission_applicable, notify_download, open_app, open_app_info, open_file_uri, open_url,
     pick_files_open, pick_files_running, pick_files_take, publish_preview_uri, publish_to_downloads,
@@ -109,6 +109,12 @@ pub fn cancel_download_notification() {}
 /// 设置状态栏图标明暗（非 Android 目标无操作）
 #[cfg(not(target_os = "android"))]
 pub fn set_light_status_bar(_light: bool) {}
+
+/// 本机软件：读取应用图标 RGBA（非 Android 目标返回 None）
+#[cfg(not(target_os = "android"))]
+pub fn app_icon_rgba(_pkg: &str, _size: i32) -> Option<Vec<u8>> {
+    None
+}
 
 /// 本机软件：列出设备上已安装的可启动应用（非 Android 目标返回空列表，方便宿主机预览）
 #[cfg(target_os = "android")]

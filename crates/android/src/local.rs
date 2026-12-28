@@ -3,6 +3,7 @@
 
 use armory_core::android_apps::{self, AndroidApp, AndroidAppsFile};
 use eframe::egui::{self, Align, CornerRadius, Layout, Margin, RichText, Stroke, Vec2};
+use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::ui::{
@@ -35,6 +36,8 @@ pub struct LocalUi {
     edit_home: String,
     edit_gh: String,
     uninstall: Option<(String, String)>,
+    /// 应用图标纹理缓存（按包名，懒加载；None 表示该应用无图标，回退首字）
+    icons: HashMap<String, Option<egui::TextureHandle>>,
 }
 
 impl LocalUi {
@@ -52,7 +55,29 @@ impl LocalUi {
             edit_home: String::new(),
             edit_gh: String::new(),
             uninstall: None,
+            icons: HashMap::new(),
         }
+    }
+
+    /// 懒加载应用图标纹理：首次可见时通过 PackageManager 读取真实图标，失败时缓存 None 回退首字
+    fn icon_texture(&mut self, ctx: &egui::Context, pkg: &str) -> Option<egui::TextureHandle> {
+        if let Some(v) = self.icons.get(pkg) {
+            return v.clone();
+        }
+        const ICON_PX: i32 = 128;
+        let tex = crate::app_icon_rgba(pkg, ICON_PX).and_then(|bytes| {
+            let img = egui::ColorImage::from_rgba_unmultiplied(
+                [ICON_PX as usize, ICON_PX as usize],
+                &bytes,
+            );
+            Some(ctx.load_texture(
+                format!("local_icon_{}", pkg),
+                img,
+                egui::TextureOptions::LINEAR,
+            ))
+        });
+        self.icons.insert(pkg.to_string(), tex.clone());
+        tex
     }
 
     fn now_secs() -> u64 {
@@ -143,6 +168,7 @@ impl LocalUi {
 
     fn edit_modal(&mut self, ctx: &egui::Context, width: f32) {
         let Some((pkg, name)) = self.editing.clone() else { return };
+        let icon_tex = self.icon_texture(ctx, &pkg);
         let mut save = false;
         let mut cancel = false;
         let backdrop = crate::ui::modal_backdrop(ctx, "local_edit_backdrop", false);
@@ -162,7 +188,7 @@ impl LocalUi {
                 ui.set_width((width.min(430.0) - 28.0).max(180.0));
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    letter_chip(ui, &name, 32.0);
+                    app_icon(ui, icon_tex.as_ref(), &name, 32.0);
                     ui.add(
                         egui::Label::new(RichText::new(name.as_str()).size(15.5).strong().color(TEXT())).truncate(),
                     );
@@ -412,13 +438,14 @@ impl LocalUi {
     fn card_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, e: &AndroidApp) {
         let pkg = e.package.clone();
         let name = e.name.clone();
+        let icon_tex = self.icon_texture(ctx, &e.package);
         let mut act: Option<&'static str> = None;
         card_fixed(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
-            // 紧凑头部：首字图标 + 名称 / 元信息（分类与版本合并一行）+ 状态
+            // 紧凑头部：真实应用图标 + 名称 / 元信息（分类与版本合并一行）+ 状态
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                letter_chip(ui, &e.name, 30.0);
+                app_icon(ui, icon_tex.as_ref(), &e.name, 30.0);
                 let kind = if e.system { "系统应用" } else { "用户应用" };
                 let meta = if e.installed {
                     let v = if e.version.trim().is_empty() { "—" } else { e.version.trim() };
@@ -511,6 +538,21 @@ impl LocalUi {
             Some("copy") => self.toast(ctx, format!("已复制 {}", e.package)),
             _ => {}
         }
+    }
+}
+
+/// 应用图标：有真实图标时绘制圆角裁切后的纹理，否则回退首字色块
+fn app_icon(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>, name: &str, size: f32) {
+    if let Some(tex) = tex {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
+        ui.painter().image(
+            tex.id(),
+            rect,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            egui::Color32::WHITE,
+        );
+    } else {
+        letter_chip(ui, name, size);
     }
 }
 
