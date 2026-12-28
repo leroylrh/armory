@@ -118,4 +118,48 @@ public class MainActivity extends android.app.NativeActivity {
             return "调起系统卸载失败：" + t;
         }
     }
+
+    /** 系统是否处于深色模式（"1" 深色 / "0" 浅色），供主题「跟随系统」使用 */
+    public String isSystemDark() {
+        try {
+            int mode = getResources().getConfiguration().uiMode
+                    & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+            return mode == android.content.res.Configuration.UI_MODE_NIGHT_YES ? "1" : "0";
+        } catch (Throwable t) {
+            return "0";
+        }
+    }
+
+    /** 浅色主题时状态栏使用深色图标（深色主题恢复白色图标），保证状态栏时间/电量可见 */
+    public String setLightStatusBar(final boolean light) {
+        try {
+            getWindow().getDecorView().post(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        if (android.os.Build.VERSION.SDK_INT >= 30) {
+                            android.view.WindowInsetsController c = getWindow().getInsetsController();
+                            if (c != null) {
+                                int mask = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS;
+                                c.setSystemBarsAppearance(light ? mask : 0, mask);
+                            }
+                        } else {
+                            android.view.View decor = getWindow().getDecorView();
+                            int flags = decor.getSystemUiVisibility();
+                            if (light) {
+                                flags |= android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                            } else {
+                                flags &= ~android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                            }
+                            decor.setSystemUiVisibility(flags);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+            return "";
+        } catch (Throwable t) {
+            return "";
+        }
+    }
 }

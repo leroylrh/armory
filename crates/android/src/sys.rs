@@ -287,6 +287,46 @@ pub fn uninstall_app(pkg: &str) -> Result<(), String> {
     call_activity_action("uninstallApp", pkg, "调起系统卸载失败")
 }
 
+/// 系统是否处于深色模式
+pub fn system_is_dark() -> bool {
+    let Some((vm_ptr, act)) = share::target() else {
+        return false;
+    };
+    let Ok(vm) = (unsafe { JavaVM::from_raw(vm_ptr as *mut RawJavaVM) }) else {
+        return false;
+    };
+    let Ok(mut env) = vm.attach_current_thread() else {
+        return false;
+    };
+    let activity = unsafe { JObject::from_raw(act as jobject) };
+    call_activity_string(&mut env, &activity, "isSystemDark", None)
+        .map(|s| s.trim() == "1")
+        .unwrap_or(false)
+}
+
+/// 设置状态栏图标明暗（浅色主题 → 深色图标）
+pub fn set_light_status_bar(light: bool) {
+    let Some((vm_ptr, act)) = share::target() else {
+        return;
+    };
+    let Ok(vm) = (unsafe { JavaVM::from_raw(vm_ptr as *mut RawJavaVM) }) else {
+        return;
+    };
+    let Ok(mut env) = vm.attach_current_thread() else {
+        return;
+    };
+    let activity = unsafe { JObject::from_raw(act as jobject) };
+    let res = env.call_method(
+        &activity,
+        "setLightStatusBar",
+        "(Z)Ljava/lang/String;",
+        &[JValue::Bool(if light { 1 } else { 0 })],
+    );
+    if res.is_err() || env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+}
+
 /// 用系统浏览器打开 http/https 链接
 pub fn open_url(url: &str) -> Result<(), String> {
     let (vm_ptr, act) = share::target().ok_or_else(|| "未初始化 Android 环境".to_string())?;

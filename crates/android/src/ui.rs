@@ -5,7 +5,7 @@
 //!
 //! 该模块不依赖 Android API，宿主机上可用 `cargo run -p armory-android --example preview` 预览。
 
-use armory_core::{download, komi, model, util, yunx};
+use armory_core::{download, komi, util, yunx};
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, Layout, Align, Margin, RichText, Stroke, Vec2};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,13 +16,10 @@ use std::time::Duration;
 /// 内嵌中文字体（Noto Sans SC Regular，SIL OFL 1.1）
 const FONT_SC: &[u8] = include_bytes!("../assets/NotoSansSC-Regular.otf");
 
-const BG: Color32 = Color32::from_rgb(0xF7, 0xF7, 0xF5);
-pub(crate) const CARD: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
-pub(crate) const TEXT: Color32 = Color32::from_rgb(0x1A, 0x1A, 0x1A);
-pub(crate) const MUTED: Color32 = Color32::from_rgb(0x77, 0x77, 0x72);
-pub(crate) const BORDER: Color32 = Color32::from_rgb(0xE4, 0xE4, 0xE0);
-pub(crate) const TRACK: Color32 = Color32::from_rgb(0xEC, 0xEC, 0xE8);
-pub(crate) const ACCENT: Color32 = Color32::from_rgb(0xD9, 0x77, 0x06);
+pub(crate) use crate::theme::{
+    ACCENT, ACCENT_BG, ACCENT_HOVER, ACCENT_TEXT, BG, BODY, BORDER, BORDER_STRONG, CARD, DANGER, DANGER_BG,
+    INPUT_BG, MUTED, OK, OK_BG, SIDEBAR, SKY, SKY_BG, TEXT, TRACK, WARN, WARN_BG,
+};
 
 /// 解析结果
 enum TaskResult {
@@ -137,9 +134,13 @@ const GITHUB_TOKEN_FILE: &str = "github_token.txt";
 impl StoreState {
     fn new() -> Self {
         let (tx, rx) = channel();
-        let token = std::fs::read_to_string(util::appdata_dir().join(GITHUB_TOKEN_FILE))
+        let legacy = std::fs::read_to_string(util::appdata_dir().join(GITHUB_TOKEN_FILE))
             .map(|s| s.trim().to_string())
             .unwrap_or_default();
+        let token = {
+            let saved = crate::settings::active().github_token.trim().to_string();
+            if saved.is_empty() { legacy } else { saved }
+        };
         Self {
             tab: StoreTab::Discover,
             query: String::new(),
@@ -226,13 +227,18 @@ pub struct ArmoryApp {
     store: StoreState,
     /// 任务日志底部面板是否展开
     jobs_open: bool,
+    /// 设置页（对齐桌面端设置弹窗：六个页签、主题切换、保存 / 应用 / 取消）
+    settings: crate::settings::SettingsUi,
+    /// 后台同步 / 测试连接结果通道：(是否测试连接, 结果)
+    sync_rx: Option<Receiver<(bool, Result<String, String>)>>,
 }
 
 impl ArmoryApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let ctx = &cc.egui_ctx;
         load_fonts(ctx);
-        install_style(ctx);
+        let settings = crate::settings::load();
+        crate::settings::apply_theme(ctx, &settings);
         let initial = crate::take_shared_text();
         let pending_auto_parse = initial.is_some();
         Self {
@@ -246,6 +252,63 @@ impl ArmoryApp {
             last_focused: true,
             store: StoreState::new(),
             jobs_open: false,
+            settings: crate::settings::SettingsUi::new(settings),
+            sync_rx: None,
+        }
+    }
+
+    fn start_sync_task(&mut self, ctx: &egui::Context, test_only: bool) {
+        if self.sync_rx.is_some() {
+            return;
+        }
+        let cfg = armory_core::sync::SyncConfig::from_settings(&self.settings.settings);
+        if let Err(e) = cfg.validate() {
+            self.settings.sync_last = format!("无法{}：{}", if test_only { "测试连接" } else { "同步" }, e);
+            return;
+        }
+        self.settings.sync_busy = true;
+        self.settings.sync_last = if test_only { "正在测试连接…".into() } else { "正在同步…".into() };
+        let (tx, rx) = channel();
+        self.sync_rx = Some(rx);
+        let ui_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let res = if test_only {
+                armory_core::sync::test_target(&cfg)
+            } else {
+                armory_core::sync::sync_now(&cfg).map(|r| r.summary())
+            };
+            let _ = tx.send((test_only, res));
+            ui_ctx.request_repaint();
+        });
+    }
+
+    fn poll_sync_task(&mut self, ctx: &egui::Context) {
+        let msg = match &self.sync_rx {
+            None => return,
+            Some(rx) => rx.try_recv(),
+        };
+        match msg {
+            Ok((test_only, res)) => {
+                self.sync_rx = None;
+                self.settings.sync_busy = false;
+                self.settings.sync_last = match res {
+                    Ok(msg) => {
+                        if test_only {
+                            format!("连接正常：{}", msg)
+                        } else {
+                            self.local = crate::LocalUi::new();
+                            self.local.rescan(ctx);
+                            msg
+                        }
+                    }
+                    Err(e) => format!("{}失败：{}", if test_only { "测试连接" } else { "同步" }, e),
+                };
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.sync_rx = None;
+                self.settings.sync_busy = false;
+            }
         }
     }
 
@@ -285,8 +348,11 @@ impl ArmoryApp {
             result: result.clone(),
         });
         ctx.request_repaint();
+        let keep_awake = crate::settings::active().keep_awake;
         std::thread::spawn(move || {
-            crate::wakelock_acquire();
+            if keep_awake {
+                crate::wakelock_acquire();
+            }
             let res = run(&prog, &cancel);
             let outcome = match res {
                 Ok(()) => {
@@ -328,7 +394,9 @@ impl ArmoryApp {
                 }
                 Err(e) => TaskResult::Failed(e),
             };
-            crate::wakelock_release();
+            if keep_awake {
+                crate::wakelock_release();
+            }
             *result.lock().unwrap() = outcome;
         });
     }
@@ -350,12 +418,11 @@ impl ArmoryApp {
         let dest = dir.join(safe_file_name(&name));
         let label = format!("Komi · {}", name);
         let dest_t = dest.clone();
-        let mirrors: Vec<String> = model::DEFAULT_MIRRORS.iter().map(|s| s.to_string()).collect();
         self.spawn_download(ctx, label, dest, meta, move |prog, cancel| {
+            let (opts, threads, mirrors) = crate::settings::download_profile();
             let agent = download::new_agent();
             let cands = download::candidates_for(&url, &mirrors);
-            let opts = model::DownloadOpts::default();
-            yunx::download_resume_opts(&agent, &cands, &dest_t, 4, prog, cancel, &[], &opts)
+            yunx::download_resume_opts(&agent, &cands, &dest_t, threads, prog, cancel, &[], &opts)
         });
     }
 
@@ -488,6 +555,7 @@ impl ArmoryApp {
         let ui = ctx.clone();
         let full = repo.full_name.clone();
         let token2 = token.clone();
+        let auto_translate = crate::settings::active().auto_translate_komi;
         std::thread::spawn(move || {
             let ag = komi::agent();
             let res = komi::releases(&ag, &full, &token2, 1)
@@ -496,8 +564,16 @@ impl ArmoryApp {
                         .next()
                         .ok_or_else(|| "该仓库还没有发布任何 Release".to_string())
                 })
-                .map(|rel| {
-                    let readme = komi::fetch_readme(&ag, &full, &token2).ok();
+                .map(|mut rel| {
+                    let mut readme = komi::fetch_readme(&ag, &full, &token2).ok();
+                    if auto_translate {
+                        if let Ok(t) = komi::translate_release(&ag, &rel.body) {
+                            rel.body = t;
+                        }
+                        if let Some(r) = readme {
+                            readme = Some(komi::translate_readme(&ag, &r).unwrap_or(r));
+                        }
+                    }
                     (rel, readme)
                 });
             let _ = tx.send(KomiMsg::Detail { gen, res });
@@ -636,8 +712,14 @@ impl ArmoryApp {
                     let _ = std::fs::create_dir_all(&dir);
                     match std::fs::write(dir.join(GITHUB_TOKEN_FILE), &t) {
                         Ok(()) => {
-                            self.store.token = t;
+                            self.store.token = t.clone();
                             self.store.token_input.clear();
+                            self.settings.settings.github_token = t;
+                            if !self.settings.open {
+                                let mut s = self.settings.settings.clone();
+                                crate::settings::save_to_disk(&mut s);
+                                self.settings.settings = s;
+                            }
                             self.store.notice = "已保存 GitHub 令牌".into();
                             self.store_reload(ctx);
                         }
@@ -759,6 +841,52 @@ impl eframe::App for ArmoryApp {
                 self.yunx.start_parse(ctx);
             }
         }
+        self.poll_sync_task(ctx);
+        // 跟随系统：从系统设置返回 / 系统深浅色变化后重新解析主题
+        let focused_now = ctx.input(|i| i.focused);
+        if focused_now && !self.last_focused && self.settings.settings.theme == "system" {
+            let want_dark = crate::system_is_dark();
+            if want_dark != crate::theme::current().dark {
+                crate::settings::apply_theme(ctx, &self.settings.settings);
+            }
+        }
+
+        // ---------- 设置页（全屏，样式与文案对齐桌面端设置弹窗） ----------
+        if self.settings.open {
+            let mut ev = crate::settings::SettingsEvent::None;
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(BG()).inner_margin(Margin::same(0)))
+                .show(ctx, |ui| {
+                    ev = self.settings.page(ctx, ui);
+                });
+            match ev {
+                crate::settings::SettingsEvent::None => {}
+                crate::settings::SettingsEvent::Saved { github_token } => {
+                    let t = github_token.trim().to_string();
+                    let dir = util::appdata_dir();
+                    let _ = std::fs::create_dir_all(&dir);
+                    let legacy = dir.join(GITHUB_TOKEN_FILE);
+                    if t.is_empty() {
+                        let _ = std::fs::remove_file(legacy);
+                    } else {
+                        let _ = std::fs::write(legacy, &t);
+                    }
+                    if self.store.token != t {
+                        self.store.token = t;
+                        self.store.token_input.clear();
+                        self.store_reload(ctx);
+                    }
+                }
+                crate::settings::SettingsEvent::Rescan => self.local.rescan(ctx),
+                crate::settings::SettingsEvent::SyncNow => self.start_sync_task(ctx, false),
+                crate::settings::SettingsEvent::TestSync => self.start_sync_task(ctx, true),
+            }
+            if self.settings.sync_busy {
+                ctx.request_repaint_after(Duration::from_millis(200));
+            }
+            return;
+        }
+
         // 从系统卸载 / 应用信息等页面返回时重新扫描本机应用
         let focused = ctx.input(|i| i.focused);
         if focused && !self.last_focused && self.tab == MainTab::Local {
@@ -775,18 +903,73 @@ impl eframe::App for ArmoryApp {
         let mut yunx_actions: Vec<crate::yunx::YunxAction> = Vec::new();
         let cur_tab = self.tab;
 
+        // ---------- 顶栏：白色/深色面板底 + 工作区页签（对齐桌面端顶栏） ----------
+        let status_top: i8 = if cfg!(target_os = "android") { 38 } else { 10 };
+        egui::TopBottomPanel::top("armory_top")
+            .frame(
+                egui::Frame::new().fill(SIDEBAR()).inner_margin(Margin {
+                    left: 16,
+                    right: 16,
+                    top: status_top,
+                    bottom: 0,
+                }),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("藏器").size(22.0).strong().color(TEXT()));
+                    ui.add_space(2.0);
+                    ui.label(RichText::new(format!("v{}", crate::VERSION)).size(12.0).color(MUTED()));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if small_btn(ui, "设置", 0) {
+                            self.settings.open();
+                        }
+                        if !self.tasks.is_empty() {
+                            let label = format!("任务日志 {}", self.tasks.len());
+                            if small_btn(ui, &label, if self.jobs_open { 1 } else { 0 }) {
+                                self.jobs_open = !self.jobs_open;
+                            }
+                        }
+                    });
+                });
+                ui.add_space(2.0);
+                // 工作区页签：对应桌面端顶栏「本机软件 / Komi Store / YunX 下载」，选中项底线高亮
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    for (tab, label) in [
+                        (MainTab::Local, "本机软件"),
+                        (MainTab::Komi, "Komi Store"),
+                        (MainTab::Yunx, "YunX 下载"),
+                    ] {
+                        if workspace_tab_btn(ui, label, cur_tab == tab) && cur_tab != tab {
+                            want_tab = Some(tab);
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                // 底部分隔线
+                let y = ui.cursor().min.y;
+                let x0 = ui.max_rect().left();
+                let x1 = ui.max_rect().right();
+                ui.painter().line_segment(
+                    [egui::pos2(x0, y), egui::pos2(x1, y)],
+                    Stroke::new(1.0_f32, BORDER()),
+                );
+            });
+
         // 任务日志底部面板（对应桌面端顶栏「任务日志」抽屉）
         if self.jobs_open && !self.tasks.is_empty() {
             egui::TopBottomPanel::bottom("jobs_panel")
                 .frame(
                     egui::Frame::new()
-                        .fill(BG)
-                        .stroke(Stroke::new(1.0_f32, BORDER))
+                        .fill(SIDEBAR())
+                        .stroke(Stroke::new(1.0_f32, BORDER()))
                         .inner_margin(Margin::symmetric(16, 10)),
                 )
                 .show(ctx, |ui| {
+                    ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("任务日志（{}）", self.tasks.len())).size(13.5).strong().color(TEXT));
+                        ui.label(RichText::new(format!("任务日志（{}）", self.tasks.len())).size(13.5).strong().color(TEXT()));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if small_btn(ui, "收起", 2) {
                                 self.jobs_open = false;
@@ -811,7 +994,7 @@ impl eframe::App for ArmoryApp {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(BG)
+                    .fill(BG())
                     .inner_margin(Margin::symmetric(16, 0)),
             )
             .show(ctx, |ui| {
@@ -827,56 +1010,12 @@ impl eframe::App for ArmoryApp {
                     ui.set_min_width(page_w);
                     ui.set_max_width(page_w);
                     ui.set_width(page_w);
-                    // Android NativeActivity 默认延伸进状态栏，先留出状态栏高度（后续可用 WindowInsets 精确获取）
-                    ui.add_space(if cfg!(target_os = "android") { 34.0 } else { 4.0 });
-                    // 顶栏
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("藏器").size(24.0).strong().color(TEXT));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(RichText::new(format!("v{}", crate::VERSION)).size(12.0).color(MUTED));
-                            if !self.tasks.is_empty() {
-                                let label = format!("任务日志 {}", self.tasks.len());
-                                if small_btn(ui, &label, if self.jobs_open { 1 } else { 0 }) {
-                                    self.jobs_open = !self.jobs_open;
-                                }
-                            }
-                        });
-                    });
-                    ui.add_space(2.0);
-                    // 工作区页签：对应桌面端顶栏「本机软件 / Komi Store / YunX 下载」
-                    ui.horizontal(|ui| {
-                        for (tab, label) in [
-                            (MainTab::Local, "本机软件"),
-                            (MainTab::Komi, "Komi Store"),
-                            (MainTab::Yunx, "YunX 下载"),
-                        ] {
-                            let sel = cur_tab == tab;
-                            let b = egui::Button::new(
-                                RichText::new(label)
-                                    .size(13.5)
-                                    .strong()
-                                    .color(if sel { ACCENT } else { MUTED }),
-                            )
-                            .fill(if sel { Color32::from_rgb(0xFD, 0xE6, 0xC8) } else { CARD })
-                            .stroke(if sel {
-                                Stroke::new(1.0_f32, ACCENT)
-                            } else {
-                                Stroke::new(1.0_f32, BORDER)
-                            })
-                            .corner_radius(CornerRadius::same(8));
-                            if ui.add(b).clicked() && !sel {
-                                want_tab = Some(tab);
-                            }
-                        }
-                    });
-                    ui.add_space(6.0);
-
+                    ui.add_space(10.0);
                     match cur_tab {
                         MainTab::Yunx => self.yunx.page(ui, ctx, &mut yunx_actions),
                         MainTab::Local => self.local.page(ui, ctx),
                         MainTab::Komi => store_page(ui, &mut self.store, &mut store_actions),
                     }
-
                     ui.add_space(16.0);
                     // 底部手势条留白
                     ui.add_space(if cfg!(target_os = "android") { 28.0 } else { 0.0 });
@@ -951,35 +1090,43 @@ fn load_fonts(ctx: &egui::Context) {
 }
 
 fn install_style(ctx: &egui::Context) {
-    let mut v = egui::Visuals::light();
-    v.override_text_color = Some(TEXT);
-    v.panel_fill = BG;
-    v.window_fill = CARD;
-    v.extreme_bg_color = CARD;
-    v.selection.bg_fill = Color32::from_rgb(0xFD, 0xE6, 0xC8);
-    v.selection.stroke = Stroke::new(1.0_f32, ACCENT);
-    v.widgets.inactive.bg_fill = CARD;
-    v.widgets.inactive.weak_bg_fill = CARD;
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
-    v.widgets.hovered.bg_fill = Color32::from_rgb(0xEF, 0xEF, 0xEC);
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(0xEF, 0xEF, 0xEC);
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT);
-    v.widgets.active.bg_fill = Color32::from_rgb(0xE6, 0xE6, 0xE2);
-    v.widgets.active.weak_bg_fill = Color32::from_rgb(0xE6, 0xE6, 0xE2);
-    ctx.set_visuals(v);
-    ctx.style_mut(|s| {
-        s.spacing.item_spacing = Vec2::new(8.0, 10.0);
-        s.spacing.button_padding = Vec2::new(14.0, 10.0);
-        s.spacing.interact_size.y = 44.0;
-        s.spacing.scroll = egui::style::ScrollStyle::floating();
-    });
+    let s = crate::settings::active();
+    crate::settings::apply_theme(ctx, &s);
+}
+
+/// 工作区页签（与桌面端 `workspace_tab` 一致：白/深色面板底、文字 + 选中底线，不使用填充胶囊）
+fn workspace_tab_btn(ui: &mut egui::Ui, title: &str, selected: bool) -> bool {
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = Vec2::new(6.0, 8.0);
+        let color = if selected { TEXT() } else { BODY() };
+        let mut label = RichText::new(title).size(14.0).color(color);
+        if selected {
+            label = label.strong();
+        }
+        let b = egui::Button::new(label)
+            .fill(Color32::TRANSPARENT)
+            .stroke(Stroke::NONE)
+            .corner_radius(CornerRadius::same(5))
+            .min_size(Vec2::new(0.0, 36.0));
+        let resp = ui.add(b);
+        if selected {
+            let r = resp.rect;
+            let line = egui::Rect::from_min_size(
+                egui::pos2(r.left() + 4.0, r.bottom() - 2.0),
+                Vec2::new((r.width() - 8.0).max(16.0), 2.0),
+            );
+            ui.painter().rect_filled(line, CornerRadius::same(1), ACCENT());
+        }
+        resp.clicked()
+    })
+    .inner
 }
 
 pub(crate) fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     let frame = egui::Frame::new()
-        .fill(CARD)
-        .stroke(Stroke::new(1.0_f32, BORDER))
-        .corner_radius(CornerRadius::same(14))
+        .fill(CARD())
+        .stroke(Stroke::new(1.0_f32, BORDER()))
+        .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::same(14));
     frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -991,11 +1138,11 @@ pub(crate) fn progress_bar(ui: &mut egui::Ui, frac: f32, width: f32) {
     let h = 6.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, h), egui::Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(3), TRACK);
+    painter.rect_filled(rect, CornerRadius::same(3), TRACK());
     let w = rect.width() * frac.clamp(0.0, 1.0);
     if w > 0.5 {
         let r = egui::Rect::from_min_size(rect.min, Vec2::new(w, rect.height()));
-        painter.rect_filled(r, CornerRadius::same(3), ACCENT);
+        painter.rect_filled(r, CornerRadius::same(3), ACCENT());
     }
 }
 
@@ -1007,7 +1154,7 @@ fn task_list_ui(
     want_remove: &mut Option<u64>,
 ) {
     ui.add_space(8.0);
-    ui.label(RichText::new(format!("下载任务（{}）", tasks.len())).size(13.0).strong().color(MUTED));
+    ui.label(RichText::new(format!("下载任务（{}）", tasks.len())).size(13.0).strong().color(MUTED()));
     ui.add_space(4.0);
     for t in tasks.iter() {
         card(ui, |ui| {
@@ -1019,9 +1166,9 @@ fn task_list_ui(
                         TaskResult::Running => {
                             if ui
                                 .add(
-                                    egui::Button::new(RichText::new("取消").size(12.0).color(TEXT))
-                                        .fill(CARD)
-                                        .stroke(Stroke::new(1.0_f32, BORDER))
+                                    egui::Button::new(RichText::new("取消").size(12.0).color(TEXT()))
+                                        .fill(CARD())
+                                        .stroke(Stroke::new(1.0_f32, BORDER()))
                                         .corner_radius(CornerRadius::same(8)),
                                 )
                                 .clicked()
@@ -1032,9 +1179,9 @@ fn task_list_ui(
                         _ => {
                             if ui
                                 .add(
-                                    egui::Button::new(RichText::new("移除").size(12.0).color(TEXT))
-                                        .fill(CARD)
-                                        .stroke(Stroke::new(1.0_f32, BORDER))
+                                    egui::Button::new(RichText::new("移除").size(12.0).color(TEXT()))
+                                        .fill(CARD())
+                                        .stroke(Stroke::new(1.0_f32, BORDER()))
                                         .corner_radius(CornerRadius::same(8)),
                                 )
                                 .clicked()
@@ -1045,7 +1192,7 @@ fn task_list_ui(
                     }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.add(
-                            egui::Label::new(RichText::new(&t.label).size(13.0).strong().color(TEXT))
+                            egui::Label::new(RichText::new(&t.label).size(13.0).strong().color(TEXT()))
                                 .truncate(),
                         );
                     });
@@ -1064,7 +1211,7 @@ fn task_list_ui(
                         util::fmt_bytes(t.prog.done.load(Ordering::Relaxed))
                     );
                     ui.add_space(3.0);
-                    ui.label(RichText::new(line).size(11.0).color(MUTED));
+                    ui.label(RichText::new(line).size(11.0).color(MUTED()));
                 }
                 TaskResult::Done { saved, install } => {
                     match saved {
@@ -1081,7 +1228,7 @@ fn task_list_ui(
                                         name
                                     ))
                                     .size(12.0)
-                                    .color(ACCENT),
+                                    .color(ACCENT()),
                                 )
                                 .wrap(),
                             );
@@ -1094,11 +1241,11 @@ fn task_list_ui(
                                     util::fmt_bytes(sz)
                                 ))
                                 .size(12.0)
-                                .color(ACCENT),
+                                .color(ACCENT()),
                             );
                             ui.add_space(2.0);
                             ui.add(
-                                egui::Label::new(RichText::new(e.as_str()).size(11.0).color(MUTED))
+                                egui::Label::new(RichText::new(e.as_str()).size(11.0).color(MUTED()))
                                     .wrap(),
                             );
                         }
@@ -1110,12 +1257,12 @@ fn task_list_ui(
                                 ui.label(
                                     RichText::new("已调起系统安装器，请在系统弹窗中确认安装")
                                         .size(11.0)
-                                        .color(ACCENT),
+                                        .color(ACCENT()),
                                 );
                             }
                             Err(e) => {
                                 ui.add(
-                                    egui::Label::new(RichText::new(e.as_str()).size(11.0).color(MUTED))
+                                    egui::Label::new(RichText::new(e.as_str()).size(11.0).color(MUTED()))
                                         .wrap(),
                                 );
                             }
@@ -1131,7 +1278,7 @@ fn task_list_ui(
                     };
                     ui.add(
                         egui::Label::new(
-                            RichText::new(format!("失败：{}", shown)).size(12.0).color(MUTED),
+                            RichText::new(format!("失败：{}", shown)).size(12.0).color(MUTED()),
                         )
                         .wrap(),
                     );
@@ -1146,14 +1293,7 @@ fn task_list_ui(
 // Komi Store 页面（结构 / 文案对齐桌面端 crates/desktop/src/ui.rs，仅改为竖屏自适应）
 // ---------------------------------------------------------------------------
 
-pub(crate) const ACCENT_BG: Color32 = Color32::from_rgb(0xFD, 0xE6, 0xC8);
-pub(crate) const SKY: Color32 = Color32::from_rgb(0x1D, 0x6F, 0x9E);
-pub(crate) const SKY_BG: Color32 = Color32::from_rgb(0xE3, 0xF0, 0xF8);
-pub(crate) const WARN: Color32 = Color32::from_rgb(0xB4, 0x53, 0x09);
-pub(crate) const WARN_BG: Color32 = Color32::from_rgb(0xFE, 0xF3, 0xC7);
-pub(crate) const OK: Color32 = Color32::from_rgb(0x2F, 0x7D, 0x32);
-pub(crate) const OK_BG: Color32 = Color32::from_rgb(0xE3, 0xF4, 0xE3);
-pub(crate) const BODY: Color32 = Color32::from_rgb(0x44, 0x44, 0x40);
+// 语义色统一由 crate::theme 的全局调色板提供（见文件顶部 re-export）
 
 pub(crate) fn pill(ui: &mut egui::Ui, text: &str, bg: Color32, fg: Color32) {
     let tw = measure_text(ui, text, 11.0);
@@ -1174,14 +1314,14 @@ fn chip_btn(ui: &mut egui::Ui, label: &str, selected: bool) -> bool {
     ui.scope(|ui| {
         ui.spacing_mut().button_padding = Vec2::new(10.0, 5.0);
         let b = egui::Button::new(
-            RichText::new(label).size(12.5).color(if selected { Color32::WHITE } else { TEXT }),
+            RichText::new(label).size(12.5).color(if selected { ACCENT_TEXT() } else { BODY() }),
         )
         .wrap_mode(egui::TextWrapMode::Extend)
-        .fill(if selected { ACCENT } else { CARD })
+        .fill(if selected { ACCENT() } else { CARD() })
         .stroke(if selected {
-            Stroke::new(1.0_f32, ACCENT)
+            Stroke::new(1.0_f32, ACCENT())
         } else {
-            Stroke::new(1.0_f32, BORDER)
+            Stroke::new(1.0_f32, BORDER())
         })
         .corner_radius(CornerRadius::same(7));
         ui.add(b).clicked()
@@ -1189,23 +1329,23 @@ fn chip_btn(ui: &mut egui::Ui, label: &str, selected: bool) -> bool {
     .inner
 }
 
-/// 小按钮：kind 0 = 白底描边（Soft），1 = 琥珀主按钮（Primary），2 = 无边框（Ghost）
+/// 小按钮：kind 0 = 白底描边（Soft），1 = 主按钮（黑底白字 / 深色反转），2 = 无边框（Ghost）
 pub(crate) fn small_btn(ui: &mut egui::Ui, label: &str, kind: u8) -> bool {
     ui.scope(|ui| {
-        ui.spacing_mut().button_padding = Vec2::new(10.0, 5.0);
+        ui.spacing_mut().button_padding = Vec2::new(10.0, 6.0);
         let b = match kind {
-            1 => egui::Button::new(RichText::new(label).size(12.5).color(Color32::WHITE).strong())
-                .fill(ACCENT)
+            1 => egui::Button::new(RichText::new(label).size(12.5).color(ACCENT_TEXT()).strong())
+                .fill(ACCENT())
                 .stroke(Stroke::NONE),
-            2 => egui::Button::new(RichText::new(label).size(12.5).color(MUTED))
+            2 => egui::Button::new(RichText::new(label).size(12.5).color(MUTED()))
                 .fill(Color32::TRANSPARENT)
                 .stroke(Stroke::NONE),
-            _ => egui::Button::new(RichText::new(label).size(12.5).color(TEXT))
-                .fill(CARD)
-                .stroke(Stroke::new(1.0_f32, BORDER)),
+            _ => egui::Button::new(RichText::new(label).size(12.5).color(TEXT()))
+                .fill(CARD())
+                .stroke(Stroke::new(1.0_f32, BORDER())),
         }
         .wrap_mode(egui::TextWrapMode::Extend)
-        .corner_radius(CornerRadius::same(7));
+        .corner_radius(CornerRadius::same(6));
         ui.add(b).clicked()
     })
     .inner
@@ -1216,7 +1356,7 @@ pub(crate) fn measure_text(ui: &egui::Ui, text: &str, size: f32) -> f32 {
         f.layout(
             text.to_string(),
             egui::FontId::proportional(size),
-            TEXT,
+            TEXT(),
             f32::INFINITY,
         )
         .size()
@@ -1281,7 +1421,7 @@ pub(crate) fn chip_flow(ui: &mut egui::Ui, items: &[(String, bool)], avail: f32)
 
 fn group_label(ui: &mut egui::Ui, text: &str) {
     ui.add_space(4.0);
-    ui.label(RichText::new(text).size(11.5).color(MUTED));
+    ui.label(RichText::new(text).size(11.5).color(MUTED()));
 }
 
 pub(crate) fn shorten_chars(s: &str, n: usize) -> String {
@@ -1386,25 +1526,25 @@ pub(crate) fn letter_chip(ui: &mut egui::Ui, name: &str, size: f32) {
         .unwrap_or_default();
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
     ui.painter()
-        .rect_filled(rect, CornerRadius::same((size * 0.22).round() as u8), TRACK);
+        .rect_filled(rect, CornerRadius::same((size * 0.22).round() as u8), TRACK());
     ui.painter().text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
         ch,
         egui::FontId::proportional(size * 0.5),
-        ACCENT,
+        ACCENT(),
     );
 }
 
 /// 警告 / 错误提示框
 fn warn_box(ui: &mut egui::Ui, text: &str, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
-        .fill(WARN_BG)
+        .fill(WARN_BG())
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::same(10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.add(egui::Label::new(RichText::new(text).size(12.0).color(WARN)).wrap());
+            ui.add(egui::Label::new(RichText::new(text).size(12.0).color(WARN())).wrap());
             add(ui);
         });
 }
@@ -1444,15 +1584,15 @@ fn asset_buttons(
         }
     }
     if a.size > 0 {
-        ui.label(RichText::new(util::fmt_bytes(a.size)).size(11.0).color(MUTED));
+        ui.label(RichText::new(util::fmt_bytes(a.size)).size(11.0).color(MUTED()));
     }
 }
 
 /// 仓库卡片（komi_card 的竖屏版）：整卡可点进入详情
 fn store_card(ui: &mut egui::Ui, r: &komi::Repo, installed: Option<&str>, faved: bool) -> bool {
     let resp = egui::Frame::new()
-        .fill(CARD)
-        .stroke(Stroke::new(1.0_f32, BORDER))
+        .fill(CARD())
+        .stroke(Stroke::new(1.0_f32, BORDER()))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
@@ -1466,22 +1606,22 @@ fn store_card(ui: &mut egui::Ui, r: &komi::Repo, installed: Option<&str>, faved:
                     ui.set_width(tw);
                     ui.set_max_width(tw);
                     ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.add(egui::Label::new(RichText::new(&r.name).size(14.0).strong().color(TEXT)).truncate());
+                    ui.add(egui::Label::new(RichText::new(&r.name).size(14.0).strong().color(TEXT())).truncate());
                     ui.add(
                         egui::Label::new(
                             RichText::new(shorten_chars(&r.full_name, 30))
                                 .size(11.0)
                                 .monospace()
-                                .color(MUTED),
+                                .color(MUTED()),
                         )
                         .truncate(),
                     );
                 });
                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                     if r.stars > 0 {
-                        pill(ui, &format!("★ {}", komi::fmt_stars(r.stars)), WARN_BG, WARN);
+                        pill(ui, &format!("★ {}", komi::fmt_stars(r.stars)), WARN_BG(), WARN());
                     } else {
-                        pill(ui, "内置推荐", ACCENT_BG, ACCENT);
+                        pill(ui, "内置推荐", ACCENT_BG(), ACCENT());
                     }
                 });
             });
@@ -1495,30 +1635,30 @@ fn store_card(ui: &mut egui::Ui, r: &komi::Repo, installed: Option<&str>, faved:
                 egui::Label::new(
                     RichText::new(desc)
                         .size(11.5)
-                        .color(if desc_empty { MUTED } else { BODY }),
+                        .color(if desc_empty { MUTED() } else { BODY() }),
                 )
                 .wrap(),
             );
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 if faved {
-                    pill(ui, "★ 已收藏", WARN_BG, WARN);
+                    pill(ui, "★ 已收藏", WARN_BG(), WARN());
                 }
                 if !r.language.is_empty() {
-                    pill(ui, &r.language, TRACK, MUTED);
+                    pill(ui, &r.language, TRACK(), MUTED());
                 }
                 for t in r.topics.iter().take(2) {
-                    pill(ui, &shorten_chars(t, 14), TRACK, MUTED);
+                    pill(ui, &shorten_chars(t, 14), TRACK(), MUTED());
                 }
                 if let Some(v) = installed {
-                    pill(ui, &format!("已装 v{}", v), OK_BG, OK);
+                    pill(ui, &format!("已装 v{}", v), OK_BG(), OK());
                 }
             });
             ui.add_space(2.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("查看详情与下载").size(11.5).color(ACCENT));
+                ui.label(RichText::new("查看详情与下载").size(11.5).color(ACCENT()));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new("→").size(12.0).color(ACCENT));
+                    ui.label(RichText::new("→").size(12.0).color(ACCENT()));
                 });
             });
         });
@@ -1575,7 +1715,7 @@ fn show_notice(ui: &mut egui::Ui, st: &mut StoreState) {
         return;
     }
     let n = st.notice.clone();
-    pill(ui, &n, ACCENT_BG, ACCENT);
+    pill(ui, &n, ACCENT_BG(), ACCENT());
     ui.ctx()
         .request_repaint_after(std::time::Duration::from_millis(250));
 }
@@ -1599,15 +1739,15 @@ fn store_page(ui: &mut egui::Ui, st: &mut StoreState, actions: &mut Vec<StoreAct
     ui.horizontal(|ui| {
         let edit_w = (ui.available_width() - 74.0 - 22.0).max(100.0);
         egui::Frame::new()
-            .fill(CARD)
-            .stroke(Stroke::new(1.0_f32, BORDER))
+            .fill(CARD())
+            .stroke(Stroke::new(1.0_f32, BORDER()))
             .corner_radius(CornerRadius::same(8))
             .inner_margin(Margin::symmetric(10, 8))
             .show(ui, |ui| {
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut st.query)
                         .frame(false)
-                        .hint_text(RichText::new("搜索 GitHub 仓库，回车确认…").size(13.0).color(MUTED))
+                        .hint_text(RichText::new("搜索 GitHub 仓库，回车确认…").size(13.0).color(MUTED()))
                         .desired_width(edit_w)
                         .font(egui::FontId::new(13.0, FontFamily::Proportional)),
                 );
@@ -1656,7 +1796,7 @@ fn store_page(ui: &mut egui::Ui, st: &mut StoreState, actions: &mut Vec<StoreAct
             }
         }
     };
-    ui.label(RichText::new(title).size(15.0).strong().color(TEXT));
+    ui.label(RichText::new(title).size(15.0).strong().color(TEXT()));
     ui.add_space(4.0);
 
     // 侧栏分组（竖屏下改为横向 chip 排布，顺序与文案不变）：发现 / 排行榜 → 平台 → 分类 → 我的
@@ -1741,7 +1881,7 @@ fn store_page(ui: &mut egui::Ui, st: &mut StoreState, actions: &mut Vec<StoreAct
     // 已登录时提供「更换令牌」入口（未登录的填写入口在各 GitHub 列表页内）
     if !st.token.trim().is_empty() {
         ui.horizontal_wrapped(|ui| {
-            pill(ui, "已登录", OK_BG, OK);
+            pill(ui, "已登录", OK_BG(), OK());
             if small_btn(ui, "更换令牌", 2) {
                 st.show_token = true;
             }
@@ -1765,13 +1905,13 @@ fn store_page(ui: &mut egui::Ui, st: &mut StoreState, actions: &mut Vec<StoreAct
                         actions.push(StoreAction::SetChart(c));
                     }
                 }
-                ui.label(RichText::new(st.chart.rule()).size(11.5).color(MUTED));
+                ui.label(RichText::new(st.chart.rule()).size(11.5).color(MUTED()));
                 ui.add_space(6.0);
             }
             if st.loading {
                 ui.horizontal_wrapped(|ui| {
-                    pill(ui, "加载中", SKY_BG, SKY);
-                    ui.label(RichText::new("正在从 GitHub 搜索带安装包的仓库…").size(12.5).color(MUTED));
+                    pill(ui, "加载中", SKY_BG(), SKY());
+                    ui.label(RichText::new("正在从 GitHub 搜索带安装包的仓库…").size(12.5).color(MUTED()));
                 });
                 return;
             }
@@ -1787,8 +1927,8 @@ fn store_page(ui: &mut egui::Ui, st: &mut StoreState, actions: &mut Vec<StoreAct
             store_cards(ui, &komi_file, &st.repos, false, actions);
             if st.more_loading {
                 ui.horizontal_wrapped(|ui| {
-                    pill(ui, "加载中", SKY_BG, SKY);
-                    ui.label(RichText::new("正在加载下一页…").size(12.0).color(MUTED));
+                    pill(ui, "加载中", SKY_BG(), SKY());
+                    ui.label(RichText::new("正在加载下一页…").size(12.0).color(MUTED()));
                 });
             } else if st.has_more {
                 if small_btn(ui, &format!("加载更多（已显示 {} 个）", st.repos.len()), 0) {
@@ -1798,21 +1938,21 @@ fn store_page(ui: &mut egui::Ui, st: &mut StoreState, actions: &mut Vec<StoreAct
                 ui.label(
                     RichText::new(format!("已显示全部 {} 个仓库", st.repos.len()))
                         .size(11.5)
-                        .color(MUTED),
+                        .color(MUTED()),
                 );
             }
         }
         StoreTab::Installed => {
             let items = komi_file.installed.clone();
             if items.is_empty() {
-                pill(ui, "暂无安装记录", TRACK, MUTED);
+                pill(ui, "暂无安装记录", TRACK(), MUTED());
                 return;
             }
             let mut rm: Option<String> = None;
             for it in &items {
                 egui::Frame::new()
-                    .fill(CARD)
-                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .fill(CARD())
+                    .stroke(Stroke::new(1.0_f32, BORDER()))
                     .corner_radius(CornerRadius::same(10))
                     .inner_margin(Margin::same(12))
                     .show(ui, |ui| {
@@ -1822,15 +1962,15 @@ fn store_page(ui: &mut egui::Ui, st: &mut StoreState, actions: &mut Vec<StoreAct
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 2.0;
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.label(RichText::new(&it.name).size(14.5).strong().color(TEXT));
-                                    pill(ui, &format!("v{}", it.version), ACCENT_BG, ACCENT);
+                                    ui.label(RichText::new(&it.name).size(14.5).strong().color(TEXT()));
+                                    pill(ui, &format!("v{}", it.version), ACCENT_BG(), ACCENT());
                                 });
                                 ui.add(
                                     egui::Label::new(
                                         RichText::new(shorten_chars(&it.full_name, 46))
                                             .size(11.5)
                                             .monospace()
-                                            .color(MUTED),
+                                            .color(MUTED()),
                                     )
                                     .truncate(),
                                 );
@@ -1860,7 +2000,7 @@ fn store_page(ui: &mut egui::Ui, st: &mut StoreState, actions: &mut Vec<StoreAct
                         ui.label(
                             RichText::new(format!("安装包：{} · {}", it.asset, it.time))
                                 .size(11.5)
-                                .color(MUTED),
+                                .color(MUTED()),
                         );
                     });
                 ui.add_space(6.0);
@@ -1873,7 +2013,7 @@ fn store_page(ui: &mut egui::Ui, st: &mut StoreState, actions: &mut Vec<StoreAct
         }
         StoreTab::Favorites => {
             if komi_file.favorites.is_empty() {
-                pill(ui, "暂无收藏", TRACK, MUTED);
+                pill(ui, "暂无收藏", TRACK(), MUTED());
                 return;
             }
             store_cards(ui, &komi_file, &komi_file.favorites, true, actions);
@@ -1884,8 +2024,8 @@ fn store_page(ui: &mut egui::Ui, st: &mut StoreState, actions: &mut Vec<StoreAct
             // 令牌填写 / 更换卡片
             if st.show_token {
                 egui::Frame::new()
-                    .fill(CARD)
-                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .fill(CARD())
+                    .stroke(Stroke::new(1.0_f32, BORDER()))
                     .corner_radius(CornerRadius::same(10))
                     .inner_margin(Margin::same(12))
                     .show(ui, |ui| {
@@ -1893,12 +2033,12 @@ fn store_page(ui: &mut egui::Ui, st: &mut StoreState, actions: &mut Vec<StoreAct
                         ui.label(
                             RichText::new("GitHub 令牌（仅保存在本机，用于读取星标 / 仓库与 Star）")
                                 .size(12.0)
-                                .color(MUTED),
+                                .color(MUTED()),
                         );
                         ui.add(
                             egui::TextEdit::singleline(&mut st.token_input)
                                 .password(true)
-                                .hint_text(RichText::new("粘贴 GitHub 令牌（需含 Star 权限）").color(MUTED))
+                                .hint_text(RichText::new("粘贴 GitHub 令牌（需含 Star 权限）").color(MUTED()))
                                 .desired_width(f32::INFINITY),
                         );
                         ui.add_space(4.0);
@@ -1915,14 +2055,14 @@ fn store_page(ui: &mut egui::Ui, st: &mut StoreState, actions: &mut Vec<StoreAct
             }
             if st.token.trim().is_empty() {
                 egui::Frame::new()
-                    .fill(CARD)
-                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .fill(CARD())
+                    .stroke(Stroke::new(1.0_f32, BORDER()))
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(Margin::same(14))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal_wrapped(|ui| {
-                            pill(ui, "未登录", TRACK, MUTED);
+                            pill(ui, "未登录", TRACK(), MUTED());
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(format!(
@@ -1930,7 +2070,7 @@ fn store_page(ui: &mut egui::Ui, st: &mut StoreState, actions: &mut Vec<StoreAct
                                         title
                                     ))
                                     .size(12.5)
-                                    .color(TEXT),
+                                    .color(TEXT()),
                                 )
                                 .wrap(),
                             );
@@ -1944,11 +2084,11 @@ fn store_page(ui: &mut egui::Ui, st: &mut StoreState, actions: &mut Vec<StoreAct
             }
             if st.loading {
                 ui.horizontal_wrapped(|ui| {
-                    pill(ui, "加载中", SKY_BG, SKY);
+                    pill(ui, "加载中", SKY_BG(), SKY());
                     ui.label(
                         RichText::new(format!("正在从 GitHub 读取{}…", title))
                             .size(12.5)
-                            .color(MUTED),
+                            .color(MUTED()),
                     );
                 });
                 return;
@@ -1973,8 +2113,8 @@ fn store_page(ui: &mut egui::Ui, st: &mut StoreState, actions: &mut Vec<StoreAct
                     } else {
                         "这个 GitHub 账号还没有仓库"
                     },
-                    TRACK,
-                    MUTED,
+                    TRACK(),
+                    MUTED(),
                 );
             } else {
                 store_cards(ui, &komi_file, &st.repos, false, actions);
@@ -1989,7 +2129,7 @@ fn store_page(ui: &mut egui::Ui, st: &mut StoreState, actions: &mut Vec<StoreAct
                     ui.label(
                         RichText::new(format!("已加载 {} 个仓库", st.repos.len()))
                             .size(11.5)
-                            .color(MUTED),
+                            .color(MUTED()),
                     );
                 });
             }
@@ -2010,7 +2150,7 @@ fn store_detail_page(
             back = true;
             actions.push(StoreAction::Back);
         }
-        ui.label(RichText::new("Komi Store / 仓库详情").size(12.0).color(MUTED));
+        ui.label(RichText::new("Komi Store / 仓库详情").size(12.0).color(MUTED()));
     });
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
@@ -2055,15 +2195,15 @@ fn store_detail_page(
     }
     if !d.star_note.is_empty() {
         ui.add_space(4.0);
-        ui.add(egui::Label::new(RichText::new(&d.star_note).size(11.5).color(WARN)).wrap());
+        ui.add(egui::Label::new(RichText::new(&d.star_note).size(11.5).color(WARN())).wrap());
     }
     ui.add_space(8.0);
 
     // 仓库头部卡片
     let repo = d.repo.clone();
     egui::Frame::new()
-        .fill(CARD)
-        .stroke(Stroke::new(1.0_f32, BORDER))
+        .fill(CARD())
+        .stroke(Stroke::new(1.0_f32, BORDER()))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::same(14))
         .show(ui, |ui| {
@@ -2076,12 +2216,12 @@ fn store_detail_page(
                     ui.set_width(tw);
                     ui.spacing_mut().item_spacing.y = 3.0;
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(&repo.name).size(19.0).strong().color(TEXT));
+                        ui.label(RichText::new(&repo.name).size(19.0).strong().color(TEXT()));
                         if repo.stars > 0 {
-                            pill(ui, &format!("★ {}", komi::fmt_stars(repo.stars)), WARN_BG, WARN);
+                            pill(ui, &format!("★ {}", komi::fmt_stars(repo.stars)), WARN_BG(), WARN());
                         }
                         if !repo.language.is_empty() {
-                            pill(ui, &repo.language, TRACK, MUTED);
+                            pill(ui, &repo.language, TRACK(), MUTED());
                         }
                         if !repo.pushed_at.is_empty() {
                             ui.label(
@@ -2090,13 +2230,13 @@ fn store_detail_page(
                                     repo.pushed_at.chars().take(10).collect::<String>()
                                 ))
                                 .size(11.0)
-                                .color(MUTED),
+                                .color(MUTED()),
                             );
                         }
                     });
                     ui.add(
                         egui::Label::new(
-                            RichText::new(&repo.full_name).size(11.5).monospace().color(MUTED),
+                            RichText::new(&repo.full_name).size(11.5).monospace().color(MUTED()),
                         )
                         .wrap(),
                     );
@@ -2104,16 +2244,16 @@ fn store_detail_page(
             });
             ui.add_space(8.0);
             egui::Frame::new()
-                .fill(BG)
+                .fill(BG())
                 .corner_radius(CornerRadius::same(6))
                 .inner_margin(Margin::same(10))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     if repo.description.trim().is_empty() {
-                        ui.label(RichText::new("（该仓库没有填写简介）").size(12.0).color(MUTED));
+                        ui.label(RichText::new("（该仓库没有填写简介）").size(12.0).color(MUTED()));
                     } else {
                         ui.add(
-                            egui::Label::new(RichText::new(&repo.description).size(12.5).color(BODY))
+                            egui::Label::new(RichText::new(&repo.description).size(12.5).color(BODY()))
                                 .wrap(),
                         );
                     }
@@ -2122,7 +2262,7 @@ fn store_detail_page(
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
                     for t in repo.topics.iter().take(8) {
-                        pill(ui, &format!("#{}", shorten_chars(t, 16)), TRACK, MUTED);
+                        pill(ui, &format!("#{}", shorten_chars(t, 16)), TRACK(), MUTED());
                     }
                 });
             }
@@ -2133,14 +2273,14 @@ fn store_detail_page(
 
     // 详情顺序：下载 → 最新 Release → README
     if d.loading {
-        ui.label(RichText::new("最新 Release").size(14.0).strong().color(TEXT));
+        ui.label(RichText::new("最新 Release").size(14.0).strong().color(TEXT()));
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
-            pill(ui, "加载中", SKY_BG, SKY);
-            ui.label(RichText::new("正在获取 Release 与资产列表…").size(12.0).color(MUTED));
+            pill(ui, "加载中", SKY_BG(), SKY());
+            ui.label(RichText::new("正在获取 Release 与资产列表…").size(12.0).color(MUTED()));
         });
     } else if !d.error.is_empty() {
-        ui.label(RichText::new("最新 Release").size(14.0).strong().color(TEXT));
+        ui.label(RichText::new("最新 Release").size(14.0).strong().color(TEXT()));
         ui.add_space(4.0);
         let e = d.error.clone();
         warn_box(ui, &format!("读取 Release 失败：{}", e), |ui| {
@@ -2150,7 +2290,7 @@ fn store_detail_page(
         });
     } else if let Some(rel) = d.release.clone() {
         // ---------------- 下载区
-        ui.label(RichText::new("下载").size(14.0).strong().color(TEXT));
+        ui.label(RichText::new("下载").size(14.0).strong().color(TEXT()));
         ui.add_space(4.0);
         // 按平台分组统计（Android 端把 Android 排在第一位）
         let plat_order = ["Android", "Windows", "macOS", "Linux", "源码", "其他"];
@@ -2206,7 +2346,7 @@ fn store_detail_page(
                     cur_plat
                 ))
                 .size(11.5)
-                .color(MUTED),
+                .color(MUTED()),
             );
         } else if sel == "全部" {
             ui.label(
@@ -2215,7 +2355,7 @@ fn store_detail_page(
                     cur_plat
                 ))
                 .size(11.5)
-                .color(MUTED),
+                .color(MUTED()),
             );
         } else {
             ui.label(
@@ -2224,7 +2364,7 @@ fn store_detail_page(
                     cur_plat, cur_plat, sel
                 ))
                 .size(11.5)
-                .color(WARN),
+                .color(WARN()),
             );
         }
         ui.add_space(4.0);
@@ -2242,17 +2382,17 @@ fn store_detail_page(
                 None
             };
             egui::Frame::new()
-                .fill(ACCENT_BG)
-                .stroke(Stroke::new(1.0_f32, ACCENT))
+                .fill(ACCENT_BG())
+                .stroke(Stroke::new(1.0_f32, ACCENT()))
                 .corner_radius(CornerRadius::same(8))
                 .inner_margin(Margin::same(10))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
-                        pill(ui, "★ 推荐", CARD, ACCENT);
+                        pill(ui, "★ 推荐", CARD(), ACCENT());
                         ui.add(
                             egui::Label::new(
-                                RichText::new(shorten_chars(&a.name, 52)).size(12.0).color(TEXT),
+                                RichText::new(shorten_chars(&a.name, 52)).size(12.0).color(TEXT()),
                             )
                             .wrap(),
                         );
@@ -2286,17 +2426,17 @@ fn store_detail_page(
                 None
             };
             egui::Frame::new()
-                .fill(CARD)
-                .stroke(Stroke::new(1.0_f32, BORDER))
+                .fill(CARD())
+                .stroke(Stroke::new(1.0_f32, BORDER()))
                 .corner_radius(CornerRadius::same(8))
                 .inner_margin(Margin::same(10))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
-                        pill(ui, ap, TRACK, MUTED);
+                        pill(ui, ap, TRACK(), MUTED());
                         ui.add(
                             egui::Label::new(
-                                RichText::new(shorten_chars(&a.name, 56)).size(12.0).color(TEXT),
+                                RichText::new(shorten_chars(&a.name, 56)).size(12.0).color(TEXT()),
                             )
                             .wrap(),
                         );
@@ -2309,19 +2449,19 @@ fn store_detail_page(
             ui.add_space(6.0);
         }
         if listed == 0 && pick.is_none() {
-            ui.label(RichText::new("该分类下没有可下载的资产。").size(12.0).color(MUTED));
+            ui.label(RichText::new("该分类下没有可下载的资产。").size(12.0).color(MUTED()));
         }
         ui.add_space(10.0);
 
         // ---------------- 最新 Release
-        ui.label(RichText::new("最新 Release").size(14.0).strong().color(TEXT));
+        ui.label(RichText::new("最新 Release").size(14.0).strong().color(TEXT()));
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             pill(
                 ui,
                 &format!("v{}", rel.display_ver().trim_start_matches('v')),
-                ACCENT_BG,
-                ACCENT,
+                ACCENT_BG(),
+                ACCENT(),
             );
             if !rel.published_at.is_empty() {
                 ui.label(
@@ -2330,13 +2470,13 @@ fn store_detail_page(
                         rel.published_at.chars().take(10).collect::<String>()
                     ))
                     .size(11.5)
-                    .color(MUTED),
+                    .color(MUTED()),
                 );
             }
             ui.label(
                 RichText::new(format!("{} 个资产", rel.assets.len()))
                     .size(11.5)
-                    .color(MUTED),
+                    .color(MUTED()),
             );
             if !rel.html_url.is_empty() && small_btn(ui, "Release 页面 ↗", 2) {
                 actions.push(StoreAction::OpenUrl(rel.html_url.clone()));
@@ -2346,7 +2486,7 @@ fn store_detail_page(
         if !body.is_empty() {
             ui.add_space(4.0);
             egui::Frame::new()
-                .fill(TRACK)
+                .fill(TRACK())
                 .corner_radius(CornerRadius::same(8))
                 .inner_margin(Margin::same(10))
                 .show(ui, |ui| {
@@ -2357,7 +2497,7 @@ fn store_detail_page(
                         .min_scrolled_height(320.0)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
-                            ui.add(egui::Label::new(RichText::new(body).size(12.0).color(BODY)).wrap());
+                            ui.add(egui::Label::new(RichText::new(body).size(12.0).color(BODY())).wrap());
                         });
                 });
         }
@@ -2365,20 +2505,20 @@ fn store_detail_page(
 
     // ---------------- README
     ui.add_space(10.0);
-    ui.label(RichText::new("README").size(14.0).strong().color(TEXT));
+    ui.label(RichText::new("README").size(14.0).strong().color(TEXT()));
     ui.add_space(4.0);
     if d.loading {
         ui.horizontal_wrapped(|ui| {
-            pill(ui, "加载中", SKY_BG, SKY);
-            ui.label(RichText::new("正在读取仓库 README…").size(12.0).color(MUTED));
+            pill(ui, "加载中", SKY_BG(), SKY());
+            ui.label(RichText::new("正在读取仓库 README…").size(12.0).color(MUTED()));
         });
     } else if let Some(md) = d.readme.clone() {
         let text = plain_md(&md);
         if text.is_empty() {
-            ui.label(RichText::new("（该仓库没有可读取的 README）").size(12.0).color(MUTED));
+            ui.label(RichText::new("（该仓库没有可读取的 README）").size(12.0).color(MUTED()));
         } else {
             egui::Frame::new()
-                .fill(TRACK)
+                .fill(TRACK())
                 .corner_radius(CornerRadius::same(8))
                 .inner_margin(Margin::same(10))
                 .show(ui, |ui| {
@@ -2389,12 +2529,12 @@ fn store_detail_page(
                         .min_scrolled_height(360.0)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
-                            ui.add(egui::Label::new(RichText::new(text).size(12.0).color(BODY)).wrap());
+                            ui.add(egui::Label::new(RichText::new(text).size(12.0).color(BODY())).wrap());
                         });
                 });
         }
     } else {
-        ui.label(RichText::new("（该仓库没有可读取的 README）").size(12.0).color(MUTED));
+        ui.label(RichText::new("（该仓库没有可读取的 README）").size(12.0).color(MUTED()));
     }
     ui.add_space(8.0);
 

@@ -6,7 +6,7 @@
 
 use crate::ui::{
     btn_width, chip_flow, flow_row, fmt_local_time, pill, progress_bar, shorten_chars, small_btn, ACCENT,
-    ACCENT_BG, BODY, BORDER, CARD, MUTED, OK, OK_BG, SKY, SKY_BG, TEXT, TRACK, WARN, WARN_BG,
+    ACCENT_BG, ACCENT_TEXT, BODY, BORDER, CARD, MUTED, OK, OK_BG, SKY, SKY_BG, TEXT, TRACK, WARN, WARN_BG,
 };
 use armory_core::{download, drive, model, util, video, weblogin, yunx};
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
@@ -1249,7 +1249,7 @@ impl YunxUi {
         let mut clear = false;
         ui.add_space(6.0);
         egui::Frame::new()
-            .fill(TRACK)
+            .fill(TRACK())
             .corner_radius(CornerRadius::same(6))
             .inner_margin(Margin::same(8))
             .show(ui, |ui| {
@@ -1260,7 +1260,7 @@ impl YunxUi {
                         RichText::new(format!("{} · {}", title, shorten_chars(&self.up_dir_label, 26)))
                             .size(12.5)
                             .strong()
-                            .color(TEXT),
+                            .color(TEXT()),
                     );
                     let mut summary = format!("{}/{} 完成", done_n, total_n);
                     if failed_n > 0 {
@@ -1269,9 +1269,9 @@ impl YunxUi {
                     if !self.up_queue.is_empty() {
                         summary.push_str(&format!(" · 另有 {} 批排队", self.up_queue.len()));
                     }
-                    pill(ui, &summary, ACCENT_BG, ACCENT);
+                    pill(ui, &summary, ACCENT_BG(), ACCENT());
                     if active {
-                        ui.label(RichText::new(format!("总进度 {:.0}%", overall * 100.0)).size(11.5).color(MUTED));
+                        ui.label(RichText::new(format!("总进度 {:.0}%", overall * 100.0)).size(11.5).color(MUTED()));
                         let lbl = if canceling { "取消中…" } else { "取消上传" };
                         if small_btn(ui, lbl, 2) && !canceling {
                             cancel = true;
@@ -1283,7 +1283,7 @@ impl YunxUi {
                 ui.add_space(2.0);
                 for (i, t) in self.up_tasks.iter().enumerate() {
                     if i >= 4 {
-                        ui.label(RichText::new(format!("… 另有 {} 个文件", total_n - 4)).size(11.0).color(MUTED));
+                        ui.label(RichText::new(format!("… 另有 {} 个文件", total_n - 4)).size(11.0).color(MUTED()));
                         break;
                     }
                     let frac = if t.size > 0 {
@@ -1294,23 +1294,23 @@ impl YunxUi {
                         0.0
                     };
                     let (bar_color, state_txt, state_color) = match &t.state {
-                        UpState::Queued => (MUTED, "排队中".to_string(), MUTED),
+                        UpState::Queued => (MUTED(), "排队中".to_string(), MUTED()),
                         UpState::Uploading => (
-                            ACCENT,
+                            ACCENT(),
                             format!(
                                 "{} / {} · {}",
                                 util::fmt_bytes(t.sent),
                                 util::fmt_bytes(t.size),
                                 if t.speed > 1.0 { util::fmt_speed(t.speed) } else { "准备中".into() }
                             ),
-                            ACCENT,
+                            ACCENT(),
                         ),
-                        UpState::Done => (OK, format!("已完成 · {}", util::fmt_bytes(t.size)), OK),
-                        UpState::Canceled => (MUTED, "已取消".to_string(), MUTED),
-                        UpState::Failed(e) => (WARN, shorten_chars(e, 34), WARN),
+                        UpState::Done => (OK(), format!("已完成 · {}", util::fmt_bytes(t.size)), OK()),
+                        UpState::Canceled => (MUTED(), "已取消".to_string(), MUTED()),
+                        UpState::Failed(e) => (WARN(), shorten_chars(e, 34), WARN()),
                     };
                     ui.horizontal(|ui| {
-                        ui.add(egui::Label::new(RichText::new(shorten_chars(&t.name, 30)).size(12.0).color(TEXT)).truncate());
+                        ui.add(egui::Label::new(RichText::new(shorten_chars(&t.name, 30)).size(12.0).color(TEXT())).truncate());
                         ui.label(RichText::new(state_txt).size(11.5).color(state_color));
                     });
                     let bw = (ui.available_width() - 4.0).max(80.0);
@@ -1318,7 +1318,7 @@ impl YunxUi {
                     let _ = bar_color;
                 }
                 if !active && self.up_queue.is_empty() {
-                    ui.label(RichText::new("提示：可直接将本地文件拖入窗口，上传到当前文件夹").size(11.0).color(MUTED));
+                    ui.label(RichText::new("提示：可直接将本地文件拖入窗口，上传到当前文件夹").size(11.0).color(MUTED()));
                 }
             });
         if cancel {
@@ -1498,10 +1498,10 @@ impl YunxUi {
             dest: dest.clone(),
             run: Box::new(move |prog, cancel| {
                 let spec = fetch()?;
+                let (opts, threads, mirrors) = crate::settings::download_profile();
                 let agent = download::new_agent();
-                let cands = download::candidates_for(&spec.url, &[]);
-                let opts = model::DownloadOpts::default();
-                yunx::download_resume_opts(&agent, &cands, &dest, 4, prog, cancel, &spec.headers, &opts)
+                let cands = download::candidates_for(&spec.url, &mirrors);
+                yunx::download_resume_opts(&agent, &cands, &dest, threads, prog, cancel, &spec.headers, &opts)
             }),
         }
     }
@@ -1529,10 +1529,10 @@ impl YunxUi {
             label,
             dest: dest.clone(),
             run: Box::new(move |prog, cancel| {
+                let (opts, threads, mirrors) = crate::settings::download_profile();
                 let agent = download::new_agent();
-                let cands = download::candidates_for(&url, &[]);
-                let opts = model::DownloadOpts::default();
-                yunx::download_resume_opts(&agent, &cands, &dest, 4, prog, cancel, &[], &opts)
+                let cands = download::candidates_for(&url, &mirrors);
+                yunx::download_resume_opts(&agent, &cands, &dest, threads, prog, cancel, &[], &opts)
             }),
         }
     }
@@ -1550,13 +1550,13 @@ impl YunxUi {
             label,
             dest: dest.clone(),
             run: Box::new(move |prog, cancel| {
-                let opts = model::DownloadOpts::default();
+                let (opts, threads, mirrors) = crate::settings::download_profile();
                 if media.is_hls {
                     video::download_hls(&media.url, &media.headers, &dest, prog, cancel, &opts)
                 } else {
                     let agent = download::new_agent();
-                    let cands = download::candidates_for(&media.url, &[]);
-                    yunx::download_resume_opts(&agent, &cands, &dest, 4, prog, cancel, &media.headers, &opts)
+                    let cands = download::candidates_for(&media.url, &mirrors);
+                    yunx::download_resume_opts(&agent, &cands, &dest, threads, prog, cancel, &media.headers, &opts)
                 }
             }),
         }
@@ -1643,13 +1643,13 @@ impl YunxUi {
                 .interactable(false)
                 .show(ctx, |ui| {
                     egui::Frame::new()
-                        .fill(ACCENT_BG)
-                        .stroke(Stroke::new(1.0, ACCENT.gamma_multiply(0.35)))
+                        .fill(ACCENT_BG())
+                        .stroke(Stroke::new(1.0, ACCENT().gamma_multiply(0.35)))
                         .corner_radius(CornerRadius::same(255))
                         .inner_margin(Margin::symmetric(14, 8))
                         .show(ui, |ui| {
                             ui.set_max_width(max_w);
-                            ui.label(RichText::new(n).size(12.5).color(ACCENT));
+                            ui.label(RichText::new(n).size(12.5).color(ACCENT()));
                         });
                 });
         }
@@ -1691,7 +1691,7 @@ impl YunxUi {
     }
 
     fn section_title(ui: &mut egui::Ui, text: &str) {
-        ui.label(RichText::new(text).size(14.5).strong().color(TEXT));
+        ui.label(RichText::new(text).size(14.5).strong().color(TEXT()));
         ui.add_space(2.0);
     }
 
@@ -1710,7 +1710,7 @@ impl YunxUi {
                     .hint_text(
                         RichText::new("例如：https://pan.quark.cn/s/xxxx 提取码：abcd\n或：https://www.bilibili.com/video/BV... / 抖音 / 快手 / 小红书 / 微博 / AcFun / Pixiv 分享链接")
                             .size(12.5)
-                            .color(MUTED),
+                            .color(MUTED()),
                     )
                     .desired_rows(3)
                     .desired_width(f32::INFINITY),
@@ -1748,16 +1748,16 @@ impl YunxUi {
             Stage::Idle => {}
             Stage::Parsing(msg) => {
                 ui.horizontal(|ui| {
-                    pill(ui, "解析中", SKY_BG, SKY);
-                    ui.label(RichText::new(&msg).size(12.5).color(MUTED));
+                    pill(ui, "解析中", SKY_BG(), SKY());
+                    ui.label(RichText::new(&msg).size(12.5).color(MUTED()));
                 });
                 self.stage = Stage::Parsing(msg);
             }
             Stage::Error(e) => {
                 let url = yunx::detect(&self.input).url;
                 crate::ui::card(ui, |ui| {
-                    ui.label(RichText::new("无法解析").size(14.0).strong().color(WARN));
-                    ui.add(egui::Label::new(RichText::new(e.as_str()).size(12.0).color(BODY)).wrap());
+                    ui.label(RichText::new("无法解析").size(14.0).strong().color(WARN()));
+                    ui.add(egui::Label::new(RichText::new(e.as_str()).size(12.0).color(BODY())).wrap());
                     if url.starts_with("http") && small_btn(ui, "打开链接 ↗", 2) {
                         actions.push(YunxAction::OpenUrl(url.clone()));
                     }
@@ -1770,10 +1770,10 @@ impl YunxUi {
                 let mut dl = false;
                 let mut fav = false;
                 crate::ui::card(ui, |ui| {
-                    pill(ui, "直链 / GitHub", ACCENT_BG, ACCENT);
-                    ui.add(egui::Label::new(RichText::new(shorten_chars(&url, 78)).size(12.0).color(TEXT)).wrap());
+                    pill(ui, "直链 / GitHub", ACCENT_BG(), ACCENT());
+                    ui.add(egui::Label::new(RichText::new(shorten_chars(&url, 78)).size(12.0).color(TEXT())).wrap());
                     ui.add_space(4.0);
-                    ui.label(RichText::new("保存文件名：").size(12.0).color(MUTED));
+                    ui.label(RichText::new("保存文件名：").size(12.0).color(MUTED()));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.filename)
                             .desired_width(f32::INFINITY)
@@ -1787,7 +1787,7 @@ impl YunxUi {
                             _ => fav = true,
                         }
                     }
-                    ui.label(RichText::new("保存到 系统「下载」/Armory").size(11.5).color(MUTED));
+                    ui.label(RichText::new("保存到 系统「下载」/Armory").size(11.5).color(MUTED()));
                 });
                 if fav {
                     let t = self.filename.clone();
@@ -1809,29 +1809,29 @@ impl YunxUi {
                     let pl_label = v.platform.label();
                     let kind_lbl = if is_all_img { "图文" } else { "视频" };
                     ui.horizontal_wrapped(|ui| {
-                        pill(ui, pl_label, SKY_BG, SKY);
-                        pill(ui, kind_lbl, ACCENT_BG, ACCENT);
+                        pill(ui, pl_label, SKY_BG(), SKY());
+                        pill(ui, kind_lbl, ACCENT_BG(), ACCENT());
                     });
-                    ui.add(egui::Label::new(RichText::new(&v.title).size(15.0).strong().color(TEXT)).wrap());
+                    ui.add(egui::Label::new(RichText::new(&v.title).size(15.0).strong().color(TEXT())).wrap());
                     ui.add_space(4.0);
                     if !v.author.is_empty() {
-                        ui.label(RichText::new(format!("作者：{}", v.author)).size(12.0).color(BODY));
+                        ui.label(RichText::new(format!("作者：{}", v.author)).size(12.0).color(BODY()));
                     }
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(format!("共 {} 项", v.medias.len())).size(12.0).color(MUTED));
-                        ui.label(RichText::new("保存到 系统「下载」/Armory").size(11.5).color(MUTED));
+                        ui.label(RichText::new(format!("共 {} 项", v.medias.len())).size(12.0).color(MUTED()));
+                        ui.label(RichText::new("保存到 系统「下载」/Armory").size(11.5).color(MUTED()));
                     });
                     if !v.text.is_empty() && v.text != v.title {
-                        ui.add(egui::Label::new(RichText::new(shorten_chars(&v.text, 180)).size(12.0).color(BODY)).wrap());
+                        ui.add(egui::Label::new(RichText::new(shorten_chars(&v.text, 180)).size(12.0).color(BODY())).wrap());
                     }
                     if !v.notice.is_empty() {
                         ui.add_space(2.0);
-                        ui.label(RichText::new(&v.notice).size(11.5).color(WARN));
+                        ui.label(RichText::new(&v.notice).size(11.5).color(WARN()));
                     }
                     ui.add_space(6.0);
                     for (i, m) in v.medias.iter().enumerate() {
                         egui::Frame::new()
-                            .fill(TRACK)
+                            .fill(TRACK())
                             .corner_radius(CornerRadius::same(6))
                             .inner_margin(Margin::symmetric(10, 8))
                             .show(ui, |ui| {
@@ -1840,11 +1840,11 @@ impl YunxUi {
                                 pill(
                                     ui,
                                     if is_img { "图片" } else if m.is_hls { "HLS" } else { "视频" },
-                                    if is_img { SKY_BG } else { ACCENT_BG },
-                                    if is_img { SKY } else { ACCENT },
+                                    if is_img { SKY_BG() } else { ACCENT_BG() },
+                                    if is_img { SKY() } else { ACCENT() },
                                 );
                                 ui.add(
-                                    egui::Label::new(RichText::new(shorten_chars(&m.file_name, 56)).size(13.0).strong().color(TEXT)).wrap(),
+                                    egui::Label::new(RichText::new(shorten_chars(&m.file_name, 56)).size(13.0).strong().color(TEXT())).wrap(),
                                 );
                                 let mut meta = m.quality.clone();
                                 if m.size > 0 {
@@ -1853,7 +1853,7 @@ impl YunxUi {
                                     }
                                     meta.push_str(&util::fmt_bytes(m.size as u64));
                                 }
-                                ui.label(RichText::new(meta).size(11.5).color(MUTED));
+                                ui.label(RichText::new(meta).size(11.5).color(MUTED()));
                                 if small_btn(ui, "下载", 1) {
                                     dl_idx = Some(i);
                                 }
@@ -1875,7 +1875,7 @@ impl YunxUi {
                             open_u = true;
                         }
                     }
-                    ui.label(RichText::new("下载任务可在「任务日志」查看进度 / 暂停 / 取消").size(11.0).color(MUTED));
+                    ui.label(RichText::new("下载任务可在「任务日志」查看进度 / 暂停 / 取消").size(11.0).color(MUTED()));
                 });
                 if open_u {
                     actions.push(YunxAction::OpenUrl(v.url.clone()));
@@ -1905,12 +1905,12 @@ impl YunxUi {
         // 我的收藏
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("我的收藏").size(14.0).strong().color(TEXT));
-            pill(ui, &format!("{}", self.favs.len()), ACCENT_BG, ACCENT);
+            ui.label(RichText::new("我的收藏").size(14.0).strong().color(TEXT()));
+            pill(ui, &format!("{}", self.favs.len()), ACCENT_BG(), ACCENT());
         });
         ui.add_space(2.0);
         if self.favs.is_empty() {
-            pill(ui, "暂无收藏", TRACK, MUTED);
+            pill(ui, "暂无收藏", TRACK(), MUTED());
         } else {
             let favs = self.favs.clone();
             let mut remove_idx: Option<usize> = None;
@@ -1918,12 +1918,12 @@ impl YunxUi {
             let mut open_u: Option<String> = None;
             for (i, f) in favs.iter().enumerate() {
                 crate::ui::card(ui, |ui| {
-                    ui.add(egui::Label::new(RichText::new(format!("★ {}", f.title)).size(13.0).strong().color(TEXT)).truncate());
+                    ui.add(egui::Label::new(RichText::new(format!("★ {}", f.title)).size(13.0).strong().color(TEXT())).truncate());
                     ui.add_space(2.0);
                     ui.horizontal_wrapped(|ui| {
-                        pill(ui, &f.platform, TRACK, BODY);
+                        pill(ui, &f.platform, TRACK(), BODY());
                         if !f.passcode.is_empty() {
-                            pill(ui, &format!("提取码 {}", f.passcode), WARN_BG, WARN);
+                            pill(ui, &format!("提取码 {}", f.passcode), WARN_BG(), WARN());
                         }
                     });
                     let btns: Vec<(&str, u8)> = vec![("解析", 1), ("打开 ↗", 2), ("删除", 2)];
@@ -1941,8 +1941,8 @@ impl YunxUi {
                             _ => remove_idx = Some(i),
                         }
                     }
-                    ui.add(egui::Label::new(RichText::new(shorten_chars(&f.url, 88)).size(11.0).color(MUTED)).truncate());
-                    ui.label(RichText::new(format!("收藏于 {}", f.time)).size(11.0).color(MUTED));
+                    ui.add(egui::Label::new(RichText::new(shorten_chars(&f.url, 88)).size(11.0).color(MUTED())).truncate());
+                    ui.label(RichText::new(format!("收藏于 {}", f.time)).size(11.0).color(MUTED()));
                 });
                 ui.add_space(4.0);
             }
@@ -1984,8 +1984,8 @@ impl YunxUi {
             crate::ui::card(ui, |ui| {
                 let pl_label = s.platform.label();
                 ui.horizontal_wrapped(|ui| {
-                    pill(ui, pl_label, TRACK, BODY);
-                    ui.add(egui::Label::new(RichText::new(shorten_chars(&s.url, 52)).size(12.0).color(BODY)).truncate());
+                    pill(ui, pl_label, TRACK(), BODY());
+                    ui.add(egui::Label::new(RichText::new(shorten_chars(&s.url, 52)).size(12.0).color(BODY())).truncate());
                 });
                 let fav_label = if faved { "★ 已收藏" } else { "★ 收藏" };
                 let btns: Vec<(&str, u8)> = vec![("打开分享页 ↗", 2), (fav_label, if faved { 2 } else { 0 })];
@@ -1995,23 +1995,23 @@ impl YunxUi {
                         _ => fav_toggle = true,
                     }
                 }
-                ui.label(RichText::new(format!("共 {} 项", s.files.len())).size(12.0).color(MUTED));
+                ui.label(RichText::new(format!("共 {} 项", s.files.len())).size(12.0).color(MUTED()));
                 if !logged {
                     egui::Frame::new()
-                        .fill(SKY_BG)
+                        .fill(SKY_BG())
                         .corner_radius(CornerRadius::same(6))
                         .inner_margin(Margin::same(8))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal_wrapped(|ui| {
-                                pill(ui, "未登录", SKY_BG, SKY);
+                                pill(ui, "未登录", SKY_BG(), SKY());
                                 ui.label(
                                     RichText::new(format!(
                                         "可浏览{}分享目录；下载直链与转存需要先到账号页对{}网页登录。",
                                         pl_label, pl_label
                                     ))
                                     .size(11.5)
-                                    .color(BODY),
+                                    .color(BODY()),
                                 );
                             });
                             if small_btn(ui, "去登录", 0) {
@@ -2024,17 +2024,17 @@ impl YunxUi {
                 ui.horizontal_wrapped(|ui| {
                     let root_sel = s.trail.is_empty();
                     if ui
-                        .selectable_label(root_sel, RichText::new("分享根目录").size(12.5).color(if root_sel { ACCENT } else { BODY }))
+                        .selectable_label(root_sel, RichText::new("分享根目录").size(12.5).color(if root_sel { ACCENT() } else { BODY() }))
                         .clicked()
                         && !root_sel
                     {
                         goto = Some(Vec::new());
                     }
                     for (i, (_id, name)) in s.trail.iter().enumerate() {
-                        ui.label(RichText::new("/").size(12.5).color(MUTED));
+                        ui.label(RichText::new("/").size(12.5).color(MUTED()));
                         let last = i + 1 == s.trail.len();
                         if ui
-                            .selectable_label(last, RichText::new(shorten_chars(name, 18)).size(12.5).color(if last { ACCENT } else { BODY }))
+                            .selectable_label(last, RichText::new(shorten_chars(name, 18)).size(12.5).color(if last { ACCENT() } else { BODY() }))
                             .clicked()
                             && !last
                         {
@@ -2083,16 +2083,16 @@ impl YunxUi {
                     }
                 });
                 if drive_busy || s.busy {
-                    pill(ui, "处理中…", ACCENT_BG, ACCENT);
+                    pill(ui, "处理中…", ACCENT_BG(), ACCENT());
                 }
                 if !s.error.is_empty() {
                     egui::Frame::new()
-                        .fill(WARN_BG)
+                        .fill(WARN_BG())
                         .corner_radius(CornerRadius::same(6))
                         .inner_margin(Margin::same(8))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.add(egui::Label::new(RichText::new(&s.error).size(11.5).color(WARN)).wrap());
+                            ui.add(egui::Label::new(RichText::new(&s.error).size(11.5).color(WARN())).wrap());
                         });
                 }
                 ui.add_space(2.0);
@@ -2106,7 +2106,7 @@ impl YunxUi {
                             ""
                         })
                         .size(12.5)
-                        .color(MUTED),
+                        .color(MUTED()),
                     );
                 }
                 for f in &s.files {
@@ -2124,7 +2124,7 @@ impl YunxUi {
                             if f.is_dir {
                                 if ui
                                     .add(
-                                        egui::Label::new(RichText::new(shorten_chars(&f.name, 40)).size(12.5).color(TEXT))
+                                        egui::Label::new(RichText::new(shorten_chars(&f.name, 40)).size(12.5).color(TEXT()))
                                             .wrap()
                                             .sense(egui::Sense::click()),
                                     )
@@ -2133,15 +2133,15 @@ impl YunxUi {
                                     enter = Some((f.id.clone(), f.name.clone()));
                                 }
                                 ui.horizontal_wrapped(|ui| {
-                                    pill(ui, "文件夹", TRACK, MUTED);
+                                    pill(ui, "文件夹", TRACK(), MUTED());
                                     if small_btn(ui, "进入", 0) {
                                         enter = Some((f.id.clone(), f.name.clone()));
                                     }
                                 });
                             } else {
-                                ui.add(egui::Label::new(RichText::new(shorten_chars(&f.name, 44)).size(12.5).color(TEXT)).wrap());
+                                ui.add(egui::Label::new(RichText::new(shorten_chars(&f.name, 44)).size(12.5).color(TEXT())).wrap());
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.label(RichText::new(yunx::human_size(f.size)).size(11.5).color(MUTED));
+                                    ui.label(RichText::new(yunx::human_size(f.size)).size(11.5).color(MUTED()));
                                     if small_btn(ui, "下载", 0) {
                                         dl = vec![f.clone()];
                                     }
@@ -2227,14 +2227,14 @@ impl YunxUi {
         Self::section_title(ui, "云盘账号");
         let logged_n = self.login.logged_count(&self.plats);
         ui.horizontal_wrapped(|ui| {
-            pill(ui, &format!("已登录 {}/{}", logged_n, self.plats.len()), ACCENT_BG, ACCENT);
+            pill(ui, &format!("已登录 {}/{}", logged_n, self.plats.len()), ACCENT_BG(), ACCENT());
             if self.pan_info_busy {
-                pill(ui, "正在刷新账号信息…", SKY_BG, SKY);
+                pill(ui, "正在刷新账号信息…", SKY_BG(), SKY());
             }
             ui.label(
                 RichText::new("每个平台可登录多个账号；主账号用于列目录 / 转存 / 下载 / 解析；多账号可在「更多」里开启并列展开")
                     .size(11.5)
-                    .color(MUTED),
+                    .color(MUTED()),
             );
             if small_btn(ui, "刷新", 2) && !self.pan_info_busy {
                 self.pan_infos.clear();
@@ -2271,7 +2271,7 @@ impl YunxUi {
                 ui.add_space(10.0);
                 Self::section_title(ui, "视频账号");
                 ui.horizontal_wrapped(|ui| {
-                    pill(ui, &format!("已登录 {}/{}", video_logged_n, video_total), ACCENT_BG, ACCENT);
+                    pill(ui, &format!("已登录 {}/{}", video_logged_n, video_total), ACCENT_BG(), ACCENT());
                 });
                 ui.add_space(4.0);
             }
@@ -2297,12 +2297,12 @@ impl YunxUi {
                     card_stroke(ui, ainvalid, false, |ui| {
                         ui.horizontal_wrapped(|ui| {
                             crate::ui::letter_chip(ui, p.label, 34.0);
-                            ui.label(RichText::new(p.label).size(14.0).strong().color(TEXT));
-                            pill(ui, "已登录", OK_BG, OK);
+                            ui.label(RichText::new(p.label).size(14.0).strong().color(TEXT()));
+                            pill(ui, "已登录", OK_BG(), OK());
                             if is_primary {
-                                pill(ui, "主账号", ACCENT_BG, ACCENT);
+                                pill(ui, "主账号", ACCENT_BG(), ACCENT());
                             } else {
-                                pill(ui, "子账号", TRACK, MUTED);
+                                pill(ui, "子账号", TRACK(), MUTED());
                             }
                         });
                         let name = {
@@ -2334,12 +2334,12 @@ impl YunxUi {
                             _ => None,
                         });
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(name).size(13.0).strong().color(TEXT));
+                            ui.label(RichText::new(name).size(13.0).strong().color(TEXT()));
                             if !acct_txt.is_empty() {
-                                ui.label(RichText::new(acct_txt).size(11.5).color(MUTED));
+                                ui.label(RichText::new(acct_txt).size(11.5).color(MUTED()));
                             }
                             if ainvalid {
-                                pill(ui, "登录态失效", WARN_BG, WARN);
+                                pill(ui, "登录态失效", WARN_BG(), WARN());
                             }
                         });
                         if let Some((used, total)) = usage {
@@ -2354,7 +2354,7 @@ impl YunxUi {
                                         frac * 100.0
                                     ))
                                     .size(11.0)
-                                    .color(MUTED),
+                                    .color(MUTED()),
                                 );
                             });
                         }
@@ -2380,9 +2380,9 @@ impl YunxUi {
             card_stroke(ui, invalid, editing || web_active, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     crate::ui::letter_chip(ui, p.label, 34.0);
-                    ui.label(RichText::new(p.label).size(14.0).strong().color(TEXT));
+                    ui.label(RichText::new(p.label).size(14.0).strong().color(TEXT()));
                     if logged && accounts.len() > 1 {
-                        pill(ui, &format!("{} 个账号", accounts.len()), ACCENT_BG, ACCENT);
+                        pill(ui, &format!("{} 个账号", accounts.len()), ACCENT_BG(), ACCENT());
                     }
                 });
                 if logged {
@@ -2416,12 +2416,12 @@ impl YunxUi {
                             _ => None,
                         });
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(name).size(13.0).strong().color(TEXT));
+                            ui.label(RichText::new(name).size(13.0).strong().color(TEXT()));
                             if !acct_txt.is_empty() {
-                                ui.label(RichText::new(acct_txt).size(11.5).color(MUTED));
+                                ui.label(RichText::new(acct_txt).size(11.5).color(MUTED()));
                             }
                             if invalid {
-                                pill(ui, "登录态失效", WARN_BG, WARN);
+                                pill(ui, "登录态失效", WARN_BG(), WARN());
                             }
                         });
                         if let Some((used, total)) = usage {
@@ -2436,7 +2436,7 @@ impl YunxUi {
                                         frac * 100.0
                                     ))
                                     .size(11.0)
-                                    .color(MUTED),
+                                    .color(MUTED()),
                                 );
                             });
                         }
@@ -2461,9 +2461,9 @@ impl YunxUi {
                     } else {
                         "该平台暂不支持网页登录"
                     };
-                    ui.add(egui::Label::new(RichText::new(desc).size(11.5).color(MUTED)).wrap());
+                    ui.add(egui::Label::new(RichText::new(desc).size(11.5).color(MUTED())).wrap());
                     if editing && self.pan_add_new {
-                        pill(ui, "将保存为「添加账号」的新账号（不影响主账号）", ACCENT_BG, ACCENT);
+                        pill(ui, "将保存为「添加账号」的新账号（不影响主账号）", ACCENT_BG(), ACCENT());
                     }
                 }
                 // 操作按钮
@@ -2471,7 +2471,7 @@ impl YunxUi {
                     if small_btn(ui, "取消登录", 2) {
                         web_cancel = true;
                     }
-                    pill(ui, "等待网页登录…", ACCENT_BG, ACCENT);
+                    pill(ui, "等待网页登录…", ACCENT_BG(), ACCENT());
                 } else if logged {
                     let btns: Vec<(&str, u8)> = if can_drive {
                         vec![("进入网盘", 1), ("更多", 2)]
@@ -2505,7 +2505,7 @@ impl YunxUi {
                 if web_active {
                     ui.add_space(6.0);
                     egui::Frame::new()
-                        .fill(ACCENT_BG)
+                        .fill(ACCENT_BG())
                         .corner_radius(CornerRadius::same(6))
                         .inner_margin(Margin::same(8))
                         .show(ui, |ui| {
@@ -2517,7 +2517,7 @@ impl YunxUi {
                                         p.label
                                     ))
                                     .size(11.5)
-                                    .color(ACCENT),
+                                    .color(ACCENT()),
                                 )
                                 .wrap(),
                             );
@@ -2532,13 +2532,13 @@ impl YunxUi {
                         format!("如何获取 {}（手动兜底）", cred_word)
                     };
                     egui::Frame::new()
-                        .fill(TRACK)
+                        .fill(TRACK())
                         .corner_radius(CornerRadius::same(6))
                         .inner_margin(Margin::same(10))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.label(RichText::new(title).size(12.5).strong().color(TEXT));
-                            ui.add(egui::Label::new(RichText::new(p.hint).size(11.5).color(BODY)).wrap());
+                            ui.label(RichText::new(title).size(12.5).strong().color(TEXT()));
+                            ui.add(egui::Label::new(RichText::new(p.hint).size(11.5).color(BODY())).wrap());
                         });
                     ui.add_space(6.0);
                     let hint_txt = if key == "chengtong" {
@@ -2551,7 +2551,7 @@ impl YunxUi {
                     ui.add(
                         egui::TextEdit::multiline(&mut self.pan_cookie_edit)
                             .desired_rows(3)
-                            .hint_text(RichText::new(hint_txt).size(12.5).color(MUTED))
+                            .hint_text(RichText::new(hint_txt).size(12.5).color(MUTED()))
                             .desired_width(f32::INFINITY),
                     );
                     ui.add_space(6.0);
@@ -2690,7 +2690,7 @@ fn drive_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut V
         {
             crate::ui::card(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    pill(ui, &format!("{} 网盘", d.platform.label()), TRACK, BODY);
+                    pill(ui, &format!("{} 网盘", d.platform.label()), TRACK(), BODY());
                     // 桌面端用 Esc 返回账号列表；手机端没有 Esc，这里给一个显式入口
                     if small_btn(ui, "← 返回账号", 2) {
                         back_accounts = true;
@@ -2700,17 +2700,17 @@ fn drive_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut V
                 ui.horizontal_wrapped(|ui| {
                     let root_sel = d.trail.is_empty();
                     if ui
-                        .selectable_label(root_sel, RichText::new("我的网盘").size(12.5).color(if root_sel { ACCENT } else { BODY }))
+                        .selectable_label(root_sel, RichText::new("我的网盘").size(12.5).color(if root_sel { ACCENT() } else { BODY() }))
                         .clicked()
                         && !root_sel
                     {
                         goto = Some(Vec::new());
                     }
                     for (i, (_id, name)) in d.trail.iter().enumerate() {
-                        ui.label(RichText::new("/").size(12.5).color(MUTED));
+                        ui.label(RichText::new("/").size(12.5).color(MUTED()));
                         let last = i + 1 == d.trail.len();
                         if ui
-                            .selectable_label(last, RichText::new(shorten_chars(name, 18)).size(12.5).color(if last { ACCENT } else { BODY }))
+                            .selectable_label(last, RichText::new(shorten_chars(name, 18)).size(12.5).color(if last { ACCENT() } else { BODY() }))
                             .clicked()
                             && !last
                         {
@@ -2726,7 +2726,7 @@ fn drive_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut V
                     let ew = (ui.available_width() - reserve - 4.0).max(100.0);
                     ui.add(
                         egui::TextEdit::singleline(&mut self.drive_search)
-                            .hint_text(RichText::new("搜索当前目录…").size(12.5).color(MUTED))
+                            .hint_text(RichText::new("搜索当前目录…").size(12.5).color(MUTED()))
                             .desired_width(ew),
                     );
                     if has_q && small_btn(ui, "清除", 2) {
@@ -2735,12 +2735,12 @@ fn drive_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut V
                 });
                 ui.horizontal_wrapped(|ui| {
                     if !self.drive_search.trim().is_empty() {
-                        pill(ui, &format!("匹配 {} / 共 {} 项", matched_n, d.files.len()), ACCENT_BG, ACCENT);
+                        pill(ui, &format!("匹配 {} / 共 {} 项", matched_n, d.files.len()), ACCENT_BG(), ACCENT());
                     } else {
-                        ui.label(RichText::new(format!("共 {} 项", d.files.len())).size(12.0).color(MUTED));
+                        ui.label(RichText::new(format!("共 {} 项", d.files.len())).size(12.0).color(MUTED()));
                     }
                     if multi && !d.selected.is_empty() {
-                        pill(ui, &format!("已选 {} 项", d.selected.len()), ACCENT_BG, ACCENT);
+                        pill(ui, &format!("已选 {} 项", d.selected.len()), ACCENT_BG(), ACCENT());
                     }
                 });
                 ui.add_space(4.0);
@@ -2765,7 +2765,7 @@ fn drive_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut V
                 }
                 if self.drive_creating {
                     ui.add_space(4.0);
-                    ui.label(RichText::new("新文件夹名称：").size(12.0).color(MUTED));
+                    ui.label(RichText::new("新文件夹名称：").size(12.0).color(MUTED()));
                     ui.add(egui::TextEdit::singleline(&mut self.drive_new_name).desired_width(f32::INFINITY));
                     let btns: Vec<(&str, u8)> = vec![("创建", 1), ("取消", 2)];
                     if let Some(i) = btn_row(ui, ui.available_width(), &btns) {
@@ -2779,7 +2779,7 @@ fn drive_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut V
                 if !self.drive_confirm_del.is_empty() {
                     ui.add_space(4.0);
                     egui::Frame::new()
-                        .fill(WARN_BG)
+                        .fill(WARN_BG())
                         .corner_radius(CornerRadius::same(6))
                         .inner_margin(Margin::same(8))
                         .show(ui, |ui| {
@@ -2798,7 +2798,7 @@ fn drive_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut V
                                         self.drive_confirm_del.len()
                                     ))
                                     .size(12.0)
-                                    .color(WARN),
+                                    .color(WARN()),
                                 )
                                 .wrap(),
                             );
@@ -2830,7 +2830,7 @@ fn drive_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut V
                                 "单击文件夹进入 · 双击文件下载 · 行尾「更多」里可重命名 / 移动 / 分享 / 删除"
                             })
                             .size(11.5)
-                            .color(MUTED),
+                            .color(MUTED()),
                         )
                         .wrap(),
                     );
@@ -2873,16 +2873,16 @@ fn drive_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut V
                     self.drive_sort = (self.drive_sort + 1) % 4;
                 }
                 if self.drive_busy {
-                    pill(ui, "处理中…", ACCENT_BG, ACCENT);
+                    pill(ui, "处理中…", ACCENT_BG(), ACCENT());
                 }
                 if !d.error.is_empty() {
                     egui::Frame::new()
-                        .fill(WARN_BG)
+                        .fill(WARN_BG())
                         .corner_radius(CornerRadius::same(6))
                         .inner_margin(Margin::same(8))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.add(egui::Label::new(RichText::new(&d.error).size(11.5).color(WARN)).wrap());
+                            ui.add(egui::Label::new(RichText::new(&d.error).size(11.5).color(WARN())).wrap());
                             if small_btn(ui, "重试", 0) {
                                 refresh = true;
                             }
@@ -2911,20 +2911,20 @@ fn drive_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut V
         if visible.is_empty() {
             ui.add_space(10.0);
             if self.drive_busy {
-                ui.label(RichText::new("正在读取目录…").size(13.5).color(MUTED));
+                ui.label(RichText::new("正在读取目录…").size(13.5).color(MUTED()));
             } else if !d.error.is_empty() {
-                ui.label(RichText::new("目录读取失败").size(14.0).strong().color(BODY));
+                ui.label(RichText::new("目录读取失败").size(14.0).strong().color(BODY()));
             } else if !q.is_empty() {
                 ui.label(
                     RichText::new(format!("没有匹配「{}」的文件或文件夹", shorten_chars(self.drive_search.trim(), 24)))
                         .size(13.5)
-                        .color(MUTED),
+                        .color(MUTED()),
                 );
                 if small_btn(ui, "清除搜索", 0) {
                     self.drive_search.clear();
                 }
             } else {
-                ui.label(RichText::new("目录为空").size(13.5).color(MUTED));
+                ui.label(RichText::new("目录为空").size(13.5).color(MUTED()));
             }
         }
         let mut enter: Option<(String, String)> = None;
@@ -2933,7 +2933,7 @@ fn drive_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut V
             if editing_this {
                 ui.horizontal_wrapped(|ui| {
                     if f.is_dir {
-                        pill(ui, "文件夹", TRACK, MUTED);
+                        pill(ui, "文件夹", TRACK(), MUTED());
                     }
                     if let Some((_, txt)) = self.drive_edit.as_mut() {
                         ui.add(egui::TextEdit::singleline(txt).desired_width(150.0));
@@ -2994,7 +2994,7 @@ fn drive_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut V
                         if f.is_dir {
                             if ui
                                 .add(
-                                    egui::Label::new(RichText::new(shorten_chars(&f.name, 42)).size(12.5).color(TEXT))
+                                    egui::Label::new(RichText::new(shorten_chars(&f.name, 42)).size(12.5).color(TEXT()))
                                         .wrap()
                                         .sense(egui::Sense::click()),
                                 )
@@ -3007,8 +3007,8 @@ fn drive_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut V
                                 }
                             }
                             ui.horizontal_wrapped(|ui| {
-                                pill(ui, "文件夹", TRACK, MUTED);
-                                ui.add(egui::Label::new(RichText::new(meta.as_str()).size(11.5).color(MUTED)).truncate());
+                                pill(ui, "文件夹", TRACK(), MUTED());
+                                ui.add(egui::Label::new(RichText::new(meta.as_str()).size(11.5).color(MUTED())).truncate());
                                 if small_btn(ui, "下载", 0) {
                                     *dl_here = true;
                                 }
@@ -3017,9 +3017,9 @@ fn drive_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut V
                                 }
                             });
                         } else {
-                            ui.add(egui::Label::new(RichText::new(shorten_chars(&f.name, 50)).size(12.5).color(TEXT)).wrap());
+                            ui.add(egui::Label::new(RichText::new(shorten_chars(&f.name, 50)).size(12.5).color(TEXT())).wrap());
                             ui.horizontal_wrapped(|ui| {
-                                ui.add(egui::Label::new(RichText::new(meta.as_str()).size(11.5).color(MUTED)).truncate());
+                                ui.add(egui::Label::new(RichText::new(meta.as_str()).size(11.5).color(MUTED())).truncate());
                                 if small_btn(ui, "下载", 0) {
                                     *dl_here = true;
                                 }
@@ -3039,7 +3039,7 @@ fn drive_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut V
             };
             if multi && is_sel {
                 egui::Frame::new()
-                    .fill(ACCENT_BG)
+                    .fill(ACCENT_BG())
                     .corner_radius(CornerRadius::same(6))
                     .inner_margin(Margin::symmetric(6, 2))
                     .show(ui, |ui| {
@@ -3204,7 +3204,7 @@ fn drive_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut V
                             close = true;
                         }
                         ui.separator();
-                        if ui.button(RichText::new("删除").color(WARN)).clicked() {
+                        if ui.button(RichText::new("删除").color(WARN())).clicked() {
                             act_del = true;
                             close = true;
                         }
@@ -3321,8 +3321,8 @@ fn modals(&mut self, _ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut Vec<
         let expand = self.modal_expand;
         let max_modal_h = (ctx.screen_rect().height() - 150.0).max(280.0);
         let frame = egui::Frame::new()
-            .fill(CARD)
-            .stroke(Stroke::new(1.0_f32, BORDER))
+            .fill(CARD())
+            .stroke(Stroke::new(1.0_f32, BORDER()))
             .corner_radius(CornerRadius::same(12))
             .inner_margin(Margin::same(16));
         egui::Window::new("账号详情")
@@ -3352,11 +3352,11 @@ fn modals(&mut self, _ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut Vec<
                                 n
                             }
                         };
-                        ui.label(RichText::new(name).size(17.0).strong().color(TEXT));
+                        ui.label(RichText::new(name).size(17.0).strong().color(TEXT()));
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(format!("{} · 已登录", p.label)).size(12.0).color(OK));
+                            ui.label(RichText::new(format!("{} · 已登录", p.label)).size(12.0).color(OK()));
                             if info.as_ref().and_then(|i| i.valid) == Some(false) {
-                                pill(ui, "登录态失效", WARN_BG, WARN);
+                                pill(ui, "登录态失效", WARN_BG(), WARN());
                             }
                         });
                     });
@@ -3367,7 +3367,7 @@ fn modals(&mut self, _ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut Vec<
                 ui.add_space(8.0);
                 // ---------- 登录信息卡片 ----------
                 egui::Frame::new()
-                    .fill(TRACK)
+                    .fill(TRACK())
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(Margin::same(12))
                     .show(ui, |ui| {
@@ -3399,12 +3399,12 @@ fn modals(&mut self, _ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut Vec<
                                     let frac = (used as f64 / total as f64).clamp(0.0, 1.0) as f32;
                                     let bar_w = (ui.available_width() - 195.0).clamp(56.0, 110.0);
                                     ui.horizontal_wrapped(|ui| {
-                                        ui.label(RichText::new("空间容量").size(12.0).color(MUTED));
+                                        ui.label(RichText::new("空间容量").size(12.0).color(MUTED()));
                                         progress_bar(ui, frac, bar_w);
                                         ui.label(
                                             RichText::new(format!("{} / {}", util::fmt_bytes(used), util::fmt_bytes(total)))
                                                 .size(11.5)
-                                                .color(BODY),
+                                                .color(BODY()),
                                         );
                                     });
                                 }
@@ -3418,7 +3418,7 @@ fn modals(&mut self, _ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut Vec<
                         };
                         let total_chars = primary.cookie.chars().count();
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(cred_label).size(12.0).color(MUTED));
+                            ui.label(RichText::new(cred_label).size(12.0).color(MUTED()));
                             if small_btn(ui, "复制", 2) {
                                 let _ = crate::copy_text(&primary.cookie);
                                 copied = true;
@@ -3433,26 +3433,26 @@ fn modals(&mut self, _ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut Vec<
                             format!("{}…", primary.cookie.chars().take(200).collect::<String>())
                         };
                         egui::Frame::new()
-                            .fill(CARD)
+                            .fill(CARD())
                             .corner_radius(CornerRadius::same(6))
-                            .stroke(Stroke::new(1.0_f32, BORDER))
+                            .stroke(Stroke::new(1.0_f32, BORDER()))
                             .inner_margin(Margin::same(8))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                ui.add(egui::Label::new(RichText::new(preview).size(11.0).monospace().color(BODY)).wrap());
+                                ui.add(egui::Label::new(RichText::new(preview).size(11.0).monospace().color(BODY())).wrap());
                             });
                         if info.as_ref().and_then(|i| i.valid) == Some(false) {
                             let e = info.as_ref().map(|i| i.err.clone()).unwrap_or_default();
                             if !e.is_empty() {
-                                ui.label(RichText::new(format!("校验未通过：{}", e)).size(11.5).color(WARN));
+                                ui.label(RichText::new(format!("校验未通过：{}", e)).size(11.5).color(WARN()));
                             }
                         }
                     });
                 ui.add_space(8.0);
                 // ---------- 账号列表 ----------
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(format!("账号（{}）", accounts.len())).size(13.5).strong().color(TEXT));
-                    ui.label(RichText::new("主账号用于列目录 / 转存 / 下载 / 解析").size(11.5).color(MUTED));
+                    ui.label(RichText::new(format!("账号（{}）", accounts.len())).size(13.5).strong().color(TEXT()));
+                    ui.label(RichText::new("主账号用于列目录 / 转存 / 下载 / 解析").size(11.5).color(MUTED()));
                 });
                 if accounts.len() > 1 {
                     let on = self.login.side_by_side(&key);
@@ -3464,7 +3464,7 @@ fn modals(&mut self, _ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut Vec<
                 for a in &accounts {
                     let is_primary = a.id == primary_id;
                     egui::Frame::new()
-                        .fill(if is_primary { ACCENT_BG } else { TRACK })
+                        .fill(if is_primary { ACCENT_BG() } else { TRACK() })
                         .corner_radius(CornerRadius::same(8))
                         .inner_margin(Margin::same(8))
                         .show(ui, |ui| {
@@ -3486,14 +3486,14 @@ fn modals(&mut self, _ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut Vec<
                                     if let Some((_, text)) = self.pan_rename.as_mut() {
                                         ui.add(
                                             egui::TextEdit::singleline(text)
-                                                .hint_text(RichText::new("给这个账号起个名字（留空即恢复昵称）…").size(12.0).color(MUTED))
+                                                .hint_text(RichText::new("给这个账号起个名字（留空即恢复昵称）…").size(12.0).color(MUTED()))
                                                 .desired_width(160.0),
                                         );
                                     }
                                 } else {
-                                    ui.label(RichText::new(dname.clone()).size(13.0).strong().color(TEXT));
+                                    ui.label(RichText::new(dname.clone()).size(13.0).strong().color(TEXT()));
                                     if is_primary {
-                                        pill(ui, "主账号", ACCENT, Color32::WHITE);
+                                        pill(ui, "主账号", ACCENT(), ACCENT_TEXT());
                                     }
                                 }
                             });
@@ -3508,7 +3508,7 @@ fn modals(&mut self, _ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut Vec<
                                     }
                                 ))
                                 .size(11.0)
-                                .color(MUTED),
+                                .color(MUTED()),
                             );
                             if renaming {
                                 let btns: Vec<(&str, u8)> = vec![("保存", 1), ("取消", 2)];
@@ -3575,7 +3575,7 @@ fn modals(&mut self, _ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut Vec<
                 ui.label(
                     RichText::new("凭证只保存在本机；主账号被退出时，同平台剩余账号会自动补成主账号。多账号可在此界面右上角切换「并列展开」，让每个账号各自独立展示。")
                         .size(11.0)
-                        .color(MUTED),
+                        .color(MUTED()),
                 );
                     });
             });
@@ -3692,8 +3692,8 @@ fn modals(&mut self, _ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut Vec<
         let mut go_web = false;
         let mut go_cookie = false;
         let frame = egui::Frame::new()
-            .fill(CARD)
-            .stroke(Stroke::new(1.0_f32, BORDER))
+            .fill(CARD())
+            .stroke(Stroke::new(1.0_f32, BORDER()))
             .corner_radius(CornerRadius::same(12))
             .inner_margin(Margin::same(16));
         let title = if key == "webdav" {
@@ -3714,48 +3714,48 @@ fn modals(&mut self, _ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut Vec<
                 ui.set_width((w.min(430.0) - 32.0).max(200.0));
                 ui.horizontal_wrapped(|ui| {
                     crate::ui::letter_chip(ui, p.label, 40.0);
-                    ui.label(RichText::new(title.as_str()).size(17.0).strong().color(TEXT));
+                    ui.label(RichText::new(title.as_str()).size(17.0).strong().color(TEXT()));
                     if small_btn(ui, "×", 2) {
                         cancel = true;
                     }
                 });
                 ui.add_space(6.0);
                 egui::Frame::new()
-                    .fill(TRACK)
+                    .fill(TRACK())
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(Margin::same(12))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         let enabled = !self.pwd_busy;
                         if key == "webdav" {
-                            ui.label(RichText::new("连接名称（可选）").size(12.0).color(BODY));
+                            ui.label(RichText::new("连接名称（可选）").size(12.0).color(BODY()));
                             ui.add_enabled(
                                 enabled,
                                 egui::TextEdit::singleline(&mut self.pwd_name)
-                                    .hint_text(RichText::new("留空自动识别，如「坚果云」「家里的 NAS」").size(12.5).color(MUTED))
+                                    .hint_text(RichText::new("留空自动识别，如「坚果云」「家里的 NAS」").size(12.5).color(MUTED()))
                                     .desired_width(f32::INFINITY),
                             );
                             ui.add_space(2.0);
-                            ui.label(RichText::new("服务器地址").size(12.0).color(BODY));
+                            ui.label(RichText::new("服务器地址").size(12.0).color(BODY()));
                             ui.add_enabled(
                                 enabled,
                                 egui::TextEdit::singleline(&mut self.pwd_url)
-                                    .hint_text(RichText::new("https://dav.jianguoyun.com/dav/").size(12.5).color(MUTED))
+                                    .hint_text(RichText::new("https://dav.jianguoyun.com/dav/").size(12.5).color(MUTED()))
                                     .desired_width(f32::INFINITY),
                             );
                             ui.add_space(2.0);
-                            ui.label(RichText::new("用户名 / 邮箱").size(12.0).color(BODY));
+                            ui.label(RichText::new("用户名 / 邮箱").size(12.0).color(BODY()));
                             ui.add_enabled(
                                 enabled,
                                 egui::TextEdit::singleline(&mut self.pwd_user)
-                                    .hint_text(RichText::new("登录邮箱或用户名").size(12.5).color(MUTED))
+                                    .hint_text(RichText::new("登录邮箱或用户名").size(12.5).color(MUTED()))
                                     .desired_width(f32::INFINITY),
                             );
                             ui.add_space(2.0);
-                            ui.label(RichText::new("密码 / 应用密码").size(12.0).color(BODY));
+                            ui.label(RichText::new("密码 / 应用密码").size(12.0).color(BODY()));
                             let te = egui::TextEdit::singleline(&mut self.pwd_pass)
                                 .password(true)
-                                .hint_text(RichText::new("输入密码或应用密码").size(12.5).color(MUTED))
+                                .hint_text(RichText::new("输入密码或应用密码").size(12.5).color(MUTED()))
                                 .desired_width(f32::INFINITY);
                             let resp = ui.add_enabled(enabled, te);
                             if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -3771,19 +3771,19 @@ fn modals(&mut self, _ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut Vec<
                                     "蓝奏云账号（手机号 / 邮箱 / 用户名）"
                                 })
                                 .size(12.0)
-                                .color(BODY),
+                                .color(BODY()),
                             );
                             ui.add_enabled(
                                 enabled,
                                 egui::TextEdit::singleline(&mut self.pwd_user)
-                                    .hint_text(RichText::new("账号").size(12.5).color(MUTED))
+                                    .hint_text(RichText::new("账号").size(12.5).color(MUTED()))
                                     .desired_width(f32::INFINITY),
                             );
                             ui.add_space(2.0);
-                            ui.label(RichText::new("密码").size(12.0).color(BODY));
+                            ui.label(RichText::new("密码").size(12.0).color(BODY()));
                             let te = egui::TextEdit::singleline(&mut self.pwd_pass)
                                 .password(true)
-                                .hint_text(RichText::new("输入密码").size(12.5).color(MUTED))
+                                .hint_text(RichText::new("输入密码").size(12.5).color(MUTED()))
                                 .desired_width(f32::INFINITY);
                             let resp = ui.add_enabled(enabled, te);
                             if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -3914,8 +3914,8 @@ fn modals(&mut self, _ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut Vec<
             )
         };
         let frame = egui::Frame::new()
-            .fill(CARD)
-            .stroke(Stroke::new(1.0_f32, BORDER))
+            .fill(CARD())
+            .stroke(Stroke::new(1.0_f32, BORDER()))
             .corner_radius(CornerRadius::same(12))
             .inner_margin(Margin::same(16));
         egui::Window::new("移动到")
@@ -3926,22 +3926,22 @@ fn modals(&mut self, _ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut Vec<
             .show(ctx, |ui| {
                 ui.set_width((w - 32.0).max(200.0));
                 let extra = if n_entries > 2 { format!(" 等 {} 项", n_entries) } else { String::new() };
-                ui.label(RichText::new(format!("将 {}{} 移动到：", title, extra)).size(12.0).color(BODY));
+                ui.label(RichText::new(format!("将 {}{} 移动到：", title, extra)).size(12.0).color(BODY()));
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     let root_sel = trail.is_empty();
                     if ui
-                        .selectable_label(root_sel, RichText::new("我的网盘").size(12.5).color(if root_sel { ACCENT } else { BODY }))
+                        .selectable_label(root_sel, RichText::new("我的网盘").size(12.5).color(if root_sel { ACCENT() } else { BODY() }))
                         .clicked()
                         && !root_sel
                     {
                         goto = Some(Vec::new());
                     }
                     for (i, (_id, name)) in trail.iter().enumerate() {
-                        ui.label(RichText::new("/").size(12.5).color(MUTED));
+                        ui.label(RichText::new("/").size(12.5).color(MUTED()));
                         let last = i + 1 == trail.len();
                         if ui
-                            .selectable_label(last, RichText::new(shorten_chars(name, 16)).size(12.5).color(if last { ACCENT } else { BODY }))
+                            .selectable_label(last, RichText::new(shorten_chars(name, 16)).size(12.5).color(if last { ACCENT() } else { BODY() }))
                             .clicked()
                             && !last
                         {
@@ -3956,26 +3956,26 @@ fn modals(&mut self, _ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut Vec<
                 if busy {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(RichText::new("正在读取目录…").size(12.5).color(MUTED));
+                        ui.label(RichText::new("正在读取目录…").size(12.5).color(MUTED()));
                     });
                 } else if !err.is_empty() {
-                    ui.label(RichText::new(err.clone()).size(12.0).color(WARN));
+                    ui.label(RichText::new(err.clone()).size(12.0).color(WARN()));
                     if small_btn(ui, "重试", 0) {
                         retry = true;
                     }
                 } else if dirs.is_empty() {
-                    ui.label(RichText::new("当前目录没有子文件夹，可直接移动到此处").size(12.0).color(MUTED));
+                    ui.label(RichText::new("当前目录没有子文件夹，可直接移动到此处").size(12.0).color(MUTED()));
                 } else {
                     for dd in &dirs {
                         let blocked = self_ids.contains(&dd.id);
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(shorten_chars(&dd.name, 30)).size(12.5).color(if blocked { MUTED } else { TEXT }));
+                            ui.label(RichText::new(shorten_chars(&dd.name, 30)).size(12.5).color(if blocked { MUTED() } else { TEXT() }));
                             if !blocked && small_btn(ui, "进入", 0) {
                                 let mut t = trail.clone();
                                 t.push((dd.id.clone(), dd.name.clone()));
                                 goto = Some(t);
                             } else if blocked {
-                                pill(ui, "不可选", TRACK, MUTED);
+                                pill(ui, "不可选", TRACK(), MUTED());
                             }
                         });
                     }
@@ -3983,7 +3983,7 @@ fn modals(&mut self, _ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut Vec<
                 let cur_dir = trail.last().map(|t| t.0.clone()).unwrap_or_default();
                 let blocked_here = self_ids.contains(&cur_dir);
                 if blocked_here {
-                    ui.label(RichText::new("不能移动到所选文件夹自身或其子目录").size(11.5).color(WARN));
+                    ui.label(RichText::new("不能移动到所选文件夹自身或其子目录").size(11.5).color(WARN()));
                 }
                 ui.add_space(6.0);
                 let lbl = format!("移动到此处（{} 项）", n_entries);
@@ -4031,8 +4031,8 @@ fn modals(&mut self, _ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut Vec<
             (s.name.clone(), s.busy, s.err.clone(), s.url.clone(), s.pwd.clone(), s.period)
         };
         let frame = egui::Frame::new()
-            .fill(CARD)
-            .stroke(Stroke::new(1.0_f32, BORDER))
+            .fill(CARD())
+            .stroke(Stroke::new(1.0_f32, BORDER()))
             .corner_radius(CornerRadius::same(12))
             .inner_margin(Margin::same(16));
         egui::Window::new("分享")
@@ -4042,15 +4042,15 @@ fn modals(&mut self, _ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut Vec<
             .frame(frame)
             .show(ctx, |ui| {
                 ui.set_width((w - 32.0).max(200.0));
-                ui.label(RichText::new(format!("分享「{}」", shorten_chars(&name, 24))).size(13.0).strong().color(TEXT));
+                ui.label(RichText::new(format!("分享「{}」", shorten_chars(&name, 24))).size(13.0).strong().color(TEXT()));
                 ui.add_space(6.0);
                 if busy {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(RichText::new("正在创建分享链接，请稍候…").size(12.0).color(BODY));
+                        ui.label(RichText::new("正在创建分享链接，请稍候…").size(12.0).color(BODY()));
                     });
                 } else if !err.is_empty() {
-                    ui.label(RichText::new(err.clone()).size(12.0).color(WARN));
+                    ui.label(RichText::new(err.clone()).size(12.0).color(WARN()));
                     let btns: Vec<(&str, u8)> = vec![("重试", 0), ("关闭", 2)];
                     if let Some(i) = btn_row(ui, ui.available_width(), &btns) {
                         if i == 0 {
@@ -4060,14 +4060,14 @@ fn modals(&mut self, _ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut Vec<
                         }
                     }
                 } else {
-                    ui.label(RichText::new("分享链接：").size(11.5).color(MUTED));
+                    ui.label(RichText::new("分享链接：").size(11.5).color(MUTED()));
                     let mut link_buf = url.clone();
                     ui.add(egui::TextEdit::singleline(&mut link_buf).desired_width(f32::INFINITY).interactive(false));
                     ui.add_space(4.0);
                     if pwd.is_empty() {
-                        ui.label(RichText::new("无需提取码").size(12.0).color(OK));
+                        ui.label(RichText::new("无需提取码").size(12.0).color(OK()));
                     } else {
-                        ui.label(RichText::new(format!("提取码：{}", pwd)).size(12.0).color(TEXT));
+                        ui.label(RichText::new(format!("提取码：{}", pwd)).size(12.0).color(TEXT()));
                     }
                     ui.label(
                         RichText::new(if period == 0 {
@@ -4076,7 +4076,7 @@ fn modals(&mut self, _ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut Vec<
                             format!("· 有效期 {} 天", period)
                         })
                         .size(11.5)
-                        .color(MUTED),
+                        .color(MUTED()),
                     );
                     ui.add_space(8.0);
                     let btns: Vec<(&str, u8)> = vec![("复制分享链接", 1), ("关闭", 2)];
@@ -4116,14 +4116,14 @@ fn modals(&mut self, _ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut Vec<
 /// 带描边的卡片（对应桌面端账号卡片：失效用 warn 色、编辑 / 等待登录用 accent 色）
 fn card_stroke(ui: &mut egui::Ui, warn: bool, accent: bool, add: impl FnOnce(&mut egui::Ui)) {
     let (w, color) = if accent {
-        (1.5_f32, ACCENT)
+        (1.5_f32, ACCENT())
     } else if warn {
-        (1.0_f32, WARN)
+        (1.0_f32, WARN())
     } else {
-        (1.0_f32, BORDER)
+        (1.0_f32, BORDER())
     };
     egui::Frame::new()
-        .fill(CARD)
+        .fill(CARD())
         .stroke(Stroke::new(w, color))
         .corner_radius(CornerRadius::same(14))
         .inner_margin(Margin::same(14))
@@ -4135,8 +4135,8 @@ fn card_stroke(ui: &mut egui::Ui, warn: bool, accent: bool, add: impl FnOnce(&mu
 
 fn info_row(ui: &mut egui::Ui, label: &str, value: &str) {
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(label).size(12.0).color(MUTED));
-        ui.label(RichText::new(value).size(12.0).color(TEXT));
+        ui.label(RichText::new(label).size(12.0).color(MUTED()));
+        ui.label(RichText::new(value).size(12.0).color(TEXT()));
     });
 }
 

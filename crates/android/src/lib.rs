@@ -14,6 +14,8 @@ pub const VERSION: &str = armory_core::VERSION;
 pub mod ui;
 
 mod local;
+mod settings;
+mod theme;
 mod yunx;
 
 pub use local::LocalUi;
@@ -37,9 +39,20 @@ pub use share::{init as init_share, poll_shared_text, store_shared_text, take_sh
 pub use sys::{
     copy_text, install_apk, list_installed_apps_json, open_app, open_app_info, open_file_uri, open_url,
     pick_files_open, pick_files_running, pick_files_take, publish_preview_uri, publish_to_downloads,
-    publish_to_downloads_uri, uninstall_app, wakelock_acquire, wakelock_release, web_login_close,
-    web_login_cookies, web_login_open, web_login_running, web_login_script_raw,
+    publish_to_downloads_uri, set_light_status_bar, system_is_dark, uninstall_app, wakelock_acquire,
+    wakelock_release, web_login_close, web_login_cookies, web_login_open, web_login_running,
+    web_login_script_raw,
 };
+
+/// 系统深色模式（非 Android 目标固定返回 false）
+#[cfg(not(target_os = "android"))]
+pub fn system_is_dark() -> bool {
+    false
+}
+
+/// 设置状态栏图标明暗（非 Android 目标无操作）
+#[cfg(not(target_os = "android"))]
+pub fn set_light_status_bar(_light: bool) {}
 
 /// 本机软件：列出设备上已安装的可启动应用（非 Android 目标返回空列表，方便宿主机预览）
 #[cfg(target_os = "android")]
