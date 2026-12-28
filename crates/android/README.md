@@ -12,9 +12,9 @@
   - 我的：已安装列表（可复制完整路径、移除记录）、收藏、GitHub 星标 / 仓库（未登录时提示，与桌面端一致）
 - **YunX 工作区**（`src/yunx.rs`）：
   - 解析下载：粘贴分享文本或直链，解析 B 站 / 抖音 / 快手 / 小红书 / 微博 / AcFun / Pixiv 视频与图文、GitHub / 直链、网盘分享；我的收藏（解析 / 打开 / 删除）
-  - 云盘账号：9 个云盘平台账号卡片（夸克 / UC / 百度 / 123 / 115 / 迅雷 / 移动 / 蓝奏 / 光鸭），支持网页登录（内嵌 `WebLoginActivity` WebView 自动抓 Cookie）、账号密码登录（123 / 蓝奏）、手动 Cookie；多账号、设为主账号、改名、退出、空间容量与登录态校验
-  - 视频账号：B 站 / 小红书 / Pixiv Cookie 配置与网页登录
-  - 网盘浏览：目录进出与面包屑、新建文件夹、重命名、移动到、分享、删除、多选批量下载 / 删除 / 移动、排序（名称 / 大小升序降序）、复制名称
+  - 云盘账号：13 个云盘平台账号卡片（夸克 / UC / 百度 / 阿里云盘 / 天翼 / 城通 / 123 / 115 / 迅雷 / 移动 / 蓝奏 / 光鸭 / WebDAV），支持网页登录（内嵌 `WebLoginActivity` WebView 自动抓 Cookie）、账号密码登录（123 / 蓝奏 / 城通 / WebDAV）、手动 Cookie / 手动凭证（与桌面端一致，暂时隐藏入口）；多账号、主账号 / 子账号、改名、退出、多账号「并列展开」独立卡片、空间容量与登录态校验
+  - 视频账号：B 站 / 小红书 / Pixiv 与云盘账号共用卡片与登录流程（网页登录自动获取 Cookie）
+  - 网盘浏览：目录进出与面包屑、当前目录搜索筛选（匹配数 / 清除）、新建文件夹、重命名、移动到、分享、删除、多选批量下载 / 删除 / 移动、排序（名称 / 大小升序降序）、复制名称；文件预览（系统默认程序打开，与桌面端同源 `drive::preview_kind` / `drive_preview_fetch`）；上传文件（`FilePickerActivity` 系统文件选择器多选 → 后台 `drive::drive_upload` 队列，面板显示进度 / 速度 / 取消，完成后自动刷新）
   - 分享浏览：公开分享匿名列目录（未登录仅可浏览；下载直链与转存需登录）、转存到我的网盘、分享内下载
   - 所有下载任务统一进入底部「任务日志」：进度 / 速度、取消 / 移除，完成后发布到公共目录
 - **分享接收**：系统分享面板（文本 / 链接）与「打开方式」直达，冷启动和热启动（`singleTask` + `onNewIntent`）都能自动解析并跳到 YunX 解析下载
@@ -31,9 +31,10 @@
 - `src/yunx.rs`：YunX 工作区（解析下载 / 收藏 / 云盘账号 / 网盘浏览 / 分享浏览 / 弹窗与下载构造）
 - `src/android.rs`：`#[no_mangle] android_main`，仅 `target_os = "android"` 编译
 - `src/share.rs`：JNI 读取 `ACTION_SEND` / `ACTION_VIEW`，轮询热启动 Intent
-- `src/sys.rs`：JNI 封装 WakeLock、MediaStore 公共下载目录发布、打开链接 / 复制文本、WebView 登录桥接
+- `src/sys.rs`：JNI 封装 WakeLock、MediaStore 公共下载目录发布（含预览缓存 `Download/Armory/Preview`）、打开链接 / 打开 content:// 文件 / 复制文本、WebView 登录桥接、系统文件选择器桥接
 - `java/com/luoronghui/armory/MainActivity.java`：继承 `NativeActivity`，`onNewIntent` 时 `setIntent`
 - `java/com/luoronghui/armory/WebLoginActivity.java`：网页登录用的 WebView 窗口（捕获 Cookie / localStorage 脚本）
+- `java/com/luoronghui/armory/FilePickerActivity.java`：网盘上传用的系统文件选择器（ACTION_OPEN_DOCUMENT 多选 → 拷贝到应用缓存 `upload_pick/` → 回传路径）
 - `AndroidManifest.xml` / `res/`：清单、图标、权限（INTERNET / WAKE_LOCK）
 - `build-apk.ps1`：一条命令完成交叉编译 → javac+d8 → aapt2 → zip → zipalign → apksigner
 - `examples/preview.rs`：Windows 上以 390×844 窗口预览移动端界面
@@ -70,4 +71,4 @@ adb shell am start -n com.luoronghui.armory/com.luoronghui.armory.MainActivity
 adb shell am start -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT "https://www.bilibili.com/video/BV1xx411c7mD" -n com.luoronghui.armory/com.luoronghui.armory.MainActivity
 ```
 
-已在本机 `Medium_Phone_API_36.1`（x86_64）模拟器上跑通：冷/热启动分享自动解析；B 站视频解析并下载、直链下载，完成后出现在公共目录 `Download/Armory/`；限速下载时 `dumpsys power` 可见 `PARTIAL_WAKE_LOCK 'Armory:download'`，结束自动释放；Komi Store 发现 / 搜索 / 详情 / 推荐 APK 下载与安装器调起、已安装记录；YunX 解析下载（视频 / 直链 / 夸克分享列目录与子目录）、收藏、手动 Cookie 保存与退出、账号详情与账号密码弹窗、网页登录窗口（`WebLoginActivity`）打开与取消、网盘浏览与错误重试、任务日志长标题省略。
+已在本机 `Medium_Phone_API_36.1`（x86_64）模拟器上跑通：冷/热启动分享自动解析；B 站视频解析并下载、直链下载，完成后出现在公共目录 `Download/Armory/`；限速下载时 `dumpsys power` 可见 `PARTIAL_WAKE_LOCK 'Armory:download'`，结束自动释放；Komi Store 发现 / 搜索 / 详情 / 推荐 APK 下载与安装器调起、已安装记录；YunX 解析下载（视频 / 直链 / 夸克分享列目录与子目录）、收藏、账号保存与退出、账号详情与账号密码弹窗、网页登录窗口（`WebLoginActivity`）打开与取消、网盘浏览与错误重试、任务日志长标题省略；主线 v1.23.0 对齐项：统一云盘 / 视频账号卡片与精简文案、WebDAV 四字段连接弹窗与账号详情服务器地址、多账号并列展开卡片、网盘当前目录搜索筛选、文件预览（系统默认程序）、系统文件选择器上传与上传进度面板（均在本地临时 WebDAV 服务上端到端验证）。

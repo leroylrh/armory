@@ -32,9 +32,17 @@ pub use share::{init as init_share, poll_shared_text, store_shared_text, take_sh
 
 #[cfg(target_os = "android")]
 pub use sys::{
-    copy_text, install_apk, open_url, publish_to_downloads, publish_to_downloads_uri, wakelock_acquire,
-    wakelock_release, web_login_close, web_login_cookies, web_login_open, web_login_running, web_login_script_raw,
+    copy_text, install_apk, open_file_uri, open_url, pick_files_open, pick_files_running, pick_files_take,
+    publish_preview_uri, publish_to_downloads, publish_to_downloads_uri, wakelock_acquire, wakelock_release,
+    web_login_close, web_login_cookies, web_login_open, web_login_running, web_login_script_raw,
 };
+
+/// 打开预览文件：把已下载的缓存文件发布到 MediaStore 后交给系统默认程序打开
+#[cfg(target_os = "android")]
+pub fn open_preview_file(path: &std::path::Path, name: &str) -> Result<(), String> {
+    let (_label, uri) = publish_preview_uri(path, name)?;
+    open_file_uri(&uri, crate::sys::mime_of_public(name))
+}
 
 /// 桌面预览等非 Android 目标：没有系统分享 Intent
 #[cfg(not(target_os = "android"))]
@@ -100,3 +108,33 @@ pub fn web_login_cookies(_urls: &[String]) -> String {
 
 #[cfg(not(target_os = "android"))]
 pub fn web_login_close() {}
+
+#[cfg(not(target_os = "android"))]
+pub fn pick_files_open() -> Result<(), String> {
+    Err("仅 Android 支持系统文件选择器".into())
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn pick_files_running() -> bool {
+    false
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn pick_files_take() -> Result<Vec<String>, String> {
+    Ok(Vec::new())
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn open_preview_file(_path: &std::path::Path, _name: &str) -> Result<(), String> {
+    Err("仅 Android 支持系统默认程序预览".into())
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn publish_preview_uri(_src: &std::path::Path, _name: &str) -> Result<(String, String), String> {
+    Err("仅 Android 支持预览文件发布".into())
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn open_file_uri(_uri: &str, _mime: &str) -> Result<(), String> {
+    Err("仅 Android 支持打开文件".into())
+}

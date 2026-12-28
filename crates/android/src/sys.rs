@@ -130,11 +130,41 @@ pub fn publish_to_downloads_uri(src: &Path, display_name: &str) -> Result<(Strin
     let vm = unsafe { JavaVM::from_raw(vm_ptr as *mut RawJavaVM) }.map_err(|e| format!("JavaVM: {}", e))?;
     let mut env = vm.attach_current_thread().map_err(|e| format!("attach: {}", e))?;
     let activity = unsafe { JObject::from_raw(act as jobject) };
-    let res = publish_inner(&mut env, &activity, src, display_name);
+    let res = publish_inner(&mut env, &activity, src, display_name, "Download/Armory", None);
     if res.is_err() && env.exception_check().unwrap_or(false) {
         let _ = env.exception_clear();
     }
     res.map_err(|e| format!("保存到系统下载目录失败: {}", e))
+}
+
+/// 把预览缓存文件发布到系统下载目录下的隐藏缓存子目录，返回 content:// URI（用于 ACTION_VIEW 预览）
+pub fn publish_preview_uri(src: &Path, display_name: &str) -> Result<(String, String), String> {
+    let (vm_ptr, act) = share::target().ok_or_else(|| "未初始化 Android 环境".to_string())?;
+    let vm = unsafe { JavaVM::from_raw(vm_ptr as *mut RawJavaVM) }.map_err(|e| format!("JavaVM: {}", e))?;
+    let mut env = vm.attach_current_thread().map_err(|e| format!("attach: {}", e))?;
+    let activity = unsafe { JObject::from_raw(act as jobject) };
+    let res = publish_inner(&mut env, &activity, src, display_name, "Download/Armory/Preview", None);
+    if res.is_err() && env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+    res.map_err(|e| format!("保存预览文件失败: {}", e))
+}
+
+/// 用系统默认程序打开 content:// URI（预览图片 / 视频 / 文档等）
+pub fn open_file_uri(uri: &str, mime: &str) -> Result<(), String> {
+    let (vm_ptr, act) = share::target().ok_or_else(|| "未初始化 Android 环境".to_string())?;
+    let vm = unsafe { JavaVM::from_raw(vm_ptr as *mut RawJavaVM) }.map_err(|e| format!("JavaVM: {}", e))?;
+    let mut env = vm.attach_current_thread().map_err(|e| format!("attach: {}", e))?;
+    let activity = unsafe { JObject::from_raw(act as jobject) };
+    let res = open_uri_inner(&mut env, &activity, uri, mime);
+    if let Err(e) = res {
+        let ex = take_exception_text(&mut env);
+        return Err(match ex {
+            Some(t) if !t.is_empty() => format!("打开预览失败：{}", t),
+            _ => format!("打开预览失败：{}", e),
+        });
+    }
+    Ok(())
 }
 
 /// 拷贝文本到系统剪贴板
@@ -246,8 +276,14 @@ pub fn install_apk(uri: &str, display_name: &str) -> Result<(), String> {
 }
 
 fn install_inner(env: &mut jni::JNIEnv<'_>, activity: &JObject<'_>, uri: &str, display_name: &str) -> jni::errors::Result<()> {
-    let uri_str = env.new_string(uri)?;
     let label = env.new_string(display_name)?;
+    let res = open_uri_inner(env, activity, uri, "application/vnd.android.package-archive");
+    let _ = env.delete_local_ref(label);
+    res
+}
+
+fn open_uri_inner(env: &mut jni::JNIEnv<'_>, activity: &JObject<'_>, uri: &str, mime_type: &str) -> jni::errors::Result<()> {
+    let uri_str = env.new_string(uri)?;
     let parsed = env
         .call_static_method(
             "android/net/Uri",
@@ -258,7 +294,7 @@ fn install_inner(env: &mut jni::JNIEnv<'_>, activity: &JObject<'_>, uri: &str, d
         .l()?;
     let _ = env.delete_local_ref(uri_str);
     let action = env.new_string("android.intent.action.VIEW")?;
-    let mime = env.new_string("application/vnd.android.package-archive")?;
+    let mime = env.new_string(mime_type)?;
     let intent = env.new_object("android/content/Intent", "()V", &[])?;
     env.call_method(
         &intent,
@@ -288,7 +324,6 @@ fn install_inner(env: &mut jni::JNIEnv<'_>, activity: &JObject<'_>, uri: &str, d
         "(Landroid/content/Intent;)V",
         &[(&intent).into()],
     )?;
-    let _ = env.delete_local_ref(label);
     let _ = env.delete_local_ref(parsed);
     let _ = env.delete_local_ref(action);
     let _ = env.delete_local_ref(mime);
@@ -325,6 +360,8 @@ fn publish_inner(
     activity: &JObject<'_>,
     src: &Path,
     display_name: &str,
+    rel_path: &str,
+    mime_override: Option<&str>,
 ) -> jni::errors::Result<(String, String)> {
     // 不同系统版本 Downloads 集合对文件名列的严格校验不同：
     // 先按文档用 display_name，若被拒（如 Android 16 要求 _display_name）再回退重试
@@ -333,8 +370,8 @@ fn publish_inner(
     for name_col in ["display_name", "_display_name"] {
         let cv = env.new_object("android/content/ContentValues", "()V", &[])?;
         put_str(env, &cv, name_col, display_name)?;
-        put_str(env, &cv, "mime_type", mime_of(display_name))?;
-        put_str(env, &cv, "relative_path", "Download/Armory")?;
+        put_str(env, &cv, "mime_type", mime_override.unwrap_or_else(|| mime_of(display_name)))?;
+        put_str(env, &cv, "relative_path", rel_path)?;
         put_int(env, &cv, "is_pending", 1)?;
         let resolver = env.call_method(
             activity,
@@ -461,7 +498,7 @@ fn publish_inner(
     let _ = env.delete_local_ref(cv2);
     let _ = env.delete_local_ref(resolver);
     let _ = env.delete_local_ref(uri);
-    Ok((format!("Download/Armory/{}", display_name), uri_text))
+    Ok((format!("{}/{}", rel_path, display_name), uri_text))
 }
 
 fn put_str(env: &mut jni::JNIEnv<'_>, cv: &JObject<'_>, key: &str, val: &str) -> jni::errors::Result<()> {
@@ -505,8 +542,14 @@ fn mime_of(name: &str) -> &'static str {
         "pdf" => "application/pdf",
         "zip" => "application/zip",
         "apk" => "application/vnd.android.package-archive",
+        "txt" | "md" | "json" | "log" | "csv" => "text/plain",
         _ => "application/octet-stream",
     }
+}
+
+/// 供 lib.rs 打开预览时查询 MIME
+pub(crate) fn mime_of_public(name: &str) -> &'static str {
+    mime_of(name)
 }
 // ---------------------------------------------------------------------------
 // 云盘 / 视频账号「网页登录」：WebLoginActivity（内嵌 WebView）与 CookieManager
@@ -681,4 +724,119 @@ pub fn web_login_close() {
         Ok(())
     })();
     let _ = env.exception_clear();
+}
+
+// ---------------------------------------------------------------------------
+// 网盘上传：系统文件选择器 FilePickerActivity
+// ---------------------------------------------------------------------------
+
+static FILEPICKER_CLS: Mutex<Option<GlobalRef>> = Mutex::new(None);
+
+fn filepicker_class<'a>(env: &mut jni::JNIEnv<'a>) -> jni::errors::Result<jni::objects::JClass<'a>> {
+    if let Some(g) = FILEPICKER_CLS.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        return Ok(unsafe { jni::objects::JClass::from_raw(g.as_obj().as_raw() as jni::sys::jclass) });
+    }
+    let Some((_vm, act)) = share::target() else {
+        return Err(jni::errors::Error::NullPtr("activity"));
+    };
+    let activity = unsafe { JObject::from_raw(act as jobject) };
+    let loader = env
+        .call_method(&activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?
+        .l()?;
+    let cname = env.new_string("com.luoronghui.armory.FilePickerActivity")?;
+    let cls = env
+        .call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[(&cname).into()])?
+        .l()?;
+    let _ = env.delete_local_ref(cname);
+    let _ = env.delete_local_ref(loader);
+    let g = env.new_global_ref(&cls)?;
+    let raw = g.as_obj().as_raw() as jni::sys::jclass;
+    *FILEPICKER_CLS.lock().unwrap_or_else(|e| e.into_inner()) = Some(g);
+    Ok(unsafe { jni::objects::JClass::from_raw(raw) })
+}
+
+/// 打开系统文件选择器（多选，选择后拷贝到应用缓存目录 upload_pick/）
+pub fn pick_files_open() -> Result<(), String> {
+    let (vm_ptr, act) = share::target().ok_or_else(|| "未初始化 Android 环境".to_string())?;
+    let vm = unsafe { JavaVM::from_raw(vm_ptr as *mut RawJavaVM) }.map_err(|e| format!("JavaVM: {}", e))?;
+    let mut env = vm.attach_current_thread().map_err(|e| format!("attach: {}", e))?;
+    let activity = unsafe { JObject::from_raw(act as jobject) };
+    let res: jni::errors::Result<()> = (|| {
+        let _cls = filepicker_class(&mut env)?;
+        let intent = env.new_object("android/content/Intent", "()V", &[])?;
+        let cls_name = env.new_string("com.luoronghui.armory.FilePickerActivity")?;
+        env.call_method(
+            &intent,
+            "setClassName",
+            "(Landroid/content/Context;Ljava/lang/String;)Landroid/content/Intent;",
+            &[(&activity).into(), (&cls_name).into()],
+        )?;
+        env.call_method(activity, "startActivity", "(Landroid/content/Intent;)V", &[(&intent).into()])?;
+        let _ = env.delete_local_ref(intent);
+        let _ = env.delete_local_ref(cls_name);
+        Ok(())
+    })();
+    if let Err(e) = res {
+        let ex = take_exception_text(&mut env);
+        return Err(match ex {
+            Some(t) if !t.is_empty() => format!("打开文件选择器失败：{}", t),
+            _ => format!("打开文件选择器失败：{}", e),
+        });
+    }
+    Ok(())
+}
+
+/// 文件选择器是否仍在进行
+pub fn pick_files_running() -> bool {
+    let Some((vm_ptr, _)) = share::target() else { return false; };
+    let Ok(vm) = (unsafe { JavaVM::from_raw(vm_ptr as *mut RawJavaVM) }) else { return false; };
+    let Ok(mut env) = vm.attach_current_thread() else { return false; };
+    let res: jni::errors::Result<bool> = (|| {
+        let cls = filepicker_class(&mut env)?;
+        let v = env.get_static_field(&cls, "picking", "Z")?;
+        Ok(v.z()?)
+    })();
+    if res.is_err() {
+        let _ = env.exception_clear();
+    }
+    res.unwrap_or(false)
+}
+
+fn filepicker_static_string(env: &mut jni::JNIEnv<'_>, cls: &jni::objects::JClass<'_>, field: &str) -> String {
+    let res: jni::errors::Result<String> = (|| {
+        let v = env.get_static_field(cls, field, "Ljava/lang/String;")?.l()?;
+        if v.is_null() {
+            return Ok(String::new());
+        }
+        let js = unsafe { JString::from_raw(v.into_raw()) };
+        let s = env.get_string(&js)?.to_string_lossy().into_owned();
+        let _ = env.delete_local_ref(js);
+        Ok(s)
+    })();
+    if res.is_err() {
+        let _ = env.exception_clear();
+    }
+    res.unwrap_or_default()
+}
+
+/// 读取文件选择结果：返回选中的本地缓存文件路径；取消返回空列表；出错返回 Err
+pub fn pick_files_take() -> Result<Vec<String>, String> {
+    let Some((vm_ptr, _)) = share::target() else { return Err("未初始化 Android 环境".into()); };
+    let Ok(vm) = (unsafe { JavaVM::from_raw(vm_ptr as *mut RawJavaVM) }) else {
+        return Err("JavaVM 初始化失败".into());
+    };
+    let Ok(mut env) = vm.attach_current_thread() else {
+        return Err("JNI attach 失败".into());
+    };
+    let (picked, error) = (|| -> jni::errors::Result<(String, String)> {
+        let cls = filepicker_class(&mut env)?;
+        let p = filepicker_static_string(&mut env, &cls, "picked");
+        let e = filepicker_static_string(&mut env, &cls, "error");
+        Ok((p, e))
+    })()
+    .unwrap_or_default();
+    if !error.trim().is_empty() {
+        return Err(error);
+    }
+    Ok(picked.lines().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
 }

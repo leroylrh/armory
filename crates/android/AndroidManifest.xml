@@ -57,6 +57,15 @@
             android:exported="false"
             android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|density|uiMode"
             android:windowSoftInputMode="adjustResize" />
+
+        <!-- 网盘上传：系统文件选择器（拷贝到应用缓存后回传路径） -->
+        <activity
+            android:name="com.luoronghui.armory.FilePickerActivity"
+            android:label="选择文件"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|density|uiMode"
+            android:windowSoftInputMode="adjustResize" />
     </application>
 
 </manifest>
