@@ -153,6 +153,7 @@ fn main() -> eframe::Result<()> {
             .with_title("藏器 · Armory")
             .with_inner_size([1380.0, 880.0])
             .with_min_inner_size([1080.0, 700.0])
+            .with_drag_and_drop(true)
             .with_icon(Arc::new(egui::IconData {
                 rgba: ui::ICON_RGBA.to_vec(),
                 width: 256,

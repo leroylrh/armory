@@ -28,6 +28,10 @@ pub enum Platform {
     Pan139,
     Xunlei,
     Guangya,
+    Aliyun,
+    Tianyi,
+    Chengtong,
+    Webdav,
     Magnet,
     Video,
     Unknown,
@@ -47,6 +51,10 @@ impl Platform {
             Platform::Pan139 => "移动云盘",
             Platform::Xunlei => "迅雷云盘",
             Platform::Guangya => "光鸭云盘",
+            Platform::Aliyun => "阿里云盘",
+            Platform::Tianyi => "天翼云盘",
+            Platform::Chengtong => "城通网盘",
+            Platform::Webdav => "WebDAV",
             Platform::Magnet => "磁力 / BT",
             Platform::Video => "视频平台",
             Platform::Unknown => "未知链接",
@@ -130,6 +138,12 @@ pub fn detect(text: &str) -> Parsed {
         Platform::Xunlei
     } else if host.contains("guangyapan") || host.contains("gy.cn") {
         Platform::Guangya
+    } else if host.contains("alipan.com") || host.contains("aliyundrive.com") {
+        Platform::Aliyun
+    } else if host.contains("cloud.189.cn") || host.contains("189.cn") {
+        Platform::Tianyi
+    } else if host.contains("ctfile.com") || host.contains("ctfile.net") || host.contains("ctcontents.com") {
+        Platform::Chengtong
     } else if host.contains("bilibili.com")
         || host.contains("b23.tv")
         || host.contains("bili2233.cn")
@@ -200,6 +214,27 @@ pub fn account_platforms() -> Vec<AccountPlatform> {
             hint: "手动兜底：F12 → Network → 刷新页面 → 点任意 pan.baidu.com 请求 → 复制 Cookie 整行（需含 BDUSS）",
         },
         AccountPlatform {
+            key: "aliyun",
+            label: "阿里云盘",
+            web: "https://www.alipan.com/",
+            embed: false,
+            hint: "手动兜底：F12 → Application → Local Storage → www.alipan.com → 复制 token 的整段 JSON（需含 refresh_token）",
+        },
+        AccountPlatform {
+            key: "tianyi",
+            label: "天翼云盘",
+            web: "https://cloud.189.cn/web/login.html",
+            embed: false,
+            hint: "手动兜底：F12 → Network → 刷新页面 → 点任意 cloud.189.cn 请求 → 复制 Cookie 整行（需含 COOKIE_LOGIN_USER）",
+        },
+        AccountPlatform {
+            key: "chengtong",
+            label: "城通网盘",
+            web: "https://www.ctfile.com/",
+            embed: false,
+            hint: "点「去登录」可用城通网盘注册邮箱和密码自动换取开放接口 session token（约 3 天有效，自动保存）；手动兜底：登录城通官网后打开「开放接口登录密钥管理」页面，生成并复制 session token 粘贴到下方即可",
+        },
+        AccountPlatform {
             key: "123",
             label: "123 云盘",
             web: "https://www.123pan.com/",
@@ -239,7 +274,14 @@ pub fn account_platforms() -> Vec<AccountPlatform> {
             label: "光鸭云盘",
             web: "https://www.guangyapan.com/",
             embed: false,
-            hint: "F12 → Network → 刷新页面 → 点任意光鸭请求 → 复制 Cookie 整行",
+            hint: "网页登录会自动读取光鸭云盘网页端登录凭据并保存（无需手动抓包）；手动兜底：粘贴光鸭云盘账号 JSON，格式 {\"access_token\":\"…\",\"refresh_token\":\"…\"}（可选 device_id，32 位十六进制）；程序会自动刷新令牌并回写",
+        },
+        AccountPlatform {
+            key: "webdav",
+            label: "WebDAV（坚果云/绿联）",
+            web: "https://www.jianguoyun.com/",
+            embed: false,
+            hint: "WebDAV 是一种协议，没有统一的网站登录页，无法通过网页登录自动获取 Cookie；请填写 WebDAV 配置 JSON：{\"url\":\"https://dav.jianguoyun.com/dav/\",\"username\":\"登录邮箱\",\"password\":\"应用密码\"}。支持坚果云、Nextcloud、Alist、群晖与绿联 NAS（绿联 NAS：控制面板 → 文件服务 → WebDAV 启用，局域网 http://NAS_IP:5005 或 https://NAS_IP:5006）",
         },
     ]
 }
@@ -978,6 +1020,9 @@ pub fn clipboard_candidate(text: &str) -> Option<Parsed> {
             | Platform::Pan139
             | Platform::Xunlei
             | Platform::Guangya
+            | Platform::Aliyun
+            | Platform::Tianyi
+            | Platform::Chengtong
             | Platform::GitHub
             | Platform::Video
     );
@@ -1001,6 +1046,9 @@ pub fn clipboard_short_name(p: &Platform) -> &'static str {
         Pan139 => "139",
         Xunlei => "迅雷",
         Guangya => "光鸭",
+        Aliyun => "阿里云盘",
+        Tianyi => "天翼云盘",
+        Chengtong => "城通网盘",
         GitHub => "GitHub",
         Video => "视频",
         other => other.label(),
@@ -1034,6 +1082,9 @@ pub fn clipboard_badge(p: &Platform) -> &'static str {
         Pan139 => "139",
         Xunlei => "迅",
         Guangya => "光",
+        Aliyun => "阿",
+        Tianyi => "天",
+        Chengtong => "城",
         GitHub => "GH",
         Video => "视",
         _ => "链",

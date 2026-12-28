@@ -224,6 +224,81 @@ pub fn pick_file(_initial: Option<&std::path::Path>, _title: &str) -> Option<Pat
     None
 }
 
+/// 打开 Windows 现代「选择文件」对话框（支持多选，网盘上传用）；取消返回空列表
+#[cfg(windows)]
+pub fn pick_files(initial: Option<&std::path::Path>, title: &str) -> Vec<PathBuf> {
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
+    unsafe {
+        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let need_uninit = hr.is_ok();
+        let out = pick_files_com(initial, title);
+        if need_uninit {
+            CoUninitialize();
+        }
+        out
+    }
+}
+
+#[cfg(windows)]
+unsafe fn pick_files_com(initial: Option<&std::path::Path>, title: &str) -> Vec<PathBuf> {
+    use std::ffi::{c_void, OsString};
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, IBindCtx, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, IFileOpenDialog, IShellItem, IShellItemArray, SHCreateItemFromParsingName, FOS_ALLOWMULTISELECT,
+        FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PATHMUSTEXIST, SIGDN_FILESYSPATH,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+    let mut out: Vec<PathBuf> = Vec::new();
+    let Ok(dialog) = CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) else {
+        return out;
+    };
+    if let Ok(opts) = dialog.GetOptions() {
+        let _ = dialog.SetOptions(
+            opts | FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR,
+        );
+    }
+    let title_w: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    let _ = dialog.SetTitle(PCWSTR(title_w.as_ptr()));
+    if let Some(dir) = initial {
+        if dir.exists() {
+            let w: Vec<u16> = dir.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+            if let Ok(item) =
+                SHCreateItemFromParsingName::<PCWSTR, Option<&IBindCtx>, IShellItem>(PCWSTR(w.as_ptr()), None)
+            {
+                let _ = dialog.SetFolder(&item);
+            }
+        }
+    }
+    if dialog.Show(GetForegroundWindow()).is_err() {
+        return out;
+    }
+    let Ok(arr) = dialog.GetResults() else {
+        return out;
+    };
+    let arr: IShellItemArray = arr;
+    let n = arr.GetCount().unwrap_or(0);
+    for i in 0..n {
+        if let Ok(item) = arr.GetItemAt(i) {
+            if let Ok(name) = item.GetDisplayName(SIGDN_FILESYSPATH) {
+                let wide = name.as_wide();
+                if !wide.is_empty() {
+                    out.push(PathBuf::from(OsString::from_wide(wide)));
+                }
+                CoTaskMemFree(Some(name.0 as *const c_void));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(not(windows))]
+pub fn pick_files(_initial: Option<&std::path::Path>, _title: &str) -> Vec<PathBuf> {
+    Vec::new()
+}
+
 pub fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
