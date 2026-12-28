@@ -10142,7 +10142,7 @@ impl App {
                 pill(ui, "正在刷新账号信息…", pal.sky_bg, pal.sky);
             }
             ui.label(reg(
-                "每个平台可登录多个账号；主账号用于列目录 / 转存 / 下载 / 解析",
+                "每个平台可登录多个账号；主账号用于列目录 / 转存 / 下载 / 解析；多账号可切换为并列独立展示",
                 11.5,
                 pal.muted,
             ));
@@ -10164,6 +10164,9 @@ impl App {
         let mut web_start: Option<String> = None;
         let mut drive_open: Option<String> = None;
         let mut modal_open: Option<String> = None;
+        let mut modal_account: Option<String> = None;
+        let mut split_toggle: Option<(String, bool)> = None;
+        let mut enter_account: Option<(String, String)> = None;
         let mut login_open: Option<String> = None;
         let mut web_cancel = false;
         let mut cancel = false;
@@ -10187,6 +10190,174 @@ impl App {
                 let info = primary.as_ref().and_then(|a| self.pan_infos.get(&a.id).cloned());
                 let invalid = info.as_ref().and_then(|i| i.valid) == Some(false);
                 let pan_logo = self.pan_logos.get(p.key).cloned();
+                let side_by_side = accounts.len() > 1
+                    && self.pan_login.side_by_side(p.key)
+                    && !editing
+                    && !web_active;
+                if side_by_side {
+                    let primary_id = self.pan_login.primary_id(p.key);
+                    for a in &accounts {
+                        let is_primary = a.id == primary_id;
+                        let ainfo = self.pan_infos.get(&a.id).cloned();
+                        let ainvalid = ainfo.as_ref().and_then(|i| i.valid) == Some(false);
+                        let mut card_hover = false;
+                        let card_frame = egui::Frame::new()
+                            .fill(pal.panel)
+                            .stroke(Stroke::new(
+                                1.0,
+                                if ainvalid { pal.warn } else { pal.border },
+                            ))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::same(12))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    let left = ui
+                                        .horizontal(|ui| {
+                                            let (chip_slot, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
+                                            let gap = ui.spacing().item_spacing.x;
+                                            let (reserve, n_btn) = (60.0 + 92.0 + 60.0, 3usize);
+                                            let text_w = (ui.available_width() - reserve - gap * n_btn as f32).max(140.0);
+                                            let text_col = ui.allocate_ui_with_layout(
+                                                Vec2::new(text_w, 44.0),
+                                                Layout::top_down(Align::Min),
+                                                |ui| {
+                                                    ui.set_max_width(text_w);
+                                                    ui.set_min_width(text_w);
+                                                    ui.set_min_height(44.0);
+                                                    ui.spacing_mut().item_spacing.y = 3.0;
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(bold(p.label, 14.0, pal.text));
+                                                        pill(ui, "已登录", pal.ok_bg, pal.ok);
+                                                        if is_primary {
+                                                            pill(ui, "主账号", pal.accent_bg, pal.accent);
+                                                        } else {
+                                                            pill(ui, "子账号", pal.panel_hover, pal.muted);
+                                                        }
+                                                    });
+                                                    let name = {
+                                                        let n = a.display_name();
+                                                        if n.is_empty() {
+                                                            "已登录账号".to_string()
+                                                        } else if a.remark.trim().is_empty() && a.nickname.trim().is_empty() {
+                                                            drive::mask_account(&n)
+                                                        } else {
+                                                            n
+                                                        }
+                                                    };
+                                                    let acct_txt = {
+                                                        let acc = ainfo
+                                                            .as_ref()
+                                                            .map(|i| i.account.clone())
+                                                            .filter(|s| !s.is_empty())
+                                                            .unwrap_or_else(|| a.account.clone());
+                                                        if acc.trim().is_empty() {
+                                                            String::new()
+                                                        } else {
+                                                            format!("· {}", drive::mask_account(&acc))
+                                                        }
+                                                    };
+                                                    let usage = ainfo.as_ref().and_then(|inf| {
+                                                        match (inf.used, inf.total) {
+                                                            (Some(used), Some(total)) if total > 0 => Some((used, total)),
+                                                            _ => None,
+                                                        }
+                                                    });
+                                                    ui.horizontal_centered(|ui| {
+                                                        ui.add(egui::Label::new(bold(name, 13.0, pal.text)).truncate());
+                                                        if !acct_txt.is_empty() {
+                                                            ui.add(egui::Label::new(reg(acct_txt, 11.5, pal.muted)).truncate());
+                                                        }
+                                                        if ainvalid {
+                                                            pill(ui, "登录态失效", pal.warn_bg, pal.warn);
+                                                        }
+                                                        if let Some((used, total)) = usage {
+                                                            let frac = (used as f64 / total as f64).clamp(0.0, 1.0) as f32;
+                                                            ui.add_space(4.0);
+                                                            progress_bar(ui, pal, frac, 84.0);
+                                                            ui.add(egui::Label::new(reg(
+                                                                format!(
+                                                                    "已用 {} / {}（{:.0}%）",
+                                                                    util::fmt_bytes(used),
+                                                                    util::fmt_bytes(total),
+                                                                    frac * 100.0
+                                                                ),
+                                                                11.0,
+                                                                pal.muted,
+                                                            )).truncate());
+                                                        }
+                                                    });
+                                                },
+                                            );
+                                            pan_logo_paint_at(
+                                                ui,
+                                                egui::pos2(chip_slot.center().x, text_col.response.rect.center().y),
+                                                pan_logo.as_ref(),
+                                                p.label,
+                                                true,
+                                                &pal,
+                                                34.0,
+                                            );
+                                        })
+                                        .response;
+                                    if can_drive {
+                                        let lr = left
+                                            .interact(Sense::click())
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .on_hover_text(if is_primary {
+                                                "点击卡片直接进入网盘"
+                                            } else {
+                                                "点击进入该账号网盘（会将其设为主账号）"
+                                            });
+                                        card_hover = lr.hovered();
+                                        if lr.clicked() {
+                                            enter_account = Some((p.key.to_string(), a.id.clone()));
+                                        }
+                                    }
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if can_drive {
+                                            if button_w(ui, pal, "进入网盘", Btn::Primary, 92.0)
+                                                .on_hover_text(if is_primary {
+                                                    "使用主账号进入网盘"
+                                                } else {
+                                                    "切换为主账号并进入网盘"
+                                                })
+                                                .clicked()
+                                            {
+                                                enter_account = Some((p.key.to_string(), a.id.clone()));
+                                            }
+                                        } else if button_w(ui, pal, "账号信息", Btn::Soft, 92.0).clicked() {
+                                            modal_open = Some(p.key.to_string());
+                                            modal_account = Some(a.id.clone());
+                                        }
+                                        if button_w(ui, pal, "更多", Btn::Ghost, 60.0)
+                                            .on_hover_text("账号详情：登录信息、多账号、退出登录")
+                                            .clicked()
+                                        {
+                                            modal_open = Some(p.key.to_string());
+                                            modal_account = Some(a.id.clone());
+                                        }
+                                        if button_w(ui, pal, "合并", Btn::Ghost, 60.0)
+                                            .on_hover_text("合并展示：恢复为只显示主账号一张卡片")
+                                            .clicked()
+                                        {
+                                            split_toggle = Some((p.key.to_string(), false));
+                                        }
+                                    });
+                                });
+                            });
+                        if card_hover {
+                            ui.painter().rect_stroke(
+                                card_frame.response.rect,
+                                CornerRadius::same(8),
+                                Stroke::new(1.5, pal.accent),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        ui.add_space(6.0);
+                    }
+                    continue;
+                }
                 let mut card_hover = false;
                 let card_frame = egui::Frame::new()
                     .fill(pal.panel)
@@ -10216,7 +10387,11 @@ impl App {
                             let (reserve, n_btn) = if web_active {
                                 (84.0 + 112.0, 2)
                             } else if logged {
-                                (60.0 + 92.0, 2)
+                                if accounts.len() > 1 {
+                                    (60.0 + 92.0 + 60.0, 3)
+                                } else {
+                                    (60.0 + 92.0, 2)
+                                }
                             } else {
                                 let mut w = 92.0;
                                 let mut n = 1;
@@ -10376,6 +10551,19 @@ impl App {
                                         }
                                     } else if button_w(ui, pal, "账号信息", Btn::Soft, 92.0).clicked() {
                                         modal_open = Some(p.key.to_string());
+                                    }
+                                    if accounts.len() > 1 {
+                                        let sb_on = self.pan_login.side_by_side(p.key);
+                                        if button_w(ui, pal, if sb_on { "合并" } else { "并列" }, Btn::Ghost, 60.0)
+                                            .on_hover_text(if sb_on {
+                                                "合并展示：只显示主账号一张卡片（点击恢复）"
+                                            } else {
+                                                "并列独立展示：该平台每个账号各自占一张卡片"
+                                            })
+                                            .clicked()
+                                        {
+                                            split_toggle = Some((p.key.to_string(), !sb_on));
+                                        }
                                     }
                                 } else {
                                     if web_supported || pwd_supported {
@@ -10594,6 +10782,31 @@ impl App {
                 ui.add_space(6.0);
             }
         });
+        if let Some((k, on)) = split_toggle {
+            self.pan_login.set_side_by_side(&k, on);
+            yunx::save_login(&self.pan_login);
+            if on {
+                if !self.pan_info_busy {
+                    self.start_pan_refresh(ctx, None);
+                }
+                self.toast("已开启多账号并列独立展示，每个账号单独占一张卡片", ToastKind::Ok);
+            } else {
+                self.toast("已切换为仅展示主账号卡片", ToastKind::Info);
+            }
+        }
+        if let Some((k, id)) = enter_account {
+            if self.pan_login.primary_id(&k) != id {
+                if self.pan_login.set_primary(&k, &id) {
+                    yunx::save_login(&self.pan_login);
+                }
+            }
+            drive_open = Some(k);
+        }
+        if let (Some(k), Some(id)) = (modal_open.clone(), modal_account.take()) {
+            if self.pan_login.primary_id(&k) != id && self.pan_login.set_primary(&k, &id) {
+                yunx::save_login(&self.pan_login);
+            }
+        }
         if let Some(k) = drive_open {
             if let Some(pl) = drive::platform_of_key(&k) {
                 if drive::is_logged(pl) {
@@ -10708,7 +10921,7 @@ impl App {
                     if !drive::is_drive_platform(pl) {
                         continue;
                     }
-                    if let Some(a) = self.pan_login.accounts_of(p.key).into_iter().next() {
+                    for a in self.pan_login.accounts_of(p.key) {
                         if !a.cookie.trim().is_empty() {
                             targets.push((p.key.to_string(), a.id.clone(), pl, a.cookie.clone()));
                         }
@@ -10766,6 +10979,7 @@ impl App {
         let mut rename_cancel = false;
         let mut rename_save: Option<String> = None;
         let mut set_primary: Option<String> = None;
+        let mut split_change: Option<bool> = None;
         let mut kick_ask: Option<String> = None;
         let mut kick_cancel = false;
         let mut kick_do: Option<String> = None;
@@ -10900,6 +11114,21 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(bold(format!("账号（{}）", accounts.len()), 13.5, pal.text));
                 ui.label(reg("主账号用于列目录 / 转存 / 下载 / 解析", 11.5, pal.muted));
+                if accounts.len() > 1 {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let on = self.pan_login.side_by_side(&key);
+                        if button_w(ui, &pal, if on { "并列展示：开" } else { "并列展示：关" }, if on { Btn::Soft } else { Btn::Ghost }, 102.0)
+                            .on_hover_text(if on {
+                                "当前已开启：每个账号在账号页各自占一张独立卡片；点击关闭，恢复只显示主账号卡片"
+                            } else {
+                                "点击开启：每个账号在账号页各自占一张独立卡片并列展示，可分别查看容量 / 切换进入"
+                            })
+                            .clicked()
+                        {
+                            split_change = Some(!on);
+                        }
+                    });
+                }
             });
             ui.add_space(4.0);
             for a in &accounts {
@@ -11022,7 +11251,7 @@ impl App {
             });
             ui.add_space(4.0);
             ui.label(reg(
-                "凭证只保存在本机；主账号被退出时，同平台剩余账号会自动补成主账号。",
+                "凭证只保存在本机；主账号被退出时，同平台剩余账号会自动补成主账号。多账号可在账号列表右上角切换「并列展示」，让每个账号各自独立展示。",
                 11.0,
                 pal.muted,
             ));
@@ -11046,6 +11275,18 @@ impl App {
             if self.pan_login.rename(&key, &id, &text) {
                 yunx::save_login(&self.pan_login);
                 self.toast("备注已保存", ToastKind::Ok);
+            }
+        }
+        if let Some(on) = split_change {
+            self.pan_login.set_side_by_side(&key, on);
+            yunx::save_login(&self.pan_login);
+            if on {
+                if !self.pan_info_busy {
+                    self.start_pan_refresh(ctx, None);
+                }
+                self.toast("已开启多账号并列独立展示", ToastKind::Ok);
+            } else {
+                self.toast("已切换为仅展示主账号卡片", ToastKind::Info);
             }
         }
         if let Some(id) = set_primary {

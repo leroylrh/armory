@@ -399,6 +399,8 @@ pub struct PanLogin {
     pub accounts: std::collections::HashMap<String, Vec<PanAccount>>,
     /// 平台 key -> 主账号 id
     pub primary: std::collections::HashMap<String, String>,
+    /// 开启「并列独立展示」的平台 key 集合：这些平台在账号页每个账号单独占一张卡片
+    pub split_display: std::collections::HashSet<String>,
 }
 
 impl PanLogin {
@@ -600,6 +602,20 @@ impl PanLogin {
         id
     }
 
+    /// 该平台是否开启「并列独立展示」（多个账号各自占一张卡片）
+    pub fn side_by_side(&self, key: &str) -> bool {
+        self.split_display.contains(key)
+    }
+
+    /// 开关「并列独立展示」
+    pub fn set_side_by_side(&mut self, key: &str, on: bool) {
+        if on {
+            self.split_display.insert(key.to_string());
+        } else {
+            self.split_display.remove(key);
+        }
+    }
+
     /// 设为主账号（列目录 / 转存 / 下载 / 解析改用该账号凭证）
     pub fn set_primary(&mut self, key: &str, id: &str) -> bool {
         let ok = self
@@ -671,6 +687,7 @@ impl PanLogin {
     pub fn clear(&mut self, key: &str) {
         self.accounts.remove(key);
         self.primary.remove(key);
+        self.split_display.remove(key);
         self.cookies.remove(key);
         if key == "quark" {
             self.quark_cookie.clear();
@@ -1588,6 +1605,13 @@ mod tests {
         assert!(p2.starts_with("quark-"));
         assert_eq!(l.account_count("quark"), 2);
         assert_eq!(l.get("quark"), "ck-1b");
+        // 并列独立展示开关按平台持久化
+        assert!(!l.side_by_side("quark"));
+        l.set_side_by_side("quark", true);
+        assert!(l.side_by_side("quark"));
+        assert!(!l.side_by_side("baidu"));
+        l.set_side_by_side("quark", false);
+        assert!(!l.side_by_side("quark"));
         assert!(l.rename("quark", &p2, "小号"));
         let list = l.accounts_of("quark");
         assert_eq!(list[0].id, "quark");
