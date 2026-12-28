@@ -585,11 +585,6 @@ pub struct App {
     yunx_rx: Option<Receiver<Result<(yunx::QuarkCtx, Vec<yunx::PanFile>), String>>>,
     /// 视频平台后台解析
     video_rx: Option<Receiver<Result<video::VideoResult, String>>>,
-    /// 视频平台 Cookie 管理弹窗
-    video_login_open: bool,
-    video_cookie_bilibili: String,
-    video_cookie_xhs: String,
-    video_cookie_pixiv: String,
     yunx_dl_rx: Option<Receiver<Result<(String, String), String>>>,
     yunx_filename: String,
     yunx_resolving: Option<String>,
@@ -1326,10 +1321,6 @@ impl App {
             yunx_ctx: None,
             yunx_rx: None,
             video_rx: None,
-            video_login_open: false,
-            video_cookie_bilibili: String::new(),
-            video_cookie_xhs: String::new(),
-            video_cookie_pixiv: String::new(),
             yunx_dl_rx: None,
             yunx_filename: String::new(),
             yunx_resolving: None,
@@ -1612,12 +1603,6 @@ impl App {
                     if let Some(spec) = weblogin::spec_for(key) {
                         app.pan_web = Some(weblogin::start(&cc.egui_ctx, spec));
                     }
-                }
-                "--demo-video-modal" => {
-                    // 截图/冒烟测试用：直接打开视频账号 Cookie 弹窗
-                    app.view = View::Yunx;
-                    app.yunx_tab = 1;
-                    app.video_open_login();
                 }
                 "--demo-yunx-fav" | "--demo-share" => {
                     // 仅用于截图验证收藏区与分享解析排版：内存里放示例数据，不写入磁盘
@@ -3249,125 +3234,6 @@ impl App {
         self.jobs_open = true;
     }
 
-    fn video_open_login(&mut self) {
-        self.video_cookie_bilibili = self.pan_login.get(video::COOKIE_BILIBILI);
-        self.video_cookie_xhs = self.pan_login.get(video::COOKIE_XHS);
-        self.video_cookie_pixiv = self.pan_login.get(video::COOKIE_PIXIV);
-        self.video_login_open = true;
-    }
-
-    fn video_cookie_modal(&mut self, ctx: &egui::Context) {
-        if !self.video_login_open {
-            return;
-        }
-        let pal = self.pal.clone();
-        let mut save = false;
-        let mut cancel = false;
-        let mut web_start: Option<&'static str> = None;
-        let mut web_cancel = false;
-        let active_key = self.pan_web.as_ref().map(|s| s.key.to_string());
-        let other_web_active = active_key.is_some();
-        let mframe = egui::Frame::new()
-            .fill(pal.panel)
-            .stroke(Stroke::new(1.0, pal.border))
-            .corner_radius(CornerRadius::same(12))
-            .inner_margin(Margin::same(18));
-        let _ = egui::Modal::new(egui::Id::new("video_cookie_modal"))
-            .frame(mframe)
-            .show(ctx, |ui| {
-                ui.set_width(520.0);
-                ui.horizontal(|ui| {
-                    ui.label(bold("视频平台账号（可选）", 17.0, pal.text));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let b = egui::Button::new(bold("×", 18.0, pal.muted))
-                            .fill(Color32::TRANSPARENT)
-                            .stroke(Stroke::NONE)
-                            .corner_radius(CornerRadius::same(6))
-                            .min_size(Vec2::splat(30.0));
-                        if ui.add(b).on_hover_text("关闭").clicked() {
-                            cancel = true;
-                        }
-                    });
-                });
-                ui.add_space(4.0);
-                ui.add(
-                    egui::Label::new(reg(
-                        "不登录也能解析 B 站（最高 720P）等公开内容；小红书需要登录 Cookie，B 站登录后可尝试 1080P，Pixiv 登录后可看受限作品。\n获取方式：点下方「网页登录」在弹出的窗口里登录对应网站，成功后自动获取并填入 Cookie；也可浏览器登录后 F12 → 网络请求里复制 Cookie 请求头手动粘贴。凭证只保存在本机。",
-                        11.5,
-                        pal.muted,
-                    ))
-                    .wrap(),
-                );
-                ui.add_space(10.0);
-                for (label, hint_txt, val, key) in [
-                    ("哔哩哔哩 Cookie", "SESSDATA=...; bili_jct=...", &mut self.video_cookie_bilibili, video::COOKIE_BILIBILI),
-                    ("小红书 Cookie", "web_session=...; a1=...", &mut self.video_cookie_xhs, video::COOKIE_XHS),
-                    ("Pixiv Cookie", "PHPSESSID=...", &mut self.video_cookie_pixiv, video::COOKIE_PIXIV),
-                ] {
-                    let web_active = active_key.as_deref() == Some(key);
-                    ui.horizontal(|ui| {
-                        ui.label(reg(label, 12.0, pal.text2));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if web_active {
-                                if button(ui, &pal, "取消登录", Btn::Ghost).clicked() {
-                                    web_cancel = true;
-                                }
-                                pill(ui, "等待网页登录…", pal.accent_bg, pal.accent);
-                            } else if button(ui, &pal, "网页登录", Btn::Soft)
-                                .on_hover_text("打开内置浏览器登录该平台，登录成功后自动获取并填入 Cookie")
-                                .clicked()
-                            {
-                                web_start = Some(if other_web_active { "__busy__" } else { key });
-                            }
-                        });
-                    });
-                    ui.add(
-                        egui::TextEdit::multiline(val)
-                            .desired_rows(2)
-                            .hint_text(hint(hint_txt, &pal))
-                            .desired_width(f32::INFINITY),
-                    );
-                    ui.add_space(6.0);
-                }
-                ui.horizontal(|ui| {
-                    if button(ui, &pal, "保存", Btn::Primary).clicked() {
-                        save = true;
-                    }
-                    if button(ui, &pal, "取消", Btn::Ghost).clicked() {
-                        cancel = true;
-                    }
-                });
-            });
-        if web_cancel {
-            if let Some(s) = &self.pan_web {
-                s.cancel.store(true, Ordering::Relaxed);
-            }
-        }
-        if let Some(k) = web_start {
-            if k == "__busy__" {
-                self.toast("当前已有登录窗口，请先完成或取消", ToastKind::Warn);
-            } else {
-                self.pan_begin_login(ctx, k, false);
-            }
-        }
-        if cancel {
-            self.video_login_open = false;
-            return;
-        }
-        if save {
-            let b = self.video_cookie_bilibili.trim().to_string();
-            let x = self.video_cookie_xhs.trim().to_string();
-            let p = self.video_cookie_pixiv.trim().to_string();
-            self.pan_login.set(video::COOKIE_BILIBILI, &b);
-            self.pan_login.set(video::COOKIE_XHS, &x);
-            self.pan_login.set(video::COOKIE_PIXIV, &p);
-            yunx::save_login(&self.pan_login);
-            self.video_login_open = false;
-            self.toast("视频平台账号已保存", ToastKind::Ok);
-        }
-    }
-
-    /// 退出网盘浏览，回到账号列表
     fn yunx_leave_drive(&mut self) {
         self.yunx_state = YunxUi::Idle;
         self.drive_busy = false;
@@ -8529,9 +8395,6 @@ impl App {
         self.komi_file = komi::load();
         self.yunx_favs = yunx::load_favs();
         self.pan_login = yunx::load_login();
-        self.video_cookie_bilibili = self.pan_login.get(video::COOKIE_BILIBILI);
-        self.video_cookie_xhs = self.pan_login.get(video::COOKIE_XHS);
-        self.video_cookie_pixiv = self.pan_login.get(video::COOKIE_PIXIV);
     }
 
     // ------------------------------------------------------------------ 发现新版本
@@ -10255,13 +10118,36 @@ impl App {
         let mut web_cancel = false;
         let mut cancel = false;
         let active_key = self.pan_web.as_ref().map(|s| s.key.to_string());
-        // 平台卡片列表独立滚动：上方「云盘账号」标题与刷新栏固定，不随卡片滚动
+        // 云盘账号 + 视频账号共用同一套卡片与登录 / 手动 Cookie 流程；视频账号单独分组显示
+        let video_plats = yunx::video_account_platforms();
+        let video_logged_n = self.pan_login.logged_count(&video_plats);
+        let video_total = video_plats.len();
+        let all_plats: Vec<(&yunx::AccountPlatform, bool)> = plats
+            .iter()
+            .map(|p| (p, false))
+            .chain(video_plats.iter().map(|p| (p, true)))
+            .collect();
         let mut sa = ScrollArea::vertical().auto_shrink([false; 2]).id_salt("yunx_acc_scroll");
         if self.demo_scroll > 0.0 {
             sa = sa.vertical_scroll_offset(self.demo_scroll);
         }
         sa.show(ui, |ui| {
-            for p in plats {
+            let mut video_header_shown = false;
+            for &(p, is_video) in &all_plats {
+                if is_video && !video_header_shown {
+                    video_header_shown = true;
+                    ui.add_space(10.0);
+                    section_title(ui, pal, "视频账号");
+                    ui.horizontal(|ui| {
+                        pill(
+                            ui,
+                            &format!("已登录 {}/{}", video_logged_n, video_total),
+                            pal.accent_bg,
+                            pal.accent,
+                        );
+                    });
+                    ui.add_space(4.0);
+                }
                 let logged = self.pan_login.logged_in(p.key);
                 let editing = self.pan_edit_platform == p.key;
                 let web_supported = weblogin::spec_for(p.key).is_some();
@@ -10563,7 +10449,9 @@ impl App {
                                         });
                                     }
                                 } else {
-                                    let desc = if pwd_supported && web_supported {
+                                    let desc = if is_video {
+                                        "点「去登录」自动获取登录 Cookie，也可手动粘贴"
+                                    } else if pwd_supported && web_supported {
                                         "点「去登录」：支持账号密码登录（自动换取登录凭据），也可网页登录 / 手动粘贴 Cookie"
                                     } else if web_supported {
                                         "点「去登录」弹出内置浏览器，登录后自动获取登录态；登录后可进入网盘浏览、下载、编辑文件"
@@ -10727,122 +10615,6 @@ impl App {
                 }
             ui.add_space(6.0);
             }
-
-            // 视频账号（放在云盘账号之后）：B 站 / 小红书 / Pixiv 网页 Cookie，可选；同样支持内嵌网页登录自动获取
-            ui.add_space(10.0);
-            section_title(ui, pal, "视频账号");
-            let video_cookie_items = [
-                (video::VideoPlatform::Bilibili, "公开内容最高 720P；登录后可尝试 1080P"),
-                (video::VideoPlatform::Xhs, "小红书解析需要登录 Cookie（web_session）"),
-                (video::VideoPlatform::Pixiv, "登录后可查看受限作品并下载原图"),
-            ];
-            let configured_n = video_cookie_items
-                .iter()
-                .filter(|(vp, _)| {
-                    vp.cookie_key()
-                        .map(|k| !self.pan_login.get(k).trim().is_empty())
-                        .unwrap_or(false)
-                })
-                .count();
-            ui.horizontal(|ui| {
-                pill(
-                    ui,
-                    &format!("已配置 {}/{}", configured_n, video_cookie_items.len()),
-                    pal.accent_bg,
-                    pal.accent,
-                );
-                ui.label(reg("可选 · 不登录也能解析公开视频；可网页登录自动获取 Cookie；凭证只保存在本机", 11.5, pal.muted));
-            });
-            ui.add_space(4.0);
-            for (vp, desc) in video_cookie_items {
-                let vkey = vp.cookie_key().unwrap_or("");
-                let configured = !self.pan_login.get(vkey).trim().is_empty();
-                let web_active = active_key.as_deref() == Some(vkey);
-                let other_web_active = active_key.is_some() && !web_active;
-                egui::Frame::new()
-                    .fill(pal.panel)
-                    .stroke(Stroke::new(
-                        if web_active { 1.5 } else { 1.0 },
-                        if web_active { pal.accent } else { pal.border },
-                    ))
-                    .corner_radius(CornerRadius::same(8))
-                    .inner_margin(Margin::same(12))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            let vlogo = self.pan_logos.get(vkey).cloned();
-                            let (chip_slot, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
-                            let gap = ui.spacing().item_spacing.x;
-                            // 右侧按钮组固定宽度先预留出来（等待网页登录时是「取消登录」+ 提示 pill，否则是「网页登录」+「设置/修改 Cookie」）
-                            let (reserve, n_btn) = if web_active { (84.0 + 112.0, 2) } else { (96.0 + 100.0, 2) };
-                            let text_w = (ui.available_width() - reserve - gap * n_btn as f32).max(140.0);
-                            let text_col = ui.vertical(|ui| {
-                                ui.set_max_width(text_w);
-                                ui.set_min_width(text_w);
-                                ui.spacing_mut().item_spacing.y = 3.0;
-                                ui.horizontal(|ui| {
-                                    ui.label(bold(vp.label(), 14.0, pal.text));
-                                    if configured {
-                                        pill(ui, "已配置", pal.ok_bg, pal.ok);
-                                    } else {
-                                        pill(ui, "未配置", pal.panel_hover, pal.muted);
-                                    }
-                                });
-                                ui.label(reg(desc, 11.5, pal.muted));
-                            });
-                            pan_logo_paint_at(
-                                ui,
-                                egui::pos2(chip_slot.center().x, text_col.response.rect.center().y),
-                                vlogo.as_ref(),
-                                vp.badge(),
-                                configured,
-                                &pal,
-                                34.0,
-                            );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if web_active {
-                                    if button_w(ui, pal, "取消登录", Btn::Ghost, 84.0).clicked() {
-                                        web_cancel = true;
-                                    }
-                                    pill(ui, "等待网页登录…", pal.accent_bg, pal.accent);
-                                } else {
-                                    let lbl = if configured { "修改 Cookie" } else { "设置 Cookie" };
-                                    if button_w(ui, pal, lbl, Btn::Ghost, 100.0)
-                                        .on_hover_text("打开视频账号 Cookie 配置弹窗（B 站 / 小红书 / Pixiv），可手动粘贴 Cookie")
-                                        .clicked()
-                                    {
-                                        self.video_open_login();
-                                    }
-                                    if button_w(ui, pal, "网页登录", Btn::Soft, 96.0)
-                                        .on_hover_text("打开内置浏览器登录该平台，登录成功后自动获取并保存 Cookie")
-                                        .clicked()
-                                    {
-                                        web_start = Some(if other_web_active { "__busy__".into() } else { vkey.to_string() });
-                                    }
-                                }
-                            });
-                        });
-                        if web_active {
-                            ui.add_space(6.0);
-                            egui::Frame::new()
-                                .fill(pal.accent_bg)
-                                .corner_radius(CornerRadius::same(6))
-                                .inner_margin(Margin::same(8))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.label(reg(
-                                        format!(
-                                            "已在独立窗口打开 {} 登录页：扫码 / 验证码 / 密码登录成功后会自动获取并保存 Cookie 并关闭窗口；关闭窗口或点「取消登录」可放弃。",
-                                            vp.label()
-                                        ),
-                                        11.5,
-                                        pal.accent,
-                                    ));
-                                });
-                        }
-                    });
-                ui.add_space(6.0);
-            }
         });
         if let Some((k, id)) = enter_account {
             if self.pan_login.primary_id(&k) != id {
@@ -11003,7 +10775,11 @@ impl App {
         }
         let key = self.pan_modal.clone();
         let pal = self.pal.clone();
-        let Some(p) = yunx::account_platforms().into_iter().find(|p| p.key == key) else {
+        let Some(p) = yunx::account_platforms()
+            .into_iter()
+            .chain(yunx::video_account_platforms())
+            .find(|p| p.key == key)
+        else {
             self.pan_modal.clear();
             return;
         };
@@ -13641,31 +13417,18 @@ impl eframe::App for App {
                 .map(|s| s.label)
                 .or_else(|| yunx::account_platforms().iter().find(|p| p.key == key).map(|p| p.label))
                 .unwrap_or("账号");
-            let is_video_key = matches!(key, video::COOKIE_BILIBILI | video::COOKIE_XHS | video::COOKIE_PIXIV);
             match ev {
                 weblogin::WebLoginEvent::Captured(cred) => {
-                    // 视频 Cookie 只有一个账号位，不走「添加账号」
-                    let add_new = self.pan_add_new && !is_video_key;
+                    let add_new = self.pan_add_new;
                     self.pan_add_new = false;
                     let id = self.pan_login.add_account(key, &cred, add_new, "web", "");
                     yunx::save_login(&self.pan_login);
                     if self.pan_edit_platform == key {
                         self.pan_cookie_edit = self.pan_login.get(key);
                     }
-                    if is_video_key {
-                        // 视频 Cookie 弹窗若开着，同步回填到对应输入框，方便用户确认后点保存
-                        match key {
-                            video::COOKIE_BILIBILI => self.video_cookie_bilibili = cred.clone(),
-                            video::COOKIE_XHS => self.video_cookie_xhs = cred.clone(),
-                            video::COOKIE_PIXIV => self.video_cookie_pixiv = cred.clone(),
-                            _ => {}
-                        }
-                    }
                     if drive::platform_of_key(key).map(drive::is_drive_platform).unwrap_or(false) {
                         self.start_pan_refresh(ctx, Some((key.to_string(), id)));
                         self.toast(format!("已通过网页登录获取 {} 登录信息，正在校验并获取账号信息…", label), ToastKind::Info);
-                    } else if is_video_key {
-                        self.toast(format!("已通过网页登录获取 {} Cookie 并保存", label), ToastKind::Ok);
                     } else {
                         self.toast(format!("已通过网页登录获取 {} 登录信息并保存", label), ToastKind::Ok);
                     }
@@ -13979,9 +13742,6 @@ impl eframe::App for App {
         self.jobs_panel(ctx);
         self.job_delete_modal(ctx);
         self.uninstall_confirm_modal(ctx);
-        if self.video_login_open {
-            self.video_cookie_modal(ctx);
-        }
         self.central(ctx);
         if self.add_open {
             self.add_modal(ctx);

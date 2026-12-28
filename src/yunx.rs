@@ -286,6 +286,33 @@ pub fn account_platforms() -> Vec<AccountPlatform> {
     ]
 }
 
+/// 账号页「视频账号」区列出的平台：与云盘账号共用同一套卡片、登录和手动 Cookie 流程
+pub fn video_account_platforms() -> Vec<AccountPlatform> {
+    vec![
+        AccountPlatform {
+            key: crate::video::COOKIE_BILIBILI,
+            label: "哔哩哔哩",
+            web: "https://www.bilibili.com/",
+            embed: false,
+            hint: "手动兜底：F12 → Network → 复制 Cookie 整行（需含 SESSDATA）",
+        },
+        AccountPlatform {
+            key: crate::video::COOKIE_XHS,
+            label: "小红书",
+            web: "https://www.xiaohongshu.com/",
+            embed: false,
+            hint: "手动兜底：F12 → Network → 复制 Cookie 整行（需含 web_session）",
+        },
+        AccountPlatform {
+            key: crate::video::COOKIE_PIXIV,
+            label: "Pixiv",
+            web: "https://www.pixiv.net/",
+            embed: false,
+            hint: "手动兜底：F12 → Network → 复制 Cookie 整行（需含 PHPSESSID）",
+        },
+    ]
+}
+
 static PAN_COOKIES: std::sync::OnceLock<Mutex<std::collections::HashMap<String, String>>> = std::sync::OnceLock::new();
 
 fn cookies_cell() -> &'static Mutex<std::collections::HashMap<String, String>> {
