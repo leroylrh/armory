@@ -23,6 +23,9 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// 暂时隐藏手动 Cookie / 手动凭证入口；逻辑与面板代码保留，后续改回 true 即可恢复。
+const SHOW_MANUAL_CRED_ENTRY: bool = false;
+
 pub const ICON_RGBA: &[u8] = include_bytes!("../assets/icon_256.rgba");
 /// 大页签应用图标（32×32 RGBA）：Komi Store / YunX 取自各自 GitHub 仓库
 const TAB_ICON_KOMI: &[u8] = include_bytes!("../assets/tab_komi.rgba");
@@ -10357,7 +10360,7 @@ impl App {
                                 let mut w = 0.0;
                                 let mut n = 0;
                                 if web_supported || pwd_supported { w += 88.0; n += 1; }
-                                if web_supported || pwd_supported || can_drive { w += 96.0; n += 1; }
+                                if SHOW_MANUAL_CRED_ENTRY && (web_supported || pwd_supported || can_drive) { w += 96.0; n += 1; }
                                 (w, n.max(1))
                             };
                             let text_w = (ui.available_width() - reserve - gap * n_btn as f32).max(140.0);
@@ -10437,25 +10440,49 @@ impl App {
                                     }
                                 } else {
                                     let desc = if is_video {
-                                        "点「去登录」自动获取登录 Cookie，也可手动粘贴"
+                                        if SHOW_MANUAL_CRED_ENTRY {
+                                            "点「去登录」自动获取登录 Cookie，也可手动粘贴"
+                                        } else {
+                                            "点「去登录」自动获取登录 Cookie"
+                                        }
                                     } else if pwd_supported && web_supported {
-                                        "点「去登录」：支持账号密码登录（自动换取登录凭据），也可网页登录 / 手动粘贴 Cookie"
+                                        if SHOW_MANUAL_CRED_ENTRY {
+                                            "点「去登录」：支持账号密码登录（自动换取登录凭据），也可网页登录 / 手动粘贴 Cookie"
+                                        } else {
+                                            "点「去登录」：支持账号密码登录或网页登录"
+                                        }
                                     } else if web_supported {
-                                        "点「去登录」弹出内置浏览器，登录后自动获取登录态；登录后可进入网盘浏览、下载、编辑文件"
+                                        if SHOW_MANUAL_CRED_ENTRY {
+                                            "点「去登录」弹出内置浏览器，登录后自动获取登录态；登录后可进入网盘浏览、下载、编辑文件"
+                                        } else {
+                                            "点「去登录」打开官方登录页，登录后自动获取登录态"
+                                        }
                                     } else if p.key == "webdav" {
-                                        "点「去登录」填写服务器地址、用户名和密码（应用密码）并连接保存；WebDAV 是协议而非网站，没有统一登录页，因此无法自动获取 Cookie（支持坚果云 / Nextcloud / Alist / 群晖 / 绿联 NAS）"
+                                        if SHOW_MANUAL_CRED_ENTRY {
+                                            "点「去登录」填写服务器地址、用户名和密码（应用密码）并连接保存；WebDAV 是协议而非网站，没有统一登录页，因此无法自动获取 Cookie（支持坚果云 / Nextcloud / Alist / 群晖 / 绿联 NAS）"
+                                        } else {
+                                            "点「去登录」填写服务器地址、用户名和密码并连接保存"
+                                        }
                                     } else if pwd_supported {
-                                        "点「去登录」使用官方账号密码自动换取登录凭证；也可点「手动凭证」粘贴官网生成的凭证"
+                                        if SHOW_MANUAL_CRED_ENTRY {
+                                            "点「去登录」使用官方账号密码自动换取登录凭证；也可点「手动凭证」粘贴官网生成的凭证"
+                                        } else {
+                                            "点「去登录」使用官方账号密码登录"
+                                        }
                                     } else if p.key == "chengtong" {
-                                        "登录城通网盘官网后打开「开放接口登录密钥管理」复制 session token，点「手动凭证」粘贴保存；支持网盘浏览、下载、新建文件夹、重命名、移动与删除"
+                                        "点「去登录」使用官方账号密码登录"
                                     } else if p.key == "guangya" {
-                                        "点「手动凭证」粘贴光鸭云盘账号 JSON（含 access_token / refresh_token）；支持网盘浏览、预览下载、新建文件夹、重命名、移动与删除"
+                                        "点「去登录」使用官方账号登录"
                                     } else if p.key == "webdav" {
-                                        "WebDAV 是协议而非网站，无法通过登录页自动获取 Cookie；点「配置」填写服务器地址、用户名和应用密码（支持坚果云 / Nextcloud / Alist / 群晖 / 绿联 NAS）"
+                                        "点「去登录」填写服务器地址、用户名和应用密码"
                                     } else if p.embed {
-                                        "该平台暂不支持网页登录：可手动粘贴 Cookie 后解析分享直链"
+                                        if SHOW_MANUAL_CRED_ENTRY {
+                                            "该平台暂不支持网页登录：可手动粘贴 Cookie 后解析分享直链"
+                                        } else {
+                                            "该平台暂不支持网页登录"
+                                        }
                                     } else {
-                                        "该平台暂不支持网页登录：Cookie 先保存备用；请求该平台时会自动附带"
+                                        "该平台暂不支持网页登录"
                                     };
                                     ui.add(egui::Label::new(reg(desc, 11.5, pal.muted)).truncate());
                                     if editing && self.pan_add_new {
@@ -10518,7 +10545,8 @@ impl App {
                                     } else {
                                         "手动 Cookie"
                                     };
-                                    if (web_supported || pwd_supported || can_drive)
+                                    if SHOW_MANUAL_CRED_ENTRY
+                                        && (web_supported || pwd_supported || can_drive)
                                         && button_w(ui, pal, mlbl, Btn::Ghost, 96.0).clicked()
                                     {
                                         toggle = Some(p.key.to_string());
@@ -11062,7 +11090,9 @@ impl App {
                 {
                     action = Some(("pwd".to_string(), false));
                 }
-                if button(ui, &pal, if matches!(p.key, "chengtong" | "guangya" | "webdav") { "手动凭证" } else { "手动 Cookie" }, Btn::Ghost).clicked() {
+                if SHOW_MANUAL_CRED_ENTRY
+                    && button(ui, &pal, if matches!(p.key, "chengtong" | "guangya" | "webdav") { "手动凭证" } else { "手动 Cookie" }, Btn::Ghost).clicked()
+                {
                     action = Some(("cookie".to_string(), false));
                 }
             });
@@ -11316,7 +11346,8 @@ impl App {
                 if web_supported && button(ui, &pal, "网页登录（推荐）", Btn::Soft).clicked() {
                     go_web = true;
                 }
-                if key != "webdav"
+                if SHOW_MANUAL_CRED_ENTRY
+                    && key != "webdav"
                     && button(ui, &pal, if key == "chengtong" { "手动凭证" } else { "手动 Cookie" }, Btn::Ghost).clicked()
                 {
                     go_cookie = true;
