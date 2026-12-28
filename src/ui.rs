@@ -11482,22 +11482,7 @@ impl App {
                     }
                 });
             });
-            ui.add_space(4.0);
-            let reg_desc = if key == "webdav" {
-                "WebDAV 是协议，没有统一的网站登录页，无法自动获取 Cookie。请填写名称（可选，留空自动识别服务器）、服务器地址、用户名和密码（坚果云 / Nextcloud / 群晖 / 绿联 NAS 建议使用应用密码），点击「连接并保存」会校验连接。".to_string()
-            } else if web_supported {
-                format!(
-                    "输入 {} 官方账号和密码，登录成功后自动换取登录凭据；遇到验证码 / 安全验证请改用网页登录",
-                    p.label
-                )
-            } else {
-                format!(
-                    "输入 {} 官方账号和密码，登录成功后自动换取开放接口凭据；遇到验证码或安全验证请在「手动凭证」里粘贴官网生成的凭据",
-                    p.label
-                )
-            };
-            ui.add(egui::Label::new(reg(reg_desc, 11.5, pal.muted)).wrap());
-            ui.add_space(10.0);
+            ui.add_space(6.0);
             egui::Frame::new()
                 .fill(pal.panel_hover)
                 .corner_radius(CornerRadius::same(8))
@@ -11596,12 +11581,6 @@ impl App {
                     }
                 });
             });
-            ui.add_space(4.0);
-            if key == "webdav" {
-                ui.label(reg("配置只保存在本机，用于直连你的 WebDAV 服务；连接成功后显示已用/总容量", 11.0, pal.muted));
-            } else {
-                ui.label(reg("密码只用于本次向官方接口换取凭据，不会保存、不会上传", 11.0, pal.muted));
-            }
         });
         if cancel {
             self.pan_pwd_key.clear();
