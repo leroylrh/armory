@@ -266,6 +266,8 @@ pub struct ArmoryApp {
     settings: crate::settings::SettingsUi,
     /// 后台同步 / 测试连接结果通道：(是否测试连接, 结果)
     sync_rx: Option<Receiver<(bool, Result<String, String>)>>,
+    /// 根页面首次按返回键的时间（2 秒内再次返回退出应用）
+    last_root_back: Option<std::time::Instant>,
 }
 
 impl ArmoryApp {
@@ -290,6 +292,7 @@ impl ArmoryApp {
             jobs_open: false,
             settings: crate::settings::SettingsUi::new(settings),
             sync_rx: None,
+            last_root_back: None,
         }
     }
 
@@ -797,6 +800,65 @@ impl ArmoryApp {
         }
     }
 
+    /// 处理系统返回键：页面内逐层返回；根页面首次提示，2 秒内再次返回退出应用
+    fn handle_back(&mut self, ctx: &egui::Context) {
+        let mut handled = false;
+        if self.jobs_open {
+            self.jobs_open = false;
+            handled = true;
+        } else if self.tab == MainTab::Settings {
+            if self.settings.open {
+                self.settings.cancel(ctx);
+            }
+            self.tab = self.settings_return;
+            handled = true;
+        } else {
+            match self.tab {
+                MainTab::Local => {
+                    handled = self.local.go_back();
+                }
+                MainTab::Komi => {
+                    if self.store.detail.is_some() {
+                        self.store.detail = None;
+                        self.store.notice.clear();
+                        self.store.scroll_top = true;
+                        self.store.komi_file = komi::load();
+                        handled = true;
+                    } else if self.store.show_token {
+                        self.store.show_token = false;
+                        handled = true;
+                    }
+                }
+                MainTab::Yunx => {
+                    handled = self.yunx.go_back(ctx);
+                }
+                MainTab::Settings => {}
+            }
+            // 非首页的根页面：返回先回 YunX 下载首页
+            if !handled && self.tab != MainTab::Yunx {
+                self.tab = MainTab::Yunx;
+                handled = true;
+            }
+        }
+        if handled {
+            self.last_root_back = None;
+            ctx.request_repaint();
+            return;
+        }
+        // 根页面：首次返回提示，2 秒内再次返回退出
+        let now = std::time::Instant::now();
+        if let Some(t) = self.last_root_back {
+            if now.duration_since(t) <= Duration::from_millis(2000) {
+                self.last_root_back = None;
+                crate::exit_app();
+                return;
+            }
+        }
+        self.last_root_back = Some(now);
+        crate::back_toast("再按一次返回退出");
+        ctx.request_repaint_after(Duration::from_millis(2100));
+    }
+
     /// 执行商店页收集到的操作
     fn store_dispatch(&mut self, ctx: &egui::Context, actions: Vec<StoreAction>) {
         for a in actions {
@@ -1046,6 +1108,9 @@ impl eframe::App for ArmoryApp {
         self.last_focused = focused;
         self.yunx.poll(ctx);
         self.poll_store(ctx);
+        if crate::take_back_pressed() {
+            self.handle_back(ctx);
+        }
 
         let mut want_cancel: Option<u64> = None;
         let mut want_remove: Option<u64> = None;

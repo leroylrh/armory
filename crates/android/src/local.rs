@@ -88,6 +88,21 @@ impl LocalUi {
         self.refresh(ctx);
     }
 
+    /// 系统返回：先关闭本机软件页的弹窗（卸载确认 / 编辑链接）
+    pub fn go_back(&mut self) -> bool {
+        if self.uninstall.is_some() {
+            self.uninstall = None;
+            return true;
+        }
+        if self.editing.is_some() {
+            self.editing = None;
+            self.edit_home.clear();
+            self.edit_gh.clear();
+            return true;
+        }
+        false
+    }
+
     /// 从系统卸载 / 应用信息页面返回时重新扫描
     pub fn on_resume(&mut self, ctx: &egui::Context) {
         if self.scanned {

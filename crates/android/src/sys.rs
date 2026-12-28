@@ -75,6 +75,50 @@ fn with_attached_env(f: impl FnOnce(&mut jni::JNIEnv)) {
     }
 }
 
+/// 取走系统返回键事件（有返回键按下返回 true）
+pub fn take_back_pressed() -> bool {
+    let Some((_, act)) = share::target() else {
+        return false;
+    };
+    let mut out = false;
+    with_attached_env(|env| {
+        let activity = unsafe { JObject::from_raw(act as jobject) };
+        if let Ok(v) = env.call_method(&activity, "takeBackPressed", "()Z", &[]) {
+            out = v.z().unwrap_or(false);
+        }
+    });
+    out
+}
+
+/// 弹系统 Toast，提示当前返回操作的结果
+pub fn back_toast(msg: &str) {
+    let Some((_, act)) = share::target() else {
+        return;
+    };
+    with_attached_env(|env| {
+        let activity = unsafe { JObject::from_raw(act as jobject) };
+        if let Ok(s) = env.new_string(msg) {
+            let _ = env.call_method(
+                &activity,
+                "armoryShowToast",
+                "(Ljava/lang/String;)V",
+                &[(&s).into()],
+            );
+        }
+    });
+}
+
+/// 退出应用（主页面再次按返回时调用）
+pub fn exit_app() {
+    let Some((_, act)) = share::target() else {
+        return;
+    };
+    with_attached_env(|env| {
+        let activity = unsafe { JObject::from_raw(act as jobject) };
+        let _ = env.call_method(&activity, "armoryExit", "()V", &[]);
+    });
+}
+
 fn create_wakelock() -> Result<GlobalRef, ()> {
     let (vm, act) = share::target().ok_or(())?;
     let vm = unsafe { JavaVM::from_raw(vm as *mut RawJavaVM) }.map_err(|_| ())?;

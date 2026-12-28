@@ -13,6 +13,97 @@ import android.net.Uri;
  * 另提供本机软件页所需的 PackageManager 能力（列表 / 打开 / 应用信息 / 卸载）。
  */
 public class MainActivity extends android.app.NativeActivity {
+    /** 系统返回键事件：Java 侧只记录，由 Rust 决定页面返回 / 二次确认退出 */
+    private volatile boolean backPending = false;
+
+    private void requestBack() {
+        backPending = true;
+        android.util.Log.i("ArmoryBack", "requestBack");
+    }
+
+    /**
+     * NativeActivity 会把按键直接交给 native 输入队列，系统默认的 onBackPressed 不一定会触发；
+     * 因此在 dispatchKeyEvent 里拦截返回键，同时给 Android 13+ 手势返回注册回调。
+     */
+    @Override
+    protected void onCreate(android.os.Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            try {
+                getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                        android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                        new android.window.OnBackInvokedCallback() {
+                            @Override
+                            public void onBackInvoked() {
+                                requestBack();
+                            }
+                        });
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+        if (event != null && event.getKeyCode() == android.view.KeyEvent.KEYCODE_BACK) {
+            if (event.getAction() == android.view.KeyEvent.ACTION_UP) {
+                requestBack();
+            }
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override
+    public void onBackPressed() {
+        requestBack();
+    }
+
+    /** Rust 每帧轮询一次，取走待处理的返回事件 */
+    public boolean takeBackPressed() {
+        boolean v = backPending;
+        backPending = false;
+        if (v) android.util.Log.i("ArmoryBack", "takeBackPressed");
+        return v;
+    }
+
+    /** 显示系统 Toast（提示「再按一次返回退出」等） */
+    public void armoryShowToast(final String msg) {
+        android.util.Log.i("ArmoryBack", "toast " + msg);
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    android.widget.Toast.makeText(getApplicationContext(), msg, android.widget.Toast.LENGTH_SHORT).show();
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    /** 退出应用（Rust 侧在根页面二次返回时调用） */
+    public void armoryExit() {
+        android.util.Log.i("ArmoryBack", "exit");
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    finishAndRemoveTask();
+                } catch (Throwable ignored) {
+                    try {
+                        finish();
+                    } catch (Throwable ignored2) {
+                    }
+                }
+                // NativeActivity 的 onDestroy 在部分机型上会超时，主动结束进程保证下次冷启动干净
+                try {
+                    android.os.Process.killProcess(android.os.Process.myPid());
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
     @Override
     public void onNewIntent(Intent intent) {
         super.onNewIntent(intent);

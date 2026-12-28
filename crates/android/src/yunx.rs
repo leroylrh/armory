@@ -313,6 +313,108 @@ impl YunxUi {
         self.input = text.into();
     }
 
+    /// 系统返回：弹窗 → 网盘/分享子目录 → 解析结果 → 顶部分页逐层返回
+    /// 返回 true 表示已消费（页面内返回了一级）；false 表示已在根页面
+    pub(crate) fn go_back(&mut self, ctx: &egui::Context) -> bool {
+        // 1. 弹窗 / 浮层
+        if !self.modal_key.is_empty() {
+            self.modal_key.clear();
+            self.modal_expand = false;
+            self.pan_rename = None;
+            self.pan_kick_confirm.clear();
+            self.pan_edit_platform.clear();
+            self.pan_cookie_edit.clear();
+            self.pan_add_new = false;
+            return true;
+        }
+        if !self.pwd_key.is_empty() {
+            self.pwd_key.clear();
+            self.pan_add_new = false;
+            self.pwd_name.clear();
+            self.pwd_url.clear();
+            self.pwd_user.clear();
+            self.pwd_pass.clear();
+            return true;
+        }
+        if self.move_ui.is_some() {
+            self.move_ui = None;
+            return true;
+        }
+        if self.share_dlg.is_some() {
+            self.share_dlg = None;
+            return true;
+        }
+        if self.more_menu_for.is_some() {
+            self.more_menu_for = None;
+            return true;
+        }
+        // 2. 网盘页内联操作（新建 / 重命名 / 删除确认 / 编辑 Cookie）
+        if self.drive_creating {
+            self.drive_creating = false;
+            self.drive_new_name.clear();
+            return true;
+        }
+        if self.drive_edit.is_some() || self.drive_edit_pending.is_some() {
+            self.drive_edit = None;
+            self.drive_edit_pending = None;
+            return true;
+        }
+        if !self.drive_confirm_del.is_empty() {
+            self.drive_confirm_del.clear();
+            return true;
+        }
+        if !self.pan_edit_platform.is_empty() {
+            self.pan_edit_platform.clear();
+            self.pan_cookie_edit.clear();
+            self.pan_add_new = false;
+            return true;
+        }
+        // 3. 网盘浏览：先回上一级目录，根目录回账号页
+        if matches!(self.stage, Stage::Drive(_)) {
+            let parent = match &self.stage {
+                Stage::Drive(d) if !d.trail.is_empty() => {
+                    Some(d.trail[..d.trail.len() - 1].to_vec())
+                }
+                _ => None,
+            };
+            if let Some(t) = parent {
+                self.yunx_enter_dir(ctx, t);
+            } else {
+                self.yunx_leave_drive();
+                self.tab = 1;
+            }
+            return true;
+        }
+        // 4. 分享浏览：先回上一级目录，根目录退出分享浏览回到解析页
+        if let Stage::Share(s) = &self.stage {
+            let parent = if s.trail.is_empty() {
+                None
+            } else {
+                Some(s.trail[..s.trail.len() - 1].to_vec())
+            };
+            if let Some(t) = parent {
+                self.yunx_enter_dir(ctx, t);
+            } else {
+                self.parsing = false;
+                self.stage = Stage::Idle;
+            }
+            return true;
+        }
+        // 5. 解析结果（视频 / 直链 / 错误 / 解析中）返回输入区
+        if !matches!(self.stage, Stage::Idle) {
+            self.stage = Stage::Idle;
+            self.parsing = false;
+            self.gen = self.gen.wrapping_add(1);
+            return true;
+        }
+        // 6. 账号页回解析下载页
+        if self.tab != 0 {
+            self.tab = 0;
+            return true;
+        }
+        false
+    }
+
     pub(crate) fn is_busy(&self) -> bool {
         self.parsing
             || self.pan_web.is_some()

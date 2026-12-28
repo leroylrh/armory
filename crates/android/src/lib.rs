@@ -37,10 +37,10 @@ pub use share::{init as init_share, poll_shared_text, store_shared_text, take_sh
 
 #[cfg(target_os = "android")]
 pub use sys::{
-    copy_text, install_apk, list_installed_apps_json, open_app, open_app_info, open_file_uri, open_url,
-    pick_files_open, pick_files_running, pick_files_take, publish_preview_uri, publish_to_downloads,
-    publish_to_downloads_uri, set_light_status_bar, system_is_dark, uninstall_app, wakelock_acquire,
-    wakelock_release, web_login_close, web_login_cookies, web_login_open, web_login_running,
+    back_toast, copy_text, exit_app, install_apk, list_installed_apps_json, open_app, open_app_info, open_file_uri,
+    open_url, pick_files_open, pick_files_running, pick_files_take, publish_preview_uri, publish_to_downloads,
+    publish_to_downloads_uri, set_light_status_bar, system_is_dark, take_back_pressed, uninstall_app,
+    wakelock_acquire, wakelock_release, web_login_close, web_login_cookies, web_login_open, web_login_running,
     web_login_script_raw,
 };
 
@@ -101,6 +101,18 @@ pub fn poll_shared_text() -> Option<String> {
 
 #[cfg(not(target_os = "android"))]
 pub fn wakelock_acquire() {}
+
+/// 系统返回键事件（非 Android 目标固定无返回键）
+#[cfg(not(target_os = "android"))]
+pub fn take_back_pressed() -> bool {
+    false
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn back_toast(_msg: &str) {}
+
+#[cfg(not(target_os = "android"))]
+pub fn exit_app() {}
 
 #[cfg(not(target_os = "android"))]
 pub fn wakelock_release() {}
