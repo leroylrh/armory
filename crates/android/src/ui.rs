@@ -7,6 +7,7 @@
 
 use armory_core::{download, komi, util, yunx};
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, Layout, Align, Margin, RichText, Stroke, Vec2};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -82,6 +83,25 @@ enum KomiMsg {
         name: String,
         res: Result<(String, String, String), String>,
     },
+    /// 翻译完成：kind 0=简介 key=full_name；1=README key=full_name；2=RELEASE key=`full_name@tag`
+    Translated {
+        kind: u8,
+        key: String,
+        source: String,
+        res: Result<String, String>,
+    },
+}
+
+fn tr_prefix(kind: u8) -> &'static str {
+    match kind {
+        0 => "desc",
+        1 => "readme",
+        _ => "release",
+    }
+}
+
+fn has_cjk(s: &str) -> bool {
+    s.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
 }
 
 struct KomiDetail {
@@ -95,6 +115,10 @@ struct KomiDetail {
     starred: bool,
     star_busy: bool,
     star_note: String,
+    /// 简介 / Release / README 当前是否正在显示原文（默认有译文时显示译文）
+    desc_show_orig: bool,
+    release_show_orig: bool,
+    readme_show_orig: bool,
 }
 
 /// Komi Store（Android 版）状态：页面结构、文案与桌面端一致，仅改为竖屏自适应
@@ -127,6 +151,10 @@ struct StoreState {
     notice_since: f64,
     /// 展开 GitHub 令牌输入框
     show_token: bool,
+    /// 正在翻译的条目：`desc:<full>` / `readme:<full>` / `release:<full@tag>`
+    translating: HashSet<String>,
+    /// 本次运行中翻译失败的条目（自动翻译不再重复重试，手动点击会清除）
+    tr_failed: HashSet<String>,
 }
 
 const GITHUB_TOKEN_FILE: &str = "github_token.txt";
@@ -167,6 +195,8 @@ impl StoreState {
             notice_last: String::new(),
             notice_since: 0.0,
             show_token: false,
+            translating: HashSet::new(),
+            tr_failed: HashSet::new(),
         }
     }
 }
@@ -191,6 +221,8 @@ enum StoreAction {
     CopyPath(String),
     StarToggle,
     Reinstall { full: String, name: String },
+    /// 翻译或切换原文/译文由页面直接改状态，这里只负责发起翻译请求
+    Translate { kind: u8, key: String, text: String },
 }
 
 struct DownloadTask {
@@ -550,12 +582,14 @@ impl ArmoryApp {
             starred: false,
             star_busy: !token.is_empty(),
             star_note: String::new(),
+            desc_show_orig: false,
+            release_show_orig: false,
+            readme_show_orig: false,
         });
         let tx = st.tx.clone();
         let ui = ctx.clone();
         let full = repo.full_name.clone();
         let token2 = token.clone();
-        let auto_translate = crate::settings::active().auto_translate_komi;
         std::thread::spawn(move || {
             let ag = komi::agent();
             let res = komi::releases(&ag, &full, &token2, 1)
@@ -564,16 +598,8 @@ impl ArmoryApp {
                         .next()
                         .ok_or_else(|| "该仓库还没有发布任何 Release".to_string())
                 })
-                .map(|mut rel| {
-                    let mut readme = komi::fetch_readme(&ag, &full, &token2).ok();
-                    if auto_translate {
-                        if let Ok(t) = komi::translate_release(&ag, &rel.body) {
-                            rel.body = t;
-                        }
-                        if let Some(r) = readme {
-                            readme = Some(komi::translate_readme(&ag, &r).unwrap_or(r));
-                        }
-                    }
+                .map(|rel| {
+                    let readme = komi::fetch_readme(&ag, &full, &token2).ok();
                     (rel, readme)
                 });
             let _ = tx.send(KomiMsg::Detail { gen, res });
@@ -649,6 +675,122 @@ impl ArmoryApp {
             let _ = tx.send(KomiMsg::Reinstall { full, name, res });
             ui.request_repaint();
         });
+    }
+
+    /// 写入一条译文缓存到 komi.json（简介 / README / RELEASE）
+    fn store_store_translation(&mut self, kind: u8, key: &str, zh: String) {
+        match kind {
+            0 => {
+                self.store.komi_file.translations.insert(key.to_string(), zh);
+            }
+            1 => {
+                self.store.komi_file.readme_translations.insert(key.to_string(), zh);
+            }
+            _ => {
+                self.store.komi_file.release_translations.insert(key.to_string(), zh);
+            }
+        }
+        komi::save(&self.store.komi_file);
+    }
+
+    /// 发起一次翻译（auto=true 为打开详情时自动翻译；手动点击才提示空/暂停等错误）
+    fn store_translate(&mut self, ctx: &egui::Context, kind: u8, key: String, text: String, auto: bool) {
+        let tkey = format!("{}:{}", tr_prefix(kind), key);
+        if self.store.translating.contains(&tkey) {
+            return;
+        }
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            if !auto {
+                self.store.notice = "没有可翻译的内容".into();
+            }
+            return;
+        }
+        // 已含中文：与 core 的翻译规则一致，直接跳过，不把原文误标为译文
+        if has_cjk(&text) {
+            if !auto {
+                self.store.notice = "内容已包含中文，无需翻译".into();
+            }
+            return;
+        }
+        // 文本级缓存命中：相同内容（fork / 镜像 / 跨版本复用）直接使用译文
+        let scope = if kind == 0 { "desc" } else { "md" };
+        let cache = komi::load_tr_cache();
+        if let Some(zh) = cache.get(&komi::tr_key(scope, &text)).cloned() {
+            self.store.tr_failed.remove(&tkey);
+            self.store_store_translation(kind, &key, zh);
+            return;
+        }
+        if self.store.komi_file.translate_paused_until > komi::unix_now() {
+            if !auto {
+                self.store.notice =
+                    "翻译服务今日额度已用完，约 24 小时后恢复；已缓存的译文仍可使用".into();
+            }
+            return;
+        }
+        if auto && self.store.tr_failed.contains(&tkey) {
+            return;
+        }
+        if !auto {
+            self.store.tr_failed.remove(&tkey);
+        }
+        self.store.translating.insert(tkey);
+        let tx = self.store.tx.clone();
+        let ui = ctx.clone();
+        let key2 = key.clone();
+        std::thread::spawn(move || {
+            let ag = komi::agent();
+            let res = match kind {
+                0 => komi::translate(&ag, &text),
+                1 => komi::translate_readme(&ag, &text),
+                _ => komi::translate_release(&ag, &text),
+            };
+            let _ = tx.send(KomiMsg::Translated {
+                kind,
+                key: key2,
+                source: text,
+                res,
+            });
+            ui.request_repaint();
+        });
+    }
+
+    /// 设置里开启「自动翻译」后：详情页依次自动翻译简介、Release 说明与 README
+    fn store_auto_translate(&mut self, ctx: &egui::Context) {
+        if !crate::settings::active().auto_translate_komi {
+            return;
+        }
+        if self.store.komi_file.translate_paused_until > komi::unix_now() {
+            return;
+        }
+        let Some(d) = self.store.detail.as_ref() else {
+            return;
+        };
+        if d.loading {
+            return;
+        }
+        let full = d.repo.full_name.clone();
+        let desc = d.repo.description.clone();
+        let rel = d.release.clone();
+        let readme = d.readme.clone();
+        let mut jobs: Vec<(u8, String, String)> = Vec::new();
+        if !self.store.komi_file.translations.contains_key(&full) {
+            jobs.push((0, full.clone(), desc));
+        }
+        if let Some(rel) = rel {
+            let key = format!("{}@{}", full, rel.display_ver());
+            if !self.store.komi_file.release_translations.contains_key(&key) {
+                jobs.push((2, key, rel.body));
+            }
+        }
+        if let Some(md) = readme {
+            if !self.store.komi_file.readme_translations.contains_key(&full) {
+                jobs.push((1, full, md));
+            }
+        }
+        for (kind, key, text) in jobs {
+            self.store_translate(ctx, kind, key, text, true);
+        }
     }
 
     /// 执行商店页收集到的操作
@@ -742,6 +884,9 @@ impl ArmoryApp {
                 }
                 StoreAction::StarToggle => self.store_toggle_star(ctx),
                 StoreAction::Reinstall { full, name } => self.store_reinstall(ctx, full, name),
+                StoreAction::Translate { kind, key, text } => {
+                    self.store_translate(ctx, kind, key, text, false);
+                }
             }
         }
     }
@@ -820,8 +965,46 @@ impl ArmoryApp {
                     }
                     Err(e) => self.store.notice = format!("更新失败：{}", e),
                 },
+                KomiMsg::Translated { kind, key, source, res } => {
+                    let tkey = format!("{}:{}", tr_prefix(kind), key);
+                    let st = &mut self.store;
+                    st.translating.remove(&tkey);
+                    match res {
+                        Ok(zh) => {
+                            st.tr_failed.remove(&tkey);
+                            let scope = if kind == 0 { "desc" } else { "md" };
+                            let mut cache = komi::load_tr_cache();
+                            cache.insert(komi::tr_key(scope, &source), zh.clone());
+                            komi::save_tr_cache(&cache);
+                            match kind {
+                                0 => {
+                                    st.komi_file.translations.insert(key, zh);
+                                }
+                                1 => {
+                                    st.komi_file.readme_translations.insert(key, zh);
+                                }
+                                _ => {
+                                    st.komi_file.release_translations.insert(key, zh);
+                                }
+                            }
+                            komi::save(&st.komi_file);
+                        }
+                        Err(e) => {
+                            st.tr_failed.insert(tkey);
+                            if komi::is_quota_error(&e) {
+                                st.komi_file.translate_paused_until = komi::unix_now() + 24 * 3600;
+                                komi::save(&st.komi_file);
+                            } else if komi::is_rate_error(&e) {
+                                st.komi_file.translate_paused_until = komi::unix_now() + 60;
+                                komi::save(&st.komi_file);
+                            }
+                            st.notice = format!("翻译失败：{}", e);
+                        }
+                    }
+                }
             }
         }
+        self.store_auto_translate(ctx);
     }
 }
 
@@ -1662,7 +1845,20 @@ fn asset_buttons(
 }
 
 /// 仓库卡片（komi_card 的竖屏版）：整卡可点进入详情
-fn store_card(ui: &mut egui::Ui, r: &komi::Repo, installed: Option<&str>, faved: bool) -> bool {
+/// 返回 (点击打开详情, 点击了「译」按钮)
+fn store_card(
+    ui: &mut egui::Ui,
+    r: &komi::Repo,
+    installed: Option<&str>,
+    faved: bool,
+    translated: Option<&str>,
+    tr_busy: bool,
+) -> (bool, bool) {
+    let mut tr_rect: Option<egui::Rect> = None;
+    let can_tr = translated.is_none()
+        && !tr_busy
+        && !r.description.trim().is_empty()
+        && !has_cjk(&r.description);
     let resp = egui::Frame::new()
         .fill(CARD())
         .stroke(Stroke::new(1.0_f32, BORDER()))
@@ -1674,7 +1870,7 @@ fn store_card(ui: &mut egui::Ui, r: &komi::Repo, installed: Option<&str>, faved:
             let row_w = ui.available_width();
             ui.horizontal(|ui| {
                 letter_chip(ui, &r.name, 30.0);
-                let tw = (row_w - 30.0 - 8.0 - 78.0).max(60.0);
+                let tw = (row_w - 30.0 - 8.0 - 104.0).max(60.0);
                 ui.allocate_ui_with_layout(Vec2::new(tw, 0.0), Layout::top_down(Align::Min), |ui| {
                     ui.set_width(tw);
                     ui.set_max_width(tw);
@@ -1696,13 +1892,24 @@ fn store_card(ui: &mut egui::Ui, r: &komi::Repo, installed: Option<&str>, faved:
                     } else {
                         pill(ui, "内置推荐", ACCENT_BG(), ACCENT());
                     }
+                    if tr_busy {
+                        ui.label(RichText::new("翻译中…").size(11.0).color(MUTED()));
+                    } else if can_tr {
+                        let lr = ui.add(
+                            egui::Label::new(RichText::new("译").size(11.5).color(ACCENT()))
+                                .sense(egui::Sense::click()),
+                        );
+                        let lr = lr.on_hover_text("把简介翻译为中文（MyMemory）");
+                        tr_rect = Some(lr.rect.expand2(Vec2::new(6.0, 4.0)));
+                    }
                 });
             });
-            let desc_empty = r.description.trim().is_empty();
+            let desc_src = translated.unwrap_or(r.description.as_str());
+            let desc_empty = desc_src.trim().is_empty();
             let desc = if desc_empty {
                 "（没有描述）".to_string()
             } else {
-                shorten_chars(r.description.trim(), 84)
+                shorten_chars(desc_src.trim(), 84)
             };
             ui.add(
                 egui::Label::new(
@@ -1714,6 +1921,9 @@ fn store_card(ui: &mut egui::Ui, r: &komi::Repo, installed: Option<&str>, faved:
             );
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
+                if translated.is_some() {
+                    pill(ui, "中文", ACCENT_BG(), ACCENT());
+                }
                 if faved {
                     pill(ui, "★ 已收藏", WARN_BG(), WARN());
                 }
@@ -1727,13 +1937,6 @@ fn store_card(ui: &mut egui::Ui, r: &komi::Repo, installed: Option<&str>, faved:
                     pill(ui, &format!("已装 v{}", v), OK_BG(), OK());
                 }
             });
-            ui.add_space(2.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("查看详情与下载").size(11.5).color(ACCENT()));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new("→").size(12.0).color(ACCENT()));
-                });
-            });
         });
     let click = ui
         .interact(
@@ -1742,13 +1945,26 @@ fn store_card(ui: &mut egui::Ui, r: &komi::Repo, installed: Option<&str>, faved:
             egui::Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    click.clicked()
+    if click.clicked() {
+        let on_tr = tr_rect
+            .zip(ui.ctx().pointer_interact_pos())
+            .map(|(rc, p)| rc.contains(p))
+            .unwrap_or(false);
+        if on_tr {
+            (false, true)
+        } else {
+            (true, false)
+        }
+    } else {
+        (false, false)
+    }
 }
 
 /// 仓库卡片列表（对应桌面端 komi_repo_grid）
 fn store_cards(
     ui: &mut egui::Ui,
     komi_file: &komi::KomiFile,
+    translating: &HashSet<String>,
     repos: &[komi::Repo],
     all_faved: bool,
     actions: &mut Vec<StoreAction>,
@@ -1764,7 +1980,23 @@ fn store_cards(
                 .favorites
                 .iter()
                 .any(|f| f.full_name.eq_ignore_ascii_case(&r.full_name));
-        if store_card(ui, r, installed_ver.as_deref(), faved) {
+        let translated = komi_file.translations.get(&r.full_name).map(|s| s.as_str());
+        let tr_busy = translating.contains(&format!("desc:{}", r.full_name));
+        let (open, do_tr) = store_card(
+            ui,
+            r,
+            installed_ver.as_deref(),
+            faved,
+            translated,
+            tr_busy,
+        );
+        if do_tr {
+            actions.push(StoreAction::Translate {
+                kind: 0,
+                key: r.full_name.clone(),
+                text: r.description.clone(),
+            });
+        } else if open {
             actions.push(StoreAction::Open(r.clone()));
         }
         ui.add_space(8.0);
@@ -1997,7 +2229,7 @@ fn store_page(ui: &mut egui::Ui, st: &mut StoreState, actions: &mut Vec<StoreAct
                 });
                 return;
             }
-            store_cards(ui, &komi_file, &st.repos, false, actions);
+            store_cards(ui, &komi_file, &st.translating, &st.repos, false, actions);
             if st.more_loading {
                 ui.horizontal_wrapped(|ui| {
                     pill(ui, "加载中", SKY_BG(), SKY());
@@ -2089,7 +2321,7 @@ fn store_page(ui: &mut egui::Ui, st: &mut StoreState, actions: &mut Vec<StoreAct
                 pill(ui, "暂无收藏", TRACK(), MUTED());
                 return;
             }
-            store_cards(ui, &komi_file, &komi_file.favorites, true, actions);
+            store_cards(ui, &komi_file, &st.translating, &komi_file.favorites, true, actions);
         }
         StoreTab::Starred | StoreTab::Repos => {
             let is_starred = st.tab == StoreTab::Starred;
@@ -2190,7 +2422,7 @@ fn store_page(ui: &mut egui::Ui, st: &mut StoreState, actions: &mut Vec<StoreAct
                     MUTED(),
                 );
             } else {
-                store_cards(ui, &komi_file, &st.repos, false, actions);
+                store_cards(ui, &komi_file, &st.translating, &st.repos, false, actions);
             }
             if st.has_more {
                 ui.add_space(4.0);
@@ -2226,6 +2458,20 @@ fn store_detail_page(
         ui.label(RichText::new("Komi Store / 仓库详情").size(12.0).color(MUTED()));
     });
     ui.add_space(4.0);
+    let full_name = d.repo.full_name.clone();
+    let desc_has_tr = st.komi_file.translations.contains_key(&full_name);
+    let desc_busy = st.translating.contains(&format!("desc:{}", full_name));
+    let desc_showing_tr = desc_has_tr && !d.desc_show_orig;
+    let desc_tr_label = if desc_busy {
+        "翻译中…"
+    } else if desc_showing_tr {
+        "显示原文"
+    } else if desc_has_tr {
+        "显示译文"
+    } else {
+        "翻译简介"
+    };
+    let mut desc_tr_click = false;
     ui.horizontal_wrapped(|ui| {
         if small_btn(ui, "GitHub ↗", 0) {
             actions.push(StoreAction::OpenUrl(d.repo.html_url.clone()));
@@ -2261,7 +2507,22 @@ fn store_detail_page(
                 st.notice = format!("已收藏 {}", d.repo.name);
             }
         }
+        // 简介翻译 / 显示原文·译文（对应桌面端详情工具栏）
+        if small_btn(ui, desc_tr_label, 2) && !desc_busy {
+            desc_tr_click = true;
+        }
     });
+    if desc_tr_click {
+        if desc_has_tr {
+            d.desc_show_orig = !d.desc_show_orig;
+        } else {
+            actions.push(StoreAction::Translate {
+                kind: 0,
+                key: full_name.clone(),
+                text: d.repo.description.clone(),
+            });
+        }
+    }
     if !st.notice.is_empty() {
         ui.add_space(4.0);
         show_notice(ui, st);
@@ -2274,6 +2535,15 @@ fn store_detail_page(
 
     // 仓库头部卡片
     let repo = d.repo.clone();
+    let desc_showing_now = desc_has_tr && !d.desc_show_orig;
+    let desc_translated = if desc_showing_now {
+        st.komi_file.translations.get(&full_name).cloned()
+    } else {
+        None
+    };
+    let shown_desc = desc_translated
+        .clone()
+        .unwrap_or_else(|| repo.description.clone());
     egui::Frame::new()
         .fill(CARD())
         .stroke(Stroke::new(1.0_f32, BORDER()))
@@ -2295,6 +2565,9 @@ fn store_detail_page(
                         }
                         if !repo.language.is_empty() {
                             pill(ui, &repo.language, TRACK(), MUTED());
+                        }
+                        if desc_showing_now {
+                            pill(ui, "中文", ACCENT_BG(), ACCENT());
                         }
                         if !repo.pushed_at.is_empty() {
                             ui.label(
@@ -2326,9 +2599,20 @@ fn store_detail_page(
                         ui.label(RichText::new("（该仓库没有填写简介）").size(12.0).color(MUTED()));
                     } else {
                         ui.add(
-                            egui::Label::new(RichText::new(&repo.description).size(12.5).color(BODY()))
+                            egui::Label::new(RichText::new(&shown_desc).size(12.5).color(BODY()))
                                 .wrap(),
                         );
+                        if desc_translated.is_some() {
+                            ui.add_space(2.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("原文：{}", repo.description))
+                                        .size(11.0)
+                                        .color(MUTED()),
+                                )
+                                .wrap(),
+                            );
+                        }
                     }
                 });
             if !repo.topics.is_empty() {
@@ -2527,7 +2811,47 @@ fn store_detail_page(
         ui.add_space(10.0);
 
         // ---------------- 最新 Release
-        ui.label(RichText::new("最新 Release").size(14.0).strong().color(TEXT()));
+        let rel_key = format!("{}@{}", repo.full_name, rel.display_ver());
+        let rel_has_tr = st.komi_file.release_translations.contains_key(&rel_key);
+        let rel_busy = st.translating.contains(&format!("release:{}", rel_key));
+        let rel_showing_tr = rel_has_tr && !d.release_show_orig;
+        let rel_label = if rel_busy {
+            "翻译中…"
+        } else if rel_showing_tr {
+            "显示原文"
+        } else if rel_has_tr {
+            "显示译文"
+        } else {
+            "翻译 RELEASE"
+        };
+        let mut rel_tr_click = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("最新 Release").size(14.0).strong().color(TEXT()));
+            if rel_showing_tr {
+                pill(ui, "中文", ACCENT_BG(), ACCENT());
+            }
+            if rel_busy {
+                pill(ui, "翻译中", SKY_BG(), SKY());
+            }
+            if !rel.body.trim().is_empty() {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if small_btn(ui, rel_label, 2) && !rel_busy {
+                        rel_tr_click = true;
+                    }
+                });
+            }
+        });
+        if rel_tr_click {
+            if rel_has_tr {
+                d.release_show_orig = !d.release_show_orig;
+            } else {
+                actions.push(StoreAction::Translate {
+                    kind: 2,
+                    key: rel_key.clone(),
+                    text: rel.body.clone(),
+                });
+            }
+        }
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             pill(
@@ -2555,7 +2879,17 @@ fn store_detail_page(
                 actions.push(StoreAction::OpenUrl(rel.html_url.clone()));
             }
         });
-        let body = plain_md(&rel.body);
+        let rel_showing_now = rel_has_tr && !d.release_show_orig;
+        let shown_rel = if rel_showing_now {
+            st.komi_file
+                .release_translations
+                .get(&rel_key)
+                .cloned()
+                .unwrap_or_else(|| rel.body.clone())
+        } else {
+            rel.body.clone()
+        };
+        let body = plain_md(&shown_rel);
         if !body.is_empty() {
             ui.add_space(4.0);
             egui::Frame::new()
@@ -2578,7 +2912,46 @@ fn store_detail_page(
 
     // ---------------- README
     ui.add_space(10.0);
-    ui.label(RichText::new("README").size(14.0).strong().color(TEXT()));
+    let readme_has_tr = st.komi_file.readme_translations.contains_key(&full_name);
+    let readme_busy = st.translating.contains(&format!("readme:{}", full_name));
+    let readme_showing_tr = readme_has_tr && !d.readme_show_orig;
+    let readme_label = if readme_busy {
+        "翻译中…"
+    } else if readme_showing_tr {
+        "显示原文"
+    } else if readme_has_tr {
+        "显示译文"
+    } else {
+        "翻译 README"
+    };
+    let mut readme_tr_click = false;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("README").size(14.0).strong().color(TEXT()));
+        if readme_showing_tr {
+            pill(ui, "中文", ACCENT_BG(), ACCENT());
+        }
+        if readme_busy {
+            pill(ui, "翻译中", SKY_BG(), SKY());
+        }
+        if !d.loading && d.readme.is_some() {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if small_btn(ui, readme_label, 2) && !readme_busy {
+                    readme_tr_click = true;
+                }
+            });
+        }
+    });
+    if readme_tr_click {
+        if readme_has_tr {
+            d.readme_show_orig = !d.readme_show_orig;
+        } else if let Some(md) = &d.readme {
+            actions.push(StoreAction::Translate {
+                kind: 1,
+                key: full_name.clone(),
+                text: md.clone(),
+            });
+        }
+    }
     ui.add_space(4.0);
     if d.loading {
         ui.horizontal_wrapped(|ui| {
@@ -2586,7 +2959,17 @@ fn store_detail_page(
             ui.label(RichText::new("正在读取仓库 README…").size(12.0).color(MUTED()));
         });
     } else if let Some(md) = d.readme.clone() {
-        let text = plain_md(&md);
+        let readme_showing_now = readme_has_tr && !d.readme_show_orig;
+        let shown_md = if readme_showing_now {
+            st.komi_file
+                .readme_translations
+                .get(&full_name)
+                .cloned()
+                .unwrap_or_else(|| md.clone())
+        } else {
+            md
+        };
+        let text = plain_md(&shown_md);
         if text.is_empty() {
             ui.label(RichText::new("（该仓库没有可读取的 README）").size(12.0).color(MUTED()));
         } else {
