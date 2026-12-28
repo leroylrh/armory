@@ -106,16 +106,18 @@ foreach ($abi in $Abis) {
 # ---- 2. 编译 MainActivity → dex ----
 $classesDir = Join-Path $work "classes"
 New-Item -ItemType Directory -Force $classesDir | Out-Null
-$javaSrc = Join-Path $crate "java\com\luoronghui\armory\MainActivity.java"
+$javaSrc = Join-Path $crate "java"
+$javaFiles = @(Get-ChildItem $javaSrc -Recurse -Filter *.java | ForEach-Object { $_.FullName })
 Write-Host ">> javac"
-& $javac -encoding UTF-8 -source 8 -target 8 -bootclasspath $androidJar -d $classesDir $javaSrc 2>&1 |
+& $javac -encoding UTF-8 -source 8 -target 8 -bootclasspath $androidJar -d $classesDir @javaFiles 2>&1 |
     Where-Object { $_ -notmatch 'bootstrap class path|source value 8|target value 8|deprecat' } | ForEach-Object { Write-Host $_ }
 if ($LASTEXITCODE -ne 0) { throw "javac failed" }
 
 $dexDir = Join-Path $work "dex"
 New-Item -ItemType Directory -Force $dexDir | Out-Null
 Write-Host ">> d8"
-& (Join-Path $buildTools "d8.bat") --lib $androidJar --min-api $minSdk --output $dexDir (Join-Path $classesDir "com\luoronghui\armory\MainActivity.class")
+$classFiles = @(Get-ChildItem $classesDir -Recurse -Filter *.class | ForEach-Object { $_.FullName })
+& (Join-Path $buildTools "d8.bat") --lib $androidJar --min-api $minSdk --output $dexDir @classFiles
 if ($LASTEXITCODE -ne 0) { throw "d8 failed" }
 $dex = Join-Path $dexDir "classes.dex"
 

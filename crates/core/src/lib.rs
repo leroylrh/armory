@@ -9,11 +9,13 @@
 //! - [`sync`]：加密备份 / 同步导出
 
 pub mod download;
+pub mod drive;
 pub mod komi;
 pub mod model;
 pub mod sync;
 pub mod util;
 pub mod video;
+pub mod weblogin;
 pub mod yunx;
 
 /// 应用版本号（桌面端 `ui::VERSION` 与 Android 端共用）

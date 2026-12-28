@@ -5,6 +5,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- 下载期间持有 PARTIAL_WAKE_LOCK，防止息屏后 CPU 休眠导致下载卡住 -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Komi 商店下载 APK 后调起系统安装器 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:label="藏器"
@@ -47,6 +49,14 @@
                 <data android:scheme="https" />
             </intent-filter>
         </activity>
+
+        <!-- 云盘 / 视频账号网页登录（内嵌 WebView） -->
+        <activity
+            android:name="com.luoronghui.armory.WebLoginActivity"
+            android:label="登录"
+            android:exported="false"
+            android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|density|uiMode"
+            android:windowSoftInputMode="adjustResize" />
     </application>
 
 </manifest>

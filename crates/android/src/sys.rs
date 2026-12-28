@@ -3,7 +3,7 @@
 //! 仅 Android 目标编译；非 Android 目标由 lib.rs 提供空实现，方便桌面预览。
 
 use crate::share;
-use jni::objects::{GlobalRef, JObject, JValue};
+use jni::objects::{GlobalRef, JObject, JString, JValue};
 use jni::sys::{jobject, JavaVM as RawJavaVM};
 use jni::JavaVM;
 use std::fs::File;
@@ -121,6 +121,11 @@ fn create_wakelock() -> Result<GlobalRef, ()> {
 /// 把应用专属目录里的文件发布到系统公共「下载」目录：Download/Armory/<display_name>。
 /// 成功返回 "Download/Armory/<名字>"；会保留源文件，由调用方决定是否删除。
 pub fn publish_to_downloads(src: &Path, display_name: &str) -> Result<String, String> {
+    publish_to_downloads_uri(src, display_name).map(|(label, _)| label)
+}
+
+/// 同 `publish_to_downloads`，额外返回 MediaStore 的 content:// URI（用于调起系统安装器安装 APK）
+pub fn publish_to_downloads_uri(src: &Path, display_name: &str) -> Result<(String, String), String> {
     let (vm_ptr, act) = share::target().ok_or_else(|| "未初始化 Android 环境".to_string())?;
     let vm = unsafe { JavaVM::from_raw(vm_ptr as *mut RawJavaVM) }.map_err(|e| format!("JavaVM: {}", e))?;
     let mut env = vm.attach_current_thread().map_err(|e| format!("attach: {}", e))?;
@@ -132,12 +137,195 @@ pub fn publish_to_downloads(src: &Path, display_name: &str) -> Result<String, St
     res.map_err(|e| format!("保存到系统下载目录失败: {}", e))
 }
 
+/// 拷贝文本到系统剪贴板
+pub fn copy_text(text: &str) -> Result<(), String> {
+    let (vm_ptr, act) = share::target().ok_or_else(|| "未初始化 Android 环境".to_string())?;
+    let vm = unsafe { JavaVM::from_raw(vm_ptr as *mut RawJavaVM) }.map_err(|e| format!("JavaVM: {}", e))?;
+    let mut env = vm.attach_current_thread().map_err(|e| format!("attach: {}", e))?;
+    let activity = unsafe { JObject::from_raw(act as jobject) };
+    let res: jni::errors::Result<()> = (|| {
+        let label = env.new_string("Armory")?;
+        let body = env.new_string(text)?;
+        let clip = env
+            .call_static_method(
+                "android/content/ClipData",
+                "newPlainText",
+                "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;",
+                &[(&label).into(), (&body).into()],
+            )?
+            .l()?;
+        let svc_name = env.new_string("clipboard")?;
+        let cm = env
+            .call_method(
+                activity,
+                "getSystemService",
+                "(Ljava/lang/String;)Ljava/lang/Object;",
+                &[(&svc_name).into()],
+            )?
+            .l()?;
+        env.call_method(&cm, "setPrimaryClip", "(Landroid/content/ClipData;)V", &[(&clip).into()])?;
+        let _ = env.delete_local_ref(label);
+        let _ = env.delete_local_ref(body);
+        let _ = env.delete_local_ref(clip);
+        let _ = env.delete_local_ref(svc_name);
+        let _ = env.delete_local_ref(cm);
+        Ok(())
+    })();
+    if let Err(e) = res {
+        let ex = take_exception_text(&mut env);
+        return Err(ex.unwrap_or_else(|| format!("复制失败：{}", e)));
+    }
+    Ok(())
+}
+
+/// 用系统浏览器打开 http/https 链接
+pub fn open_url(url: &str) -> Result<(), String> {
+    let (vm_ptr, act) = share::target().ok_or_else(|| "未初始化 Android 环境".to_string())?;
+    let vm = unsafe { JavaVM::from_raw(vm_ptr as *mut RawJavaVM) }.map_err(|e| format!("JavaVM: {}", e))?;
+    let mut env = vm.attach_current_thread().map_err(|e| format!("attach: {}", e))?;
+    let activity = unsafe { JObject::from_raw(act as jobject) };
+    let res: jni::errors::Result<()> = (|| {
+        let url_s = env.new_string(url)?;
+        let parsed = env
+            .call_static_method(
+                "android/net/Uri",
+                "parse",
+                "(Ljava/lang/String;)Landroid/net/Uri;",
+                &[(&url_s).into()],
+            )?
+            .l()?;
+        let action = env.new_string("android.intent.action.VIEW")?;
+        let intent = env.new_object("android/content/Intent", "()V", &[])?;
+        env.call_method(
+            &intent,
+            "setAction",
+            "(Ljava/lang/String;)Landroid/content/Intent;",
+            &[(&action).into()],
+        )?;
+        env.call_method(
+            &intent,
+            "setData",
+            "(Landroid/net/Uri;)Landroid/content/Intent;",
+            &[(&parsed).into()],
+        )?;
+        env.call_method(
+            &intent,
+            "addFlags",
+            "(I)Landroid/content/Intent;",
+            &[JValue::Int(0x1000_0000)],
+        )?;
+        env.call_method(activity, "startActivity", "(Landroid/content/Intent;)V", &[(&intent).into()])?;
+        let _ = env.delete_local_ref(url_s);
+        let _ = env.delete_local_ref(parsed);
+        let _ = env.delete_local_ref(action);
+        let _ = env.delete_local_ref(intent);
+        Ok(())
+    })();
+    if let Err(e) = res {
+        let ex = take_exception_text(&mut env);
+        return Err(ex.unwrap_or_else(|| format!("打开链接失败：{}", e)));
+    }
+    Ok(())
+}
+
+/// 用系统安装器打开公共下载目录里的 APK（content:// URI）。系统会先弹「允许安装未知应用」等确认。
+pub fn install_apk(uri: &str, display_name: &str) -> Result<(), String> {
+    let (vm_ptr, act) = share::target().ok_or_else(|| "未初始化 Android 环境".to_string())?;
+    let vm = unsafe { JavaVM::from_raw(vm_ptr as *mut RawJavaVM) }.map_err(|e| format!("JavaVM: {}", e))?;
+    let mut env = vm.attach_current_thread().map_err(|e| format!("attach: {}", e))?;
+    let activity = unsafe { JObject::from_raw(act as jobject) };
+    let res = install_inner(&mut env, &activity, uri, display_name);
+    if let Err(e) = res {
+        let ex = take_exception_text(&mut env);
+        return Err(match ex {
+            Some(t) if !t.is_empty() => format!("调起安装器失败：{}", t),
+            _ => format!("调起安装器失败：{}", e),
+        });
+    }
+    Ok(())
+}
+
+fn install_inner(env: &mut jni::JNIEnv<'_>, activity: &JObject<'_>, uri: &str, display_name: &str) -> jni::errors::Result<()> {
+    let uri_str = env.new_string(uri)?;
+    let label = env.new_string(display_name)?;
+    let parsed = env
+        .call_static_method(
+            "android/net/Uri",
+            "parse",
+            "(Ljava/lang/String;)Landroid/net/Uri;",
+            &[(&uri_str).into()],
+        )?
+        .l()?;
+    let _ = env.delete_local_ref(uri_str);
+    let action = env.new_string("android.intent.action.VIEW")?;
+    let mime = env.new_string("application/vnd.android.package-archive")?;
+    let intent = env.new_object("android/content/Intent", "()V", &[])?;
+    env.call_method(
+        &intent,
+        "setAction",
+        "(Ljava/lang/String;)Landroid/content/Intent;",
+        &[(&action).into()],
+    )?;
+    env.call_method(
+        &intent,
+        "setDataAndType",
+        "(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;",
+        &[(&parsed).into(), (&mime).into()],
+    )?;
+    // FLAG_GRANT_READ_URI_PERMISSION(1) | FLAG_ACTIVITY_NEW_TASK(0x10000000)
+    env.call_method(
+        &intent,
+        "addFlags",
+        "(I)Landroid/content/Intent;",
+        &[JValue::Int(1 | 0x1000_0000)],
+    )?;
+    // 注：Intent.setClipData 传入 MediaStore URI 在 Android 16 上会触发
+    // "no non-static method ...setClipData(...)"（JNI 反射调用异常），
+    // 安装器只需 setDataAndType + FLAG_GRANT_READ_URI_PERMISSION 即可读取 APK，这里不再设置 ClipData。
+    env.call_method(
+        activity,
+        "startActivity",
+        "(Landroid/content/Intent;)V",
+        &[(&intent).into()],
+    )?;
+    let _ = env.delete_local_ref(label);
+    let _ = env.delete_local_ref(parsed);
+    let _ = env.delete_local_ref(action);
+    let _ = env.delete_local_ref(mime);
+    let _ = env.delete_local_ref(intent);
+    Ok(())
+}
+
+/// 取出当前挂起的 Java 异常的 toString 文本并清除异常
+fn take_exception_text(env: &mut jni::JNIEnv<'_>) -> Option<String> {
+    if !env.exception_check().unwrap_or(false) {
+        return None;
+    }
+    let ex = env.exception_occurred().ok()?;
+    let _ = env.exception_clear();
+    let text = env
+        .call_method(&ex, "toString", "()Ljava/lang/String;", &[])
+        .ok()
+        .and_then(|v| v.l().ok())
+        .map(|o| {
+            let js = unsafe { JString::from_raw(o.into_raw()) };
+            let s = env.get_string(&js).map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+            let _ = env.delete_local_ref(js);
+            s
+        });
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+    let _ = env.delete_local_ref(ex);
+    text
+}
+
 fn publish_inner(
     env: &mut jni::JNIEnv<'_>,
     activity: &JObject<'_>,
     src: &Path,
     display_name: &str,
-) -> jni::errors::Result<String> {
+) -> jni::errors::Result<(String, String)> {
     // 不同系统版本 Downloads 集合对文件名列的严格校验不同：
     // 先按文档用 display_name，若被拒（如 Android 16 要求 _display_name）再回退重试
     let mut uri = JObject::null();
@@ -259,10 +447,21 @@ fn publish_inner(
         "(Landroid/net/Uri;Landroid/content/ContentValues;Ljava/lang/String;[Ljava/lang/String;)I",
         &[(&uri).into(), (&cv2).into(), (&null).into(), (&null).into()],
     );
+    let uri_str_obj = env
+        .call_method(&uri, "toString", "()Ljava/lang/String;", &[])?
+        .l()?;
+    let uri_text = if uri_str_obj.is_null() {
+        String::new()
+    } else {
+        let js = unsafe { JString::from_raw(uri_str_obj.into_raw()) };
+        let s = env.get_string(&js)?.to_string_lossy().into_owned();
+        let _ = env.delete_local_ref(js);
+        s
+    };
     let _ = env.delete_local_ref(cv2);
     let _ = env.delete_local_ref(resolver);
     let _ = env.delete_local_ref(uri);
-    Ok(format!("Download/Armory/{}", display_name))
+    Ok((format!("Download/Armory/{}", display_name), uri_text))
 }
 
 fn put_str(env: &mut jni::JNIEnv<'_>, cv: &JObject<'_>, key: &str, val: &str) -> jni::errors::Result<()> {
@@ -308,4 +507,178 @@ fn mime_of(name: &str) -> &'static str {
         "apk" => "application/vnd.android.package-archive",
         _ => "application/octet-stream",
     }
+}
+// ---------------------------------------------------------------------------
+// 云盘 / 视频账号「网页登录」：WebLoginActivity（内嵌 WebView）与 CookieManager
+// ---------------------------------------------------------------------------
+
+static WEBLOGIN_CLS: Mutex<Option<GlobalRef>> = Mutex::new(None);
+
+/// 取 WebLoginActivity 的 Class（首次通过当前 Activity 的 ClassLoader 加载并缓存全局引用）。
+/// 注意：在 AttachCurrentThread 出来的原生线程里 FindClass 只能找到系统类，
+/// 应用内的 Activity 必须走 Activity.getClassLoader().loadClass(...)。
+fn weblogin_class<'a>(env: &mut jni::JNIEnv<'a>) -> jni::errors::Result<jni::objects::JClass<'a>> {
+    if let Some(g) = WEBLOGIN_CLS.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        return Ok(unsafe { jni::objects::JClass::from_raw(g.as_obj().as_raw() as jni::sys::jclass) });
+    }
+    let Some((_vm, act)) = share::target() else {
+        return Err(jni::errors::Error::NullPtr("activity"));
+    };
+    let activity = unsafe { JObject::from_raw(act as jobject) };
+    let loader = env
+        .call_method(&activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?
+        .l()?;
+    let cname = env.new_string("com.luoronghui.armory.WebLoginActivity")?;
+    let cls = env
+        .call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[(&cname).into()])?
+        .l()?;
+    let _ = env.delete_local_ref(cname);
+    let _ = env.delete_local_ref(loader);
+    let g = env.new_global_ref(&cls)?;
+    let raw = g.as_obj().as_raw() as jni::sys::jclass;
+    *WEBLOGIN_CLS.lock().unwrap_or_else(|e| e.into_inner()) = Some(g);
+    Ok(unsafe { jni::objects::JClass::from_raw(raw) })
+}
+
+/// 用独立 Activity 打开内嵌 WebView 登录窗口
+pub fn web_login_open(key: &str, url: &str) -> Result<(), String> {
+    let (vm_ptr, act) = share::target().ok_or_else(|| "未初始化 Android 环境".to_string())?;
+    let vm = unsafe { JavaVM::from_raw(vm_ptr as *mut RawJavaVM) }.map_err(|e| format!("JavaVM: {}", e))?;
+    let mut env = vm.attach_current_thread().map_err(|e| format!("attach: {}", e))?;
+    let activity = unsafe { JObject::from_raw(act as jobject) };
+    let res: jni::errors::Result<()> = (|| {
+        let _cls = weblogin_class(&mut env)?;
+        let intent = env.new_object("android/content/Intent", "()V", &[])?;
+        let cls_name = env.new_string("com.luoronghui.armory.WebLoginActivity")?;
+        env.call_method(
+            &intent,
+            "setClassName",
+            "(Landroid/content/Context;Ljava/lang/String;)Landroid/content/Intent;",
+            &[(&activity).into(), (&cls_name).into()],
+        )?;
+        let k = env.new_string("key")?;
+        let kv = env.new_string(key)?;
+        env.call_method(
+            &intent,
+            "putExtra",
+            "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
+            &[(&k).into(), (&kv).into()],
+        )?;
+        let u = env.new_string("url")?;
+        let uv = env.new_string(url)?;
+        env.call_method(
+            &intent,
+            "putExtra",
+            "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
+            &[(&u).into(), (&uv).into()],
+        )?;
+        env.call_method(activity, "startActivity", "(Landroid/content/Intent;)V", &[(&intent).into()])?;
+        let _ = env.delete_local_ref(intent);
+        let _ = env.delete_local_ref(cls_name);
+        let _ = env.delete_local_ref(k);
+        let _ = env.delete_local_ref(kv);
+        let _ = env.delete_local_ref(u);
+        let _ = env.delete_local_ref(uv);
+        Ok(())
+    })();
+    if let Err(e) = res {
+        let ex = take_exception_text(&mut env);
+        return Err(match ex {
+            Some(t) if !t.is_empty() => format!("打开登录窗口失败：{}", t),
+            _ => format!("打开登录窗口失败：{}", e),
+        });
+    }
+    Ok(())
+}
+
+/// 登录窗口是否仍打开
+pub fn web_login_running() -> bool {
+    let Some((vm_ptr, _)) = share::target() else { return false; };
+    let Ok(vm) = (unsafe { JavaVM::from_raw(vm_ptr as *mut RawJavaVM) }) else { return false; };
+    let Ok(mut env) = vm.attach_current_thread() else { return false; };
+    let res: jni::errors::Result<bool> = (|| {
+        let cls = weblogin_class(&mut env)?;
+        let v = env.get_static_field(&cls, "running", "Z")?;
+        Ok(v.z()?)
+    })();
+    if res.is_err() {
+        let _ = env.exception_clear();
+    }
+    res.unwrap_or(false)
+}
+
+/// 读取 localStorage 探测脚本最近一次的返回值（JSON 编码字符串）
+pub fn web_login_script_raw() -> String {
+    let Some((vm_ptr, _)) = share::target() else { return String::new(); };
+    let Ok(vm) = (unsafe { JavaVM::from_raw(vm_ptr as *mut RawJavaVM) }) else { return String::new(); };
+    let Ok(mut env) = vm.attach_current_thread() else { return String::new(); };
+    let res: jni::errors::Result<String> = (|| {
+        let cls = weblogin_class(&mut env)?;
+        let v = env
+            .get_static_field(&cls, "lastScriptRaw", "Ljava/lang/String;")?
+            .l()?;
+        if v.is_null() {
+            return Ok(String::new());
+        }
+        let js = unsafe { JString::from_raw(v.into_raw()) };
+        let s = env.get_string(&js)?.to_string_lossy().into_owned();
+        let _ = env.delete_local_ref(js);
+        Ok(s)
+    })();
+    if res.is_err() {
+        let _ = env.exception_clear();
+    }
+    res.unwrap_or_default()
+}
+
+/// 读取 WebView 中指定 URL 携带的 Cookie（多个 URL 合并为 "k=v; k2=v2" 整行）
+pub fn web_login_cookies(urls: &[String]) -> String {
+    let Some((vm_ptr, _)) = share::target() else { return String::new(); };
+    let Ok(vm) = (unsafe { JavaVM::from_raw(vm_ptr as *mut RawJavaVM) }) else { return String::new(); };
+    let Ok(mut env) = vm.attach_current_thread() else { return String::new(); };
+    let mut out = String::new();
+    let res: jni::errors::Result<()> = (|| {
+        let cm = env
+            .call_static_method("android/webkit/CookieManager", "getInstance", "()Landroid/webkit/CookieManager;", &[])?
+            .l()?;
+        for u in urls {
+            let us = env.new_string(u)?;
+            let c = env
+                .call_method(&cm, "getCookie", "(Ljava/lang/String;)Ljava/lang/String;", &[(&us).into()])?
+                .l()?;
+            let _ = env.delete_local_ref(us);
+            if c.is_null() {
+                continue;
+            }
+            let js = unsafe { JString::from_raw(c.into_raw()) };
+            let s = env.get_string(&js).map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+            let _ = env.delete_local_ref(js);
+            let s = s.trim();
+            if !s.is_empty() {
+                if !out.is_empty() {
+                    out.push_str("; ");
+                }
+                out.push_str(s);
+            }
+        }
+        let _ = env.delete_local_ref(cm);
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = env.exception_clear();
+    }
+    out
+}
+
+/// 关闭登录窗口（WebLoginActivity.finish()）
+pub fn web_login_close() {
+    let Some((vm_ptr, _)) = share::target() else { return; };
+    let Ok(vm) = (unsafe { JavaVM::from_raw(vm_ptr as *mut RawJavaVM) }) else { return; };
+    let Ok(mut env) = vm.attach_current_thread() else { return; };
+    let _ = (|| -> jni::errors::Result<()> {
+        let cls = weblogin_class(&mut env)?;
+        env.call_static_method(&cls, "close", "()V", &[])?;
+        Ok(())
+    })();
+    let _ = env.exception_clear();
 }

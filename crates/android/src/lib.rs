@@ -13,6 +13,8 @@ pub const VERSION: &str = armory_core::VERSION;
 
 pub mod ui;
 
+mod yunx;
+
 #[cfg(target_os = "android")]
 mod android;
 
@@ -29,7 +31,10 @@ pub use android::android_main;
 pub use share::{init as init_share, poll_shared_text, store_shared_text, take_shared_text};
 
 #[cfg(target_os = "android")]
-pub use sys::{publish_to_downloads, wakelock_acquire, wakelock_release};
+pub use sys::{
+    copy_text, install_apk, open_url, publish_to_downloads, publish_to_downloads_uri, wakelock_acquire,
+    wakelock_release, web_login_close, web_login_cookies, web_login_open, web_login_running, web_login_script_raw,
+};
 
 /// 桌面预览等非 Android 目标：没有系统分享 Intent
 #[cfg(not(target_os = "android"))]
@@ -52,3 +57,46 @@ pub fn wakelock_release() {}
 pub fn publish_to_downloads(_src: &std::path::Path, _name: &str) -> Result<String, String> {
     Err("仅 Android 支持保存到系统下载目录".into())
 }
+
+#[cfg(not(target_os = "android"))]
+pub fn publish_to_downloads_uri(_src: &std::path::Path, _name: &str) -> Result<(String, String), String> {
+    Err("仅 Android 支持保存到系统下载目录".into())
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn install_apk(_uri: &str, _name: &str) -> Result<(), String> {
+    Err("仅 Android 支持调起系统安装器".into())
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn copy_text(_text: &str) -> Result<(), String> {
+    Err("仅 Android 支持写入系统剪贴板".into())
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn open_url(_url: &str) -> Result<(), String> {
+    Err("仅 Android 支持打开链接".into())
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn web_login_open(_key: &str, _url: &str) -> Result<(), String> {
+    Err("仅 Android 支持内嵌网页登录".into())
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn web_login_running() -> bool {
+    false
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn web_login_script_raw() -> String {
+    String::new()
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn web_login_cookies(_urls: &[String]) -> String {
+    String::new()
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn web_login_close() {}

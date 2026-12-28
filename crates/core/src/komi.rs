@@ -137,7 +137,9 @@ impl FeedPlatform {
 
     /// 本机平台（默认选中项，与 Komi Store 默认跟随当前平台一致）
     pub fn current() -> FeedPlatform {
-        if cfg!(target_os = "windows") {
+        if cfg!(target_os = "android") {
+            FeedPlatform::Android
+        } else if cfg!(target_os = "windows") {
             FeedPlatform::Windows
         } else if cfg!(target_os = "macos") {
             FeedPlatform::Macos
@@ -1236,7 +1238,9 @@ pub fn pick_asset(assets: &[Asset]) -> Option<usize> {
 
 /// 当前运行平台（详情页下载默认选中）
 pub fn current_platform() -> &'static str {
-    if cfg!(target_os = "windows") {
+    if cfg!(target_os = "android") {
+        "Android"
+    } else if cfg!(target_os = "windows") {
         "Windows"
     } else if cfg!(target_os = "macos") {
         "macOS"
@@ -1291,8 +1295,8 @@ pub fn asset_platform(name: &str) -> &'static str {
     if linux {
         return "Linux";
     }
-    if n.ends_with(".apk") || n.ends_with(".aab") || n.contains("android") {
-        return "其他";
+    if n.ends_with(".apk") || n.ends_with(".aab") || n.ends_with(".apks") || n.contains("android") {
+        return "Android";
     }
     "其他"
 }
@@ -1312,10 +1316,55 @@ pub fn is_aux_asset(name: &str) -> bool {
         || n.ends_with(".md5")
 }
 
-/// 某个平台内推荐的资产下标：Windows 用全局 pick_asset；其他平台取第一个有效资产
+/// 从 Release 资产里挑最适合 Android 手机安装的 APK（arm64 优先 > 通用 > 32 位；跳过 .aab 与校验文件），返回下标
+pub fn pick_android_asset(assets: &[Asset]) -> Option<usize> {
+    let mut best: Option<(i32, usize)> = None;
+    for (i, a) in assets.iter().enumerate() {
+        let n = a.name.to_lowercase();
+        if is_aux_asset(&n) {
+            continue;
+        }
+        // .aab 不能直接安装，.apks 是分包集合，都跳过
+        if n.ends_with(".aab") || n.ends_with(".apks") || n.ends_with(".obb") {
+            continue;
+        }
+        if !n.ends_with(".apk") {
+            continue;
+        }
+        let mut score = 10i32;
+        if n.contains("arm64") || n.contains("aarch64") || n.contains("arm64-v8a") || n.contains("v8a") {
+            score += 8;
+        } else if n.contains("universal") || n.contains("allabi") || n.contains("noarch") {
+            score += 5;
+        } else if n.contains("x86_64") || n.contains("x64") {
+            score += 4;
+        } else if n.contains("armeabi") || n.contains("armv7") || n.contains("v7a") || n.contains("arm32") {
+            score += 2;
+        } else if n.contains("x86") {
+            score += 1;
+        }
+        if n.contains("release") || n.contains("signed") {
+            score += 2;
+        }
+        if n.contains("debug") || n.contains("symbol") || n.contains("beta") {
+            score -= 2;
+        }
+        match best {
+            Some((bs, _)) if bs >= score => {}
+            _ => best = Some((score, i)),
+        }
+    }
+    best.map(|b| b.1)
+}
+
+/// 某个平台内推荐的资产下标：Windows 用全局 pick_asset，Android 用 pick_android_asset；
+/// 其他平台取第一个有效资产
 pub fn recommend_in(assets: &[Asset], platform: &str) -> Option<usize> {
     if platform == "Windows" {
         return pick_asset(assets);
+    }
+    if platform == "Android" {
+        return pick_android_asset(assets);
     }
     assets
         .iter()

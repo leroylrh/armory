@@ -3,25 +3,37 @@
 复用 `crates/core`（`armory-core`）的纯逻辑，UI 用 eframe/egui（NativeActivity + glow）。
 包名 `com.luoronghui.armory`，应用名「藏器」，`minSdk 29` / `targetSdk 33`。
 
-## 功能
+## 功能（除「本机软件」外与桌面端一致，仅做竖屏自适应）
 
-- **分享接收**：系统分享面板（文本 / 链接）与「打开方式」直达，冷启动和热启动（`singleTask` + `onNewIntent`）都能自动解析
-- **链接解析**：视频走 `video::parse_text`（B 站 / 抖音 / 快手 / 微博 / AcFun / 小红书 / Pixiv 等分享文本），网盘与直链走 `yunx::detect`
-- **视频下载**：媒体列表（标题 / 作者 / 清晰度 / 大小），直链与 HLS 下载，进度、速度、取消
-- **网盘 / 直链**：夸克公开分享匿名列出文件并尝试取直链下载；直链 / GitHub 链接一键下载；其余网盘给出暂不支持说明
+- **顶栏**：Komi Store / YunX 下载 两个页签，右上角任务日志按钮与版本号
+- **Komi Store**：
+  - 发现 / 排行榜、平台与分类筛选、搜索（回车确认 / 刷新）、分页加载
+  - 仓库详情与 README、Release 资产选择与推荐 APK 下载、系统安装器调起
+  - 我的：已安装列表（可复制完整路径、移除记录）、收藏、GitHub 星标 / 仓库（未登录时提示，与桌面端一致）
+- **YunX 工作区**（`src/yunx.rs`）：
+  - 解析下载：粘贴分享文本或直链，解析 B 站 / 抖音 / 快手 / 小红书 / 微博 / AcFun / Pixiv 视频与图文、GitHub / 直链、网盘分享；我的收藏（解析 / 打开 / 删除）
+  - 云盘账号：9 个云盘平台账号卡片（夸克 / UC / 百度 / 123 / 115 / 迅雷 / 移动 / 蓝奏 / 光鸭），支持网页登录（内嵌 `WebLoginActivity` WebView 自动抓 Cookie）、账号密码登录（123 / 蓝奏）、手动 Cookie；多账号、设为主账号、改名、退出、空间容量与登录态校验
+  - 视频账号：B 站 / 小红书 / Pixiv Cookie 配置与网页登录
+  - 网盘浏览：目录进出与面包屑、新建文件夹、重命名、移动到、分享、删除、多选批量下载 / 删除 / 移动、排序（名称 / 大小升序降序）、复制名称
+  - 分享浏览：公开分享匿名列目录（未登录仅可浏览；下载直链与转存需登录）、转存到我的网盘、分享内下载
+  - 所有下载任务统一进入底部「任务日志」：进度 / 速度、取消 / 移除，完成后发布到公共目录
+- **分享接收**：系统分享面板（文本 / 链接）与「打开方式」直达，冷启动和热启动（`singleTask` + `onNewIntent`）都能自动解析并跳到 YunX 解析下载
 - **后台保活**：下载线程持有 `PARTIAL_WAKE_LOCK`（标签 `Armory:download`，引用计数），任务结束释放
 - **保存到公共目录**：下载完成后通过 MediaStore 发布到系统「下载」目录 `Download/Armory/<文件名>`（Android 16 自动回退 `_display_name` 列），成功后删除应用目录中的临时副本
+- **面板与提示**：底部任务日志面板可收起 / 展开；异步操作结果用顶部悬浮提示条展示，任意滚动位置可见
 - 内嵌 Noto Sans SC 中文字体（`assets/NotoSansSC-Regular.otf`，SIL OFL 1.1）
 - 数据目录：应用私有 `files/armory`；临时下载目录：`Android/data/com.luoronghui.armory/files/Download/SoftwareHub`（免存储权限）
 
 ## 目录
 
-- `src/lib.rs`：crate 入口，导出 `core`、`VERSION` 与平台能力（`publish_to_downloads` / `wakelock_*`，非 Android 为空实现）
-- `src/ui.rs`：移动端界面（跨平台可编译，桌面可跑预览）
+- `src/lib.rs`：crate 入口，导出 `core`、`VERSION` 与平台能力（`publish_to_downloads` / `wakelock_*` / 网页登录 JNI，非 Android 为空实现）
+- `src/ui.rs`：移动端主界面与 Komi Store 页（跨平台可编译，桌面可跑预览）
+- `src/yunx.rs`：YunX 工作区（解析下载 / 收藏 / 云盘账号 / 网盘浏览 / 分享浏览 / 弹窗与下载构造）
 - `src/android.rs`：`#[no_mangle] android_main`，仅 `target_os = "android"` 编译
 - `src/share.rs`：JNI 读取 `ACTION_SEND` / `ACTION_VIEW`，轮询热启动 Intent
-- `src/sys.rs`：JNI 封装 WakeLock 与 MediaStore 公共下载目录发布
+- `src/sys.rs`：JNI 封装 WakeLock、MediaStore 公共下载目录发布、打开链接 / 复制文本、WebView 登录桥接
 - `java/com/luoronghui/armory/MainActivity.java`：继承 `NativeActivity`，`onNewIntent` 时 `setIntent`
+- `java/com/luoronghui/armory/WebLoginActivity.java`：网页登录用的 WebView 窗口（捕获 Cookie / localStorage 脚本）
 - `AndroidManifest.xml` / `res/`：清单、图标、权限（INTERNET / WAKE_LOCK）
 - `build-apk.ps1`：一条命令完成交叉编译 → javac+d8 → aapt2 → zip → zipalign → apksigner
 - `examples/preview.rs`：Windows 上以 390×844 窗口预览移动端界面
@@ -58,4 +70,4 @@ adb shell am start -n com.luoronghui.armory/com.luoronghui.armory.MainActivity
 adb shell am start -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT "https://www.bilibili.com/video/BV1xx411c7mD" -n com.luoronghui.armory/com.luoronghui.armory.MainActivity
 ```
 
-已在本机 `Medium_Phone_API_36.1`（x86_64）模拟器上跑通：冷/热启动分享自动解析；B 站视频解析 1080P 94.1 MB 并下载，完成后出现在公共目录 `Download/Armory/`，任务卡片显示保存位置；限速下载时 `dumpsys power` 可见 `PARTIAL_WAKE_LOCK 'Armory:download'`，结束自动释放；夸克分享链接可列出文件。
+已在本机 `Medium_Phone_API_36.1`（x86_64）模拟器上跑通：冷/热启动分享自动解析；B 站视频解析并下载、直链下载，完成后出现在公共目录 `Download/Armory/`；限速下载时 `dumpsys power` 可见 `PARTIAL_WAKE_LOCK 'Armory:download'`，结束自动释放；Komi Store 发现 / 搜索 / 详情 / 推荐 APK 下载与安装器调起、已安装记录；YunX 解析下载（视频 / 直链 / 夸克分享列目录与子目录）、收藏、手动 Cookie 保存与退出、账号详情与账号密码弹窗、网页登录窗口（`WebLoginActivity`）打开与取消、网盘浏览与错误重试、任务日志长标题省略。

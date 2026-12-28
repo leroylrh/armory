@@ -5,7 +5,7 @@
 //!
 //! 该模块不依赖 Android API，宿主机上可用 `cargo run -p armory-android --example preview` 预览。
 
-use armory_core::{download, model, util, video, yunx};
+use armory_core::{download, komi, model, util, yunx};
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, Layout, Align, Margin, RichText, Stroke, Vec2};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,39 +17,178 @@ use std::time::Duration;
 const FONT_SC: &[u8] = include_bytes!("../assets/NotoSansSC-Regular.otf");
 
 const BG: Color32 = Color32::from_rgb(0xF7, 0xF7, 0xF5);
-const CARD: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
-const TEXT: Color32 = Color32::from_rgb(0x1A, 0x1A, 0x1A);
-const MUTED: Color32 = Color32::from_rgb(0x77, 0x77, 0x72);
-const BORDER: Color32 = Color32::from_rgb(0xE4, 0xE4, 0xE0);
-const TRACK: Color32 = Color32::from_rgb(0xEC, 0xEC, 0xE8);
-const ACCENT: Color32 = Color32::from_rgb(0xD9, 0x77, 0x06);
+pub(crate) const CARD: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+pub(crate) const TEXT: Color32 = Color32::from_rgb(0x1A, 0x1A, 0x1A);
+pub(crate) const MUTED: Color32 = Color32::from_rgb(0x77, 0x77, 0x72);
+pub(crate) const BORDER: Color32 = Color32::from_rgb(0xE4, 0xE4, 0xE0);
+pub(crate) const TRACK: Color32 = Color32::from_rgb(0xEC, 0xEC, 0xE8);
+pub(crate) const ACCENT: Color32 = Color32::from_rgb(0xD9, 0x77, 0x06);
 
 /// 解析结果
-enum Stage {
-    Idle,
-    Video(video::VideoResult),
-    Netdisk(Netdisk),
-    Error(String),
-}
-
-/// 网盘 / 直链解析区域状态
-struct Netdisk {
-    parsed: yunx::Parsed,
-    loading: bool,
-    files: Vec<yunx::PanFile>,
-    ctx: Option<yunx::QuarkCtx>,
-    note: String,
-}
-
-enum ParseOutcome {
-    Video(video::VideoResult),
-    Netdisk(yunx::Parsed),
-}
-
 enum TaskResult {
     Running,
-    Done { published: Result<String, String> },
+    Done {
+        saved: Result<String, String>,
+        /// APK 下载后调起系统安装器的结果（只有「下载并安装」的任务才有）
+        install: Option<Result<(), String>>,
+    },
     Failed(String),
+}
+
+/// 顶部工作区页签：对应桌面端「本机软件 / Komi Store / YunX 下载」——Android 端不包含本机软件
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MainTab {
+    Yunx,
+    Komi,
+}
+
+/// Komi Store 侧栏子页签（发现 / 排行榜 / 已安装 / 收藏 / 星标 / 仓库）
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StoreTab {
+    Discover,
+    Rank,
+    Installed,
+    Favorites,
+    Starred,
+    Repos,
+}
+
+impl StoreTab {
+    /// 走 GitHub Search 列表流（发现 / 排行榜）
+    fn is_feed(self) -> bool {
+        matches!(self, StoreTab::Discover | StoreTab::Rank)
+    }
+    /// 走 GitHub 账号列表（我的 · 星标 / 仓库）
+    fn is_gh(self) -> bool {
+        matches!(self, StoreTab::Starred | StoreTab::Repos)
+    }
+}
+
+enum KomiMsg {
+    List {
+        gen: u64,
+        more: bool,
+        res: Result<(Vec<komi::Repo>, bool), String>,
+    },
+    Detail {
+        gen: u64,
+        res: Result<(komi::Release, Option<String>), String>,
+    },
+    Star {
+        gen: u64,
+        res: Result<bool, String>,
+    },
+    /// 「更新 / 重装」重新拉取最新 Release 并挑选 Android 安装包
+    Reinstall {
+        full: String,
+        name: String,
+        res: Result<(String, String, String), String>,
+    },
+}
+
+struct KomiDetail {
+    repo: komi::Repo,
+    loading: bool,
+    release: Option<komi::Release>,
+    readme: Option<String>,
+    error: String,
+    /// 当前选中的资产平台页签（默认 = 当前平台 Android）
+    plat: String,
+    starred: bool,
+    star_busy: bool,
+    star_note: String,
+}
+
+/// Komi Store（Android 版）状态：页面结构、文案与桌面端一致，仅改为竖屏自适应
+struct StoreState {
+    tab: StoreTab,
+    query: String,
+    platform: komi::FeedPlatform,
+    category: komi::FeedCategory,
+    chart: komi::RankChart,
+    token: String,
+    token_input: String,
+    komi_file: komi::KomiFile,
+    started: bool,
+    loading: bool,
+    more_loading: bool,
+    repos: Vec<komi::Repo>,
+    has_more: bool,
+    page: usize,
+    error: String,
+    gen: u64,
+    tx: Sender<KomiMsg>,
+    rx: Receiver<KomiMsg>,
+    detail: Option<KomiDetail>,
+    detail_gen: u64,
+    /// 切换标签/筛选后把列表滚回顶部
+    scroll_top: bool,
+    /// 轻提示（已复制链接等），数秒后自动消失
+    notice: String,
+    notice_last: String,
+    notice_since: f64,
+    /// 展开 GitHub 令牌输入框
+    show_token: bool,
+}
+
+const GITHUB_TOKEN_FILE: &str = "github_token.txt";
+
+impl StoreState {
+    fn new() -> Self {
+        let (tx, rx) = channel();
+        let token = std::fs::read_to_string(util::appdata_dir().join(GITHUB_TOKEN_FILE))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        Self {
+            tab: StoreTab::Discover,
+            query: String::new(),
+            platform: komi::FeedPlatform::current(),
+            category: komi::FeedCategory::All,
+            chart: komi::RankChart::Trending,
+            token,
+            token_input: String::new(),
+            komi_file: komi::load(),
+            started: false,
+            loading: false,
+            more_loading: false,
+            repos: Vec::new(),
+            has_more: false,
+            page: 1,
+            error: String::new(),
+            gen: 1,
+            tx,
+            rx,
+            detail: None,
+            detail_gen: 1,
+            scroll_top: false,
+            notice: String::new(),
+            notice_last: String::new(),
+            notice_since: 0.0,
+            show_token: false,
+        }
+    }
+}
+
+/// 商店页一次渲染收集到的用户操作
+enum StoreAction {
+    SetTab(StoreTab),
+    SetPlatform(komi::FeedPlatform),
+    SetCategory(komi::FeedCategory),
+    SetChart(komi::RankChart),
+    /// 回车搜索（与桌面端一致：切到「发现」并拉取）
+    Search,
+    Reload,
+    LoadMore,
+    Open(komi::Repo),
+    Back,
+    SaveToken,
+    Download { name: String, url: String, meta: Option<(String, String, String)> },
+    OpenUrl(String),
+    CopyUrl { name: String, url: String },
+    /// 复制已安装 APK 的保存路径（「目录」按钮）
+    CopyPath(String),
+    StarToggle,
+    Reinstall { full: String, name: String },
 }
 
 struct DownloadTask {
@@ -68,19 +207,20 @@ impl DownloadTask {
 }
 
 pub struct ArmoryApp {
-    input: String,
-    parsing: bool,
-    parse_tx: Sender<Result<ParseOutcome, String>>,
-    parse_rx: Receiver<Result<ParseOutcome, String>>,
-    netdisk_tx: Sender<Result<(yunx::QuarkCtx, Vec<yunx::PanFile>), String>>,
-    netdisk_rx: Receiver<Result<(yunx::QuarkCtx, Vec<yunx::PanFile>), String>>,
-    stage: Stage,
+    /// YunX 工作区（解析下载 / 收藏 / 账号 / 网盘 / 分享浏览）
+    yunx: crate::yunx::YunxUi,
     tasks: Vec<DownloadTask>,
     next_id: u64,
     /// 由系统分享 Intent 带入的文本，首帧自动触发解析
     pending_auto_parse: bool,
     /// 上次轮询系统分享 Intent 的时间（应用驻留后台时再次分享）
     last_share_poll: Option<std::time::Instant>,
+    /// 当前主标签页
+    tab: MainTab,
+    /// Komi 商店状态
+    store: StoreState,
+    /// 任务日志底部面板是否展开
+    jobs_open: bool,
 }
 
 impl ArmoryApp {
@@ -88,140 +228,42 @@ impl ArmoryApp {
         let ctx = &cc.egui_ctx;
         load_fonts(ctx);
         install_style(ctx);
-        let (parse_tx, parse_rx) = channel();
-        let (netdisk_tx, netdisk_rx) = channel();
         let initial = crate::take_shared_text();
         let pending_auto_parse = initial.is_some();
         Self {
-            input: initial.unwrap_or_default(),
-            parsing: false,
-            parse_tx,
-            parse_rx,
-            netdisk_tx,
-            netdisk_rx,
-            stage: Stage::Idle,
+            yunx: crate::yunx::YunxUi::new(initial),
             tasks: Vec::new(),
             next_id: 1,
             pending_auto_parse,
             last_share_poll: None,
+            tab: MainTab::Yunx,
+            store: StoreState::new(),
+            jobs_open: false,
         }
     }
 
     /// 供外部（如 Android 分享 Intent）直接填入待解析文本
     pub fn set_input(&mut self, text: impl Into<String>) {
-        self.input = text.into();
+        self.yunx.set_input(text);
     }
 
-    fn start_parse(&mut self, ctx: &egui::Context) {
-        let text = self.input.trim().to_string();
-        if text.is_empty() {
-            self.stage = Stage::Error("请先粘贴分享链接或口令".into());
-            return;
-        }
-        if self.parsing {
-            return;
-        }
-        self.parsing = true;
-        self.stage = Stage::Idle;
-        let tx = self.parse_tx.clone();
-        ctx.request_repaint();
-        std::thread::spawn(move || {
-            let outcome = (|| -> Result<ParseOutcome, String> {
-                if video::detect_link(&text).is_some() {
-                    return video::parse_text(&text).map(ParseOutcome::Video);
-                }
-                let parsed = yunx::detect(&text);
-                if parsed.platform == yunx::Platform::Unknown {
-                    return Err("没有识别到受支持的链接".into());
-                }
-                Ok(ParseOutcome::Netdisk(parsed))
-            })();
-            let _ = tx.send(outcome);
-        });
-    }
-
-    fn poll_parse(&mut self, ctx: &egui::Context) {
-        while let Ok(msg) = self.parse_rx.try_recv() {
-            self.parsing = false;
-            self.stage = match msg {
-                Ok(ParseOutcome::Video(r)) => Stage::Video(r),
-                Ok(ParseOutcome::Netdisk(p)) => self.begin_netdisk(ctx, p),
-                Err(e) => Stage::Error(e),
-            };
-        }
-        while let Ok(msg) = self.netdisk_rx.try_recv() {
-            if let Stage::Netdisk(n) = &mut self.stage {
-                n.loading = false;
-                match msg {
-                    Ok((c, files)) => {
-                        n.ctx = Some(c);
-                        n.files = files;
-                    }
-                    Err(e) => n.note = e,
-                }
-            }
-        }
-    }
-
-    /// 网盘链接进入解析区：夸克公开分享直接拉文件列表；直链 / GitHub 给下载按钮；其余给出说明
-    fn begin_netdisk(&mut self, ctx: &egui::Context, p: yunx::Parsed) -> Stage {
-        match p.platform {
-            yunx::Platform::Quark if !p.pwd_id.is_empty() => {
-                let tx = self.netdisk_tx.clone();
-                let pwd_id = p.pwd_id.clone();
-                let passcode = p.passcode.clone();
-                ctx.request_repaint();
-                std::thread::spawn(move || {
-                    let agent = yunx::browser_agent();
-                    let res = yunx::quark_list(&agent, &pwd_id, &passcode);
-                    let _ = tx.send(res);
-                });
-                Stage::Netdisk(Netdisk {
-                    parsed: p,
-                    loading: true,
-                    files: Vec::new(),
-                    ctx: None,
-                    note: String::new(),
-                })
-            }
-            yunx::Platform::Quark => Stage::Netdisk(Netdisk {
-                parsed: p,
-                loading: false,
-                files: Vec::new(),
-                ctx: None,
-                note: "不是有效的夸克分享链接（缺少 /s/<id>）".into(),
-            }),
-            yunx::Platform::Direct | yunx::Platform::GitHub => Stage::Netdisk(Netdisk {
-                parsed: p,
-                loading: false,
-                files: Vec::new(),
-                ctx: None,
-                note: String::new(),
-            }),
-            _ => {
-                let note = format!(
-                    "{}：Android 端暂未支持解析该网盘（需要账号登录或单独接口），可在对应 App 内下载。",
-                    p.platform.label()
-                );
-                Stage::Netdisk(Netdisk {
-                    parsed: p,
-                    loading: false,
-                    files: Vec::new(),
-                    ctx: None,
-                    note,
-                })
-            }
-        }
-    }
-
-    /// 统一的后台下载任务：持 WakeLock → 下载 → 发布到系统「下载」目录（成功后删除应用目录副本）→ 释放 WakeLock
-    fn spawn_download<F>(&mut self, ctx: &egui::Context, label: String, dest: PathBuf, run: F)
-    where
+    /// 统一的后台下载任务：持 WakeLock → 下载 → 发布到系统「下载」目录（成功后删除应用目录副本）→ 释放 WakeLock；
+    /// `record = Some((full_name, 仓库名, 版本))` 表示 APK 安装任务：下载完成后调起系统安装器，并写入「已安装」记录
+    fn spawn_download<F>(
+        &mut self,
+        ctx: &egui::Context,
+        label: String,
+        dest: PathBuf,
+        record: Option<(String, String, String)>,
+        run: F,
+    ) where
         F: FnOnce(&Arc<download::DlProgress>, &Arc<AtomicBool>) -> Result<(), String> + Send + 'static,
     {
         if self.tasks.iter().any(|t| t.dest == dest && t.is_running()) {
             return;
         }
+        // 新下载开始后自动展开任务日志，方便看到进度
+        self.jobs_open = true;
         let prog = download::DlProgress::new();
         let cancel = Arc::new(AtomicBool::new(false));
         let result = Arc::new(Mutex::new(TaskResult::Running));
@@ -245,12 +287,37 @@ impl ArmoryApp {
                         .file_name()
                         .map(|s| s.to_string_lossy().to_string())
                         .unwrap_or_else(|| "download.bin".into());
-                    let published = crate::publish_to_downloads(&dest, &name);
+                    let published = crate::publish_to_downloads_uri(&dest, &name);
+                    let install = match (&record, &published) {
+                        (Some(_), Ok((_, uri))) => Some(crate::install_apk(uri, &name)),
+                        (Some(_), Err(_)) => None,
+                        (None, _) => None,
+                    };
                     if published.is_ok() {
                         let _ = std::fs::remove_file(&dest);
                         let _ = std::fs::remove_file(format!("{}.shxmeta", dest.display()));
                     }
-                    TaskResult::Done { published }
+                    // 调起系统安装器成功后记入「已安装」列表（与桌面端安装记录一致）
+                    if let (Some((full, repo_name, version)), Some(Ok(()))) = (&record, &install) {
+                        let mut f = komi::load();
+                        f.installed.retain(|i| !i.full_name.eq_ignore_ascii_case(full));
+                        f.installed.insert(
+                            0,
+                            komi::InstalledItem {
+                                full_name: full.clone(),
+                                name: repo_name.clone(),
+                                version: version.clone(),
+                                asset: name.clone(),
+                                path: format!("/sdcard/Download/Armory/{}", name),
+                                time: fmt_local_time(komi::unix_now()),
+                            },
+                        );
+                        komi::save(&f);
+                    }
+                    TaskResult::Done {
+                        saved: published.map(|(label, _)| label),
+                        install,
+                    }
                 }
                 Err(e) => TaskResult::Failed(e),
             };
@@ -259,76 +326,413 @@ impl ArmoryApp {
         });
     }
 
-    fn start_video_download(&mut self, ctx: &egui::Context, media: video::VideoMedia, title: &str) {
-        let dir = util::download_root().join("Video");
+/// Komi 商店资产下载：GitHub 资产走默认镜像加速（镜像失败自动回退直连）；
+    /// `meta = Some((full_name, 仓库名, 版本))` 时下载完调起系统安装器并记入「已安装」
+    fn start_asset_download(
+        &mut self,
+        ctx: &egui::Context,
+        name: String,
+        url: String,
+        meta: Option<(String, String, String)>,
+    ) {
+        let dir = util::download_root().join("Store");
         if let Err(e) = std::fs::create_dir_all(&dir) {
-            self.stage = Stage::Error(format!("无法创建下载目录：{}", e));
+            self.store.notice = format!("无法创建下载目录：{}", e);
             return;
         }
-        let dest = dir.join(safe_file_name(&media.file_name));
-        let label = if media.quality.is_empty() {
-            title.to_string()
-        } else {
-            format!("{} · {}", title, media.quality)
-        };
-        let dest_t = dest.clone();
-        self.spawn_download(ctx, label, dest, move |prog, cancel| {
-            let opts = model::DownloadOpts::default();
-            if media.is_hls {
-                video::download_hls(&media.url, &media.headers, &dest_t, prog, cancel, &opts)
-            } else {
-                let agent = download::new_agent();
-                let cands = download::candidates_for(&media.url, &[]);
-                yunx::download_resume_opts(&agent, &cands, &dest_t, 4, prog, cancel, &media.headers, &opts)
-            }
-        });
-    }
-
-    /// 夸克分享文件：后台取直链后下载（匿名直链可能被限制，失败原因会显示在任务里）
-    fn start_cloud_download(&mut self, ctx: &egui::Context, qctx: yunx::QuarkCtx, file: yunx::PanFile) {
-        let dir = util::download_root().join("Cloud");
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            self.stage = Stage::Error(format!("无法创建下载目录：{}", e));
-            return;
-        }
-        let dest = dir.join(safe_file_name(&file.name));
-        let label = format!("{} · {}", file.name, util::fmt_bytes(file.size));
-        let dest_t = dest.clone();
-        self.spawn_download(ctx, label, dest, move |prog, cancel| {
-            let agent = yunx::browser_agent();
-            let url = yunx::quark_download_url(&agent, &qctx, &file)?;
-            let dl_agent = download::new_agent();
-            let cands = download::candidates_for(&url, &[]);
-            let opts = model::DownloadOpts::default();
-            yunx::download_resume_opts(&dl_agent, &cands, &dest_t, 4, prog, cancel, &[], &opts)
-        });
-    }
-
-    /// 直链 / GitHub 链接下载
-    fn start_direct_download(&mut self, ctx: &egui::Context, url: String) {
-        let dir = util::download_root().join("Other");
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            self.stage = Stage::Error(format!("无法创建下载目录：{}", e));
-            return;
-        }
-        let raw = url
-            .split(&['?', '#'][..])
-            .next()
-            .unwrap_or(&url)
-            .rsplit('/')
-            .next()
-            .filter(|s| !s.is_empty())
-            .unwrap_or("download.bin");
-        let name = percent_decode(raw);
         let dest = dir.join(safe_file_name(&name));
-        let label = name.clone();
+        let label = format!("Komi · {}", name);
         let dest_t = dest.clone();
-        self.spawn_download(ctx, label, dest, move |prog, cancel| {
+        let mirrors: Vec<String> = model::DEFAULT_MIRRORS.iter().map(|s| s.to_string()).collect();
+        self.spawn_download(ctx, label, dest, meta, move |prog, cancel| {
             let agent = download::new_agent();
-            let cands = download::candidates_for(&url, &[]);
+            let cands = download::candidates_for(&url, &mirrors);
             let opts = model::DownloadOpts::default();
             yunx::download_resume_opts(&agent, &cands, &dest_t, 4, prog, cancel, &[], &opts)
         });
+    }
+
+    // ------------------------------------------------------------------ Komi Store
+    /// 拉取当前标签第 1 页（对应桌面端 komi_fetch / komi_gh_fetch）
+    fn store_reload(&mut self, ctx: &egui::Context) {
+        let st = &mut self.store;
+        st.gen = st.gen.wrapping_add(1);
+        let gen = st.gen;
+        st.loading = false;
+        st.more_loading = false;
+        st.error.clear();
+        st.repos.clear();
+        st.has_more = false;
+        st.page = 1;
+        st.scroll_top = true;
+        let tab = st.tab;
+        let token = st.token.trim().to_string();
+        // 已安装 / 收藏：本地数据，不联网
+        if !tab.is_feed() && !tab.is_gh() {
+            return;
+        }
+        // 星标 / 仓库：未登录时不发请求，界面显示「未登录」卡片
+        if tab.is_gh() && token.is_empty() {
+            return;
+        }
+        st.loading = true;
+        let platform = st.platform;
+        let kw = st.query.trim().to_string();
+        let category = st.category;
+        let chart = st.chart;
+        let tx = st.tx.clone();
+        let ui = ctx.clone();
+        std::thread::spawn(move || {
+            let ag = komi::agent();
+            let res = match tab {
+                StoreTab::Discover if !kw.is_empty() => {
+                    komi::keyword_search_page(&ag, &kw, platform, &token, 1)
+                }
+                StoreTab::Discover => komi::search_page(
+                    &ag,
+                    &komi::feed_query(platform, category, &kw),
+                    &token,
+                    "stars",
+                    1,
+                ),
+                StoreTab::Rank => komi::search_page(
+                    &ag,
+                    &komi::rank_query(chart, platform),
+                    &token,
+                    komi::rank_sort(chart),
+                    1,
+                ),
+                StoreTab::Starred => komi::user_starred(&ag, &token, 1),
+                StoreTab::Repos => komi::user_repos(&ag, &token, 1),
+                StoreTab::Installed | StoreTab::Favorites => Ok((Vec::new(), false)),
+            };
+            let _ = tx.send(KomiMsg::List { gen, more: false, res });
+            ui.request_repaint();
+        });
+    }
+
+    fn store_load_more(&mut self, ctx: &egui::Context) {
+        let st = &mut self.store;
+        if st.loading || st.more_loading || !st.has_more {
+            return;
+        }
+        let tab = st.tab;
+        let token = st.token.trim().to_string();
+        if tab.is_gh() && token.is_empty() {
+            return;
+        }
+        let page = st.page + 1;
+        st.more_loading = true;
+        let gen = st.gen;
+        let platform = st.platform;
+        let kw = st.query.trim().to_string();
+        let category = st.category;
+        let chart = st.chart;
+        let tx = st.tx.clone();
+        let ui = ctx.clone();
+        std::thread::spawn(move || {
+            let ag = komi::agent();
+            let res = match tab {
+                StoreTab::Discover if !kw.is_empty() => {
+                    komi::keyword_search_page(&ag, &kw, platform, &token, page)
+                }
+                StoreTab::Discover => komi::search_page(
+                    &ag,
+                    &komi::feed_query(platform, category, &kw),
+                    &token,
+                    "stars",
+                    page,
+                ),
+                StoreTab::Rank => komi::search_page(
+                    &ag,
+                    &komi::rank_query(chart, platform),
+                    &token,
+                    komi::rank_sort(chart),
+                    page,
+                ),
+                StoreTab::Starred => komi::user_starred(&ag, &token, page),
+                StoreTab::Repos => komi::user_repos(&ag, &token, page),
+                StoreTab::Installed | StoreTab::Favorites => Ok((Vec::new(), false)),
+            };
+            let _ = tx.send(KomiMsg::List { gen, more: true, res });
+            ui.request_repaint();
+        });
+    }
+
+    /// 打开仓库详情：拉最新 Release + README；已填写令牌时顺便查询 Star 状态
+    fn store_open_detail(&mut self, ctx: &egui::Context, repo: komi::Repo) {
+        let st = &mut self.store;
+        st.detail_gen = st.detail_gen.wrapping_add(1);
+        st.scroll_top = true;
+        let gen = st.detail_gen;
+        let token = st.token.trim().to_string();
+        st.detail = Some(KomiDetail {
+            repo: repo.clone(),
+            loading: true,
+            release: None,
+            readme: None,
+            error: String::new(),
+            plat: komi::current_platform().to_string(),
+            starred: false,
+            star_busy: !token.is_empty(),
+            star_note: String::new(),
+        });
+        let tx = st.tx.clone();
+        let ui = ctx.clone();
+        let full = repo.full_name.clone();
+        let token2 = token.clone();
+        std::thread::spawn(move || {
+            let ag = komi::agent();
+            let res = komi::releases(&ag, &full, &token2, 1)
+                .and_then(|mut v| {
+                    v.drain(..)
+                        .next()
+                        .ok_or_else(|| "该仓库还没有发布任何 Release".to_string())
+                })
+                .map(|rel| {
+                    let readme = komi::fetch_readme(&ag, &full, &token2).ok();
+                    (rel, readme)
+                });
+            let _ = tx.send(KomiMsg::Detail { gen, res });
+            ui.request_repaint();
+        });
+        if !token.is_empty() {
+            let tx = st.tx.clone();
+            let ui = ctx.clone();
+            let full = repo.full_name.clone();
+            std::thread::spawn(move || {
+                let ag = komi::agent();
+                let res = komi::star_status(&ag, &full, &token);
+                let _ = tx.send(KomiMsg::Star { gen, res });
+                ui.request_repaint();
+            });
+        }
+    }
+
+    /// 详情页 Star / 取消 Star（需 GitHub 令牌，与桌面端一致）
+    fn store_toggle_star(&mut self, ctx: &egui::Context) {
+        let token = self.store.token.trim().to_string();
+        if token.is_empty() {
+            if let Some(d) = self.store.detail.as_mut() {
+                d.star_note = "需要 GitHub 令牌：请在「我的 · 星标 / 仓库」填写 GitHub 令牌".into();
+            }
+            return;
+        }
+        let Some(d) = self.store.detail.as_ref() else {
+            return;
+        };
+        if d.star_busy {
+            return;
+        }
+        let full = d.repo.full_name.clone();
+        let target = !d.starred;
+        let gen = self.store.detail_gen;
+        if let Some(d) = self.store.detail.as_mut() {
+            d.star_busy = true;
+            d.star_note.clear();
+        }
+        let tx = self.store.tx.clone();
+        let ui = ctx.clone();
+        std::thread::spawn(move || {
+            let ag = komi::agent();
+            let res = komi::set_star(&ag, &full, &token, target).map(|_| target);
+            let _ = tx.send(KomiMsg::Star { gen, res });
+            ui.request_repaint();
+        });
+    }
+
+    /// 「更新 / 重装」：重新获取最新 Release，挑选 Android 安装包下载并安装
+    fn store_reinstall(&mut self, ctx: &egui::Context, full: String, name: String) {
+        let st = &mut self.store;
+        let token = st.token.trim().to_string();
+        let tx = st.tx.clone();
+        let ui = ctx.clone();
+        st.notice = format!("正在获取 {} 的最新 Release…", name);
+        std::thread::spawn(move || {
+            let ag = komi::agent();
+            let res = komi::releases(&ag, &full, &token, 1)
+                .and_then(|mut v| {
+                    v.drain(..)
+                        .next()
+                        .ok_or_else(|| "该仓库还没有发布任何 Release".to_string())
+                })
+                .and_then(|rel| {
+                    let idx = komi::pick_android_asset(&rel.assets).ok_or_else(|| {
+                        "该 Release 没有可安装的 APK（暂不支持 .aab / 分包）".to_string()
+                    })?;
+                    let a = rel.assets[idx].clone();
+                    Ok((rel.display_ver(), a.name, a.url))
+                });
+            let _ = tx.send(KomiMsg::Reinstall { full, name, res });
+            ui.request_repaint();
+        });
+    }
+
+    /// 执行商店页收集到的操作
+    fn store_dispatch(&mut self, ctx: &egui::Context, actions: Vec<StoreAction>) {
+        for a in actions {
+            match a {
+                StoreAction::SetTab(t) => {
+                    self.store.tab = t;
+                    self.store.notice.clear();
+                    self.store.error.clear();
+                    self.store.detail = None;
+                    if matches!(t, StoreTab::Installed | StoreTab::Favorites) {
+                        self.store.komi_file = komi::load();
+                    }
+                    self.store_reload(ctx);
+                }
+                StoreAction::SetPlatform(p) => {
+                    // 与桌面端一致：排行榜上切换平台留在排行榜；其他页签切换平台回到「发现」
+                    self.store.platform = p;
+                    self.store.detail = None;
+                    if self.store.tab != StoreTab::Rank {
+                        self.store.tab = StoreTab::Discover;
+                    }
+                    self.store_reload(ctx);
+                }
+                StoreAction::SetCategory(c) => {
+                    self.store.category = c;
+                    self.store.tab = StoreTab::Discover;
+                    self.store.detail = None;
+                    self.store_reload(ctx);
+                }
+                StoreAction::SetChart(c) => {
+                    self.store.chart = c;
+                    self.store_reload(ctx);
+                }
+                StoreAction::Search => {
+                    self.store.tab = StoreTab::Discover;
+                    self.store_reload(ctx);
+                }
+                StoreAction::Reload => {
+                    if matches!(self.store.tab, StoreTab::Installed | StoreTab::Favorites) {
+                        self.store.komi_file = komi::load();
+                    }
+                    self.store_reload(ctx);
+                }
+                StoreAction::LoadMore => self.store_load_more(ctx),
+                StoreAction::Open(repo) => self.store_open_detail(ctx, repo),
+                StoreAction::Back => {
+                    self.store.detail = None;
+                    self.store.notice.clear();
+                    self.store.scroll_top = true;
+                    self.store.komi_file = komi::load();
+                }
+                StoreAction::SaveToken => {
+                    let t = self.store.token_input.trim().to_string();
+                    if t.is_empty() {
+                        self.store.notice = "GitHub 令牌不能为空".into();
+                        continue;
+                    }
+                    let dir = util::appdata_dir();
+                    let _ = std::fs::create_dir_all(&dir);
+                    match std::fs::write(dir.join(GITHUB_TOKEN_FILE), &t) {
+                        Ok(()) => {
+                            self.store.token = t;
+                            self.store.token_input.clear();
+                            self.store.notice = "已保存 GitHub 令牌".into();
+                            self.store_reload(ctx);
+                        }
+                        Err(e) => self.store.notice = format!("保存令牌失败：{}", e),
+                    }
+                }
+                StoreAction::Download { name, url, meta } => {
+                    self.start_asset_download(ctx, name, url, meta);
+                }
+                StoreAction::OpenUrl(url) => {
+                    let _ = crate::open_url(&url);
+                }
+                StoreAction::CopyUrl { name, url } => {
+                    let _ = crate::copy_text(&url);
+                    self.store.notice = format!("已复制链接：{}", name);
+                }
+                StoreAction::CopyPath(path) => {
+                    let _ = crate::copy_text(&path);
+                    self.store.notice = format!("已复制路径：{}", path);
+                }
+                StoreAction::StarToggle => self.store_toggle_star(ctx),
+                StoreAction::Reinstall { full, name } => self.store_reinstall(ctx, full, name),
+            }
+        }
+    }
+
+    fn poll_store(&mut self, ctx: &egui::Context) {
+        let mut msgs = Vec::new();
+        while let Ok(m) = self.store.rx.try_recv() {
+            msgs.push(m);
+        }
+        for m in msgs {
+            match m {
+                KomiMsg::List { gen, more, res } => {
+                    let st = &mut self.store;
+                    if gen != st.gen {
+                        continue;
+                    }
+                    if more {
+                        st.more_loading = false;
+                    } else {
+                        st.loading = false;
+                    }
+                    match res {
+                        Ok((repos, has_more)) => {
+                            if more {
+                                st.repos.extend(repos);
+                                st.page += 1;
+                            } else {
+                                st.repos = repos;
+                                st.page = 1;
+                            }
+                            st.has_more = has_more;
+                            st.error.clear();
+                        }
+                        Err(e) => {
+                            st.error = if more { format!("加载下一页失败：{}", e) } else { e };
+                        }
+                    }
+                }
+                KomiMsg::Detail { gen, res } => {
+                    let st = &mut self.store;
+                    if gen != st.detail_gen {
+                        continue;
+                    }
+                    if let Some(d) = st.detail.as_mut() {
+                        d.loading = false;
+                        match res {
+                            Ok((rel, readme)) => {
+                                d.release = Some(rel);
+                                d.readme = readme;
+                                d.error.clear();
+                            }
+                            Err(e) => d.error = e,
+                        }
+                    }
+                }
+                KomiMsg::Star { gen, res } => {
+                    let st = &mut self.store;
+                    if gen != st.detail_gen {
+                        continue;
+                    }
+                    if let Some(d) = st.detail.as_mut() {
+                        d.star_busy = false;
+                        match res {
+                            Ok(v) => {
+                                d.starred = v;
+                                d.star_note.clear();
+                            }
+                            Err(e) => d.star_note = e,
+                        }
+                    }
+                }
+                KomiMsg::Reinstall { full, name, res } => match res {
+                    Ok((ver, asset, url)) => {
+                        self.store.notice.clear();
+                        self.start_asset_download(ctx, asset, url, Some((full, name, ver)));
+                    }
+                    Err(e) => self.store.notice = format!("更新失败：{}", e),
+                },
+            }
+        }
     }
 }
 
@@ -336,36 +740,61 @@ impl eframe::App for ArmoryApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.pending_auto_parse {
             self.pending_auto_parse = false;
-            self.start_parse(ctx);
+            self.yunx.start_parse(ctx);
         }
         // 应用驻留后台时再次从系统分享进来：每 500ms 轮询一次 Activity Intent
         let now = std::time::Instant::now();
         if self.last_share_poll.map_or(true, |t| now.duration_since(t) >= Duration::from_millis(500)) {
             self.last_share_poll = Some(now);
             if let Some(text) = crate::poll_shared_text() {
-                self.input = text;
-                self.stage = Stage::Idle;
-                self.start_parse(ctx);
+                self.tab = MainTab::Yunx;
+                self.yunx.set_input(text);
+                self.yunx.start_parse(ctx);
             }
         }
-        self.poll_parse(ctx);
+        self.yunx.poll(ctx);
+        self.poll_store(ctx);
 
-        let mut want_parse = false;
-        let mut want_clear = false;
-        let mut want_video: Option<video::VideoMedia> = None;
-        let mut want_cloud: Option<(yunx::QuarkCtx, yunx::PanFile)> = None;
-        let mut want_direct: Option<String> = None;
         let mut want_cancel: Option<u64> = None;
         let mut want_remove: Option<u64> = None;
+        let mut want_tab: Option<MainTab> = None;
+        let mut store_actions: Vec<StoreAction> = Vec::new();
+        let mut yunx_actions: Vec<crate::yunx::YunxAction> = Vec::new();
+        let cur_tab = self.tab;
 
-        let Self {
-            input,
-            parsing,
-            stage,
-            tasks,
-            ..
-        } = self;
+        // 任务日志底部面板（对应桌面端顶栏「任务日志」抽屉）
+        if self.jobs_open && !self.tasks.is_empty() {
+            egui::TopBottomPanel::bottom("jobs_panel")
+                .frame(
+                    egui::Frame::new()
+                        .fill(BG)
+                        .stroke(Stroke::new(1.0_f32, BORDER))
+                        .inner_margin(Margin::symmetric(16, 10)),
+                )
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("任务日志（{}）", self.tasks.len())).size(13.5).strong().color(TEXT));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if small_btn(ui, "收起", 2) {
+                                self.jobs_open = false;
+                            }
+                        });
+                    });
+                    egui::ScrollArea::vertical()
+                        .id_salt("jobs_scroll")
+                        .max_height(360.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            task_list_ui(ui, &self.tasks, &mut want_cancel, &mut want_remove);
+                        });
+                    if cfg!(target_os = "android") {
+                        ui.add_space(12.0);
+                    }
+                });
+        }
 
+        let jump_top = self.store.scroll_top;
+        self.store.scroll_top = false;
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -373,383 +802,94 @@ impl eframe::App for ArmoryApp {
                     .inner_margin(Margin::symmetric(16, 0)),
             )
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
+                // 竖屏内容宽度锁定为面板宽度（避免横向内容把滚动区撑宽）
+                let page_w = ui.available_width().max(120.0);
+                let mut sa = egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        // Android NativeActivity 默认延伸进状态栏，先留出状态栏高度（后续可用 WindowInsets 精确获取）
-                        ui.add_space(if cfg!(target_os = "android") { 34.0 } else { 4.0 });
-                        // 顶栏
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("藏器").size(24.0).strong().color(TEXT));
-                            ui.add_space(4.0);
-                            ui.label(RichText::new("链接解析 · 视频下载").size(13.0).color(MUTED));
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.label(RichText::new(format!("v{}", crate::VERSION)).size(12.0).color(MUTED));
-                            });
+                    .id_salt("main_scroll");
+                if jump_top {
+                    sa = sa.vertical_scroll_offset(0.0);
+                }
+                sa.show(ui, |ui| {
+                    ui.set_min_width(page_w);
+                    ui.set_max_width(page_w);
+                    ui.set_width(page_w);
+                    // Android NativeActivity 默认延伸进状态栏，先留出状态栏高度（后续可用 WindowInsets 精确获取）
+                    ui.add_space(if cfg!(target_os = "android") { 34.0 } else { 4.0 });
+                    // 顶栏
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("藏器").size(24.0).strong().color(TEXT));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(RichText::new(format!("v{}", crate::VERSION)).size(12.0).color(MUTED));
+                            if !self.tasks.is_empty() {
+                                let label = format!("任务日志 {}", self.tasks.len());
+                                if small_btn(ui, &label, if self.jobs_open { 1 } else { 0 }) {
+                                    self.jobs_open = !self.jobs_open;
+                                }
+                            }
                         });
-                        ui.add_space(4.0);
-
-                        // 输入卡片
-                        card(ui, |ui| {
-                            ui.add(
-                                egui::TextEdit::multiline(input)
-                                    .hint_text(
-                                        RichText::new("粘贴分享链接或口令，例如 B站 / 抖音 / 小红书视频链接、夸克 / 百度网盘链接")
-                                            .color(MUTED),
-                                    )
-                                    .desired_rows(4)
-                                    .desired_width(f32::INFINITY),
-                            );
-                            ui.add_space(4.0);
-                            ui.horizontal(|ui| {
-                                let clear = egui::Button::new(RichText::new("清空").color(TEXT))
-                                    .fill(CARD)
-                                    .stroke(Stroke::new(1.0_f32, BORDER))
-                                    .corner_radius(CornerRadius::same(10));
-                                if ui.add_enabled(!input.is_empty() && !*parsing, clear).clicked() {
-                                    want_clear = true;
-                                }
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    let label = if *parsing { "解析中…" } else { "解析" };
-                                    let go = egui::Button::new(RichText::new(label).color(Color32::WHITE).strong())
-                                        .fill(ACCENT)
-                                        .stroke(Stroke::NONE)
-                                        .corner_radius(CornerRadius::same(10));
-                                    if ui.add_enabled(!*parsing, go).clicked() {
-                                        want_parse = true;
-                                    }
-                                });
-                            });
-                        });
-
-                        ui.add_space(8.0);
-
-                        // 解析结果
-                        match stage {
-                            Stage::Idle => {
-                                if !*parsing {
-                                    ui.label(
-                                        RichText::new("结果会显示在这里；下载的文件保存在应用专属下载目录。")
-                                            .size(12.0)
-                                            .color(MUTED),
-                                    );
-                                }
-                            }
-                            Stage::Error(e) => {
-                                card(ui, |ui| {
-                                    ui.label(RichText::new("解析失败").size(15.0).strong().color(TEXT));
-                                    ui.add_space(2.0);
-                                    ui.label(RichText::new(e.as_str()).size(13.0).color(MUTED));
-                                });
-                            }
-                            Stage::Netdisk(n) => {
-                                let p = &n.parsed;
-                                card(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new(p.platform.label()).size(15.0).strong().color(TEXT));
-                                        if !p.passcode.is_empty() {
-                                            ui.label(RichText::new(format!("提取码 {}", p.passcode)).size(12.0).color(ACCENT));
-                                        }
-                                    });
-                                    ui.add_space(2.0);
-                                    ui.add(egui::Label::new(RichText::new(&p.url).size(12.0).color(MUTED)).wrap());
-                                });
-                                ui.add_space(8.0);
-                                if matches!(p.platform, yunx::Platform::Direct | yunx::Platform::GitHub) {
-                                    card(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.vertical(|ui| {
-                                                ui.label(RichText::new("直链文件").size(13.0).strong().color(TEXT));
-                                                ui.label(RichText::new("点击右侧按钮开始下载").size(11.0).color(MUTED));
-                                            });
-                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                                let b = egui::Button::new(RichText::new("下载").color(Color32::WHITE).strong())
-                                                    .fill(ACCENT)
-                                                    .stroke(Stroke::NONE)
-                                                    .corner_radius(CornerRadius::same(10));
-                                                if ui.add(b).clicked() {
-                                                    want_direct = Some(p.url.clone());
-                                                }
-                                            });
-                                        });
-                                    });
-                                } else if n.loading {
-                                    ui.horizontal(|ui| {
-                                        ui.spinner();
-                                        ui.label(RichText::new("正在读取网盘文件列表…").size(13.0).color(MUTED));
-                                    });
-                                } else if !n.note.is_empty() && n.files.is_empty() {
-                                    card(ui, |ui| {
-                                        ui.add(egui::Label::new(RichText::new(&n.note).size(13.0).color(MUTED)).wrap());
-                                    });
-                                } else {
-                                    ui.label(RichText::new(format!("文件（{}）", n.files.len())).size(13.0).strong().color(MUTED));
-                                    ui.add_space(4.0);
-                                    for f in &n.files {
-                                        card(ui, |ui| {
-                                            ui.horizontal(|ui| {
-                                                ui.vertical(|ui| {
-                                                    ui.add(
-                                                        egui::Label::new(RichText::new(&f.name).size(13.0).strong().color(TEXT))
-                                                            .wrap(),
-                                                    );
-                                                    let meta = if f.is_dir {
-                                                        if f.size > 0 {
-                                                            format!("文件夹 · {}", util::fmt_bytes(f.size))
-                                                        } else {
-                                                            "文件夹".to_string()
-                                                        }
-                                                    } else {
-                                                        util::fmt_bytes(f.size)
-                                                    };
-                                                    ui.label(RichText::new(meta).size(11.0).color(MUTED));
-                                                });
-                                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                                    if f.is_dir {
-                                                        ui.label(RichText::new("目录").size(12.0).color(MUTED));
-                                                    } else if let Some(qc) = &n.ctx {
-                                                        let dest_name = safe_file_name(&f.name);
-                                                        let running = tasks
-                                                            .iter()
-                                                            .any(|t| t.is_running() && t.dest.ends_with(&dest_name));
-                                                        if running {
-                                                            ui.label(RichText::new("下载中").size(12.0).color(MUTED));
-                                                        } else {
-                                                            let b = egui::Button::new(
-                                                                RichText::new("下载").color(Color32::WHITE).strong(),
-                                                            )
-                                                            .fill(ACCENT)
-                                                            .stroke(Stroke::NONE)
-                                                            .corner_radius(CornerRadius::same(10));
-                                                            if ui.add(b).clicked() {
-                                                                want_cloud = Some((qc.clone(), f.clone()));
-                                                            }
-                                                        }
-                                                    }
-                                                });
-                                            });
-                                        });
-                                        ui.add_space(6.0);
-                                    }
-                                    if !n.note.is_empty() {
-                                        ui.add_space(4.0);
-                                        ui.add(egui::Label::new(RichText::new(&n.note).size(12.0).color(MUTED)).wrap());
-                                    }
-                                }
-                            }
-                            Stage::Video(r) => {
-                                card(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new(r.platform.label()).size(13.0).strong().color(ACCENT));
-                                        if !r.author.is_empty() {
-                                            ui.label(RichText::new(format!("@{}", r.author)).size(12.0).color(MUTED));
-                                        }
-                                    });
-                                    ui.add_space(2.0);
-                                    ui.add(egui::Label::new(RichText::new(&r.title).size(16.0).strong().color(TEXT)).wrap());
-                                    if !r.text.is_empty() {
-                                        ui.add_space(2.0);
-                                        ui.add(egui::Label::new(RichText::new(&r.text).size(12.0).color(MUTED)).wrap());
-                                    }
-                                    if !r.notice.is_empty() {
-                                        ui.add_space(4.0);
-                                        ui.add(egui::Label::new(RichText::new(&r.notice).size(12.0).color(MUTED)).wrap());
-                                    }
-                                });
-                                ui.add_space(8.0);
-                                if r.medias.is_empty() {
-                                    ui.label(RichText::new("没有可下载的媒体").size(13.0).color(MUTED));
-                                } else {
-                                    ui.label(RichText::new(format!("媒体（{}）", r.medias.len())).size(13.0).strong().color(MUTED));
-                                    ui.add_space(4.0);
-                                    for m in &r.medias {
-                                        card(ui, |ui| {
-                                            ui.horizontal(|ui| {
-                                                ui.vertical(|ui| {
-                                                    let kind = match m.kind {
-                                                        video::MediaKind::Video => "视频",
-                                                        video::MediaKind::Image => "图片",
-                                                    };
-                                                    let q = if m.quality.is_empty() {
-                                                        String::new()
-                                                    } else {
-                                                        format!(" · {}", m.quality)
-                                                    };
-                                                    let sz = if m.size > 0 {
-                                                        format!(" · {}", util::fmt_bytes(m.size as u64))
-                                                    } else {
-                                                        String::new()
-                                                    };
-                                                    ui.label(RichText::new(format!("{}{}{}", kind, q, sz)).size(13.0).strong().color(TEXT));
-                                                    ui.add(
-                                                        egui::Label::new(RichText::new(&m.file_name).size(11.0).color(MUTED))
-                                                            .wrap(),
-                                                    );
-                                                });
-                                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                                    let running = tasks.iter().any(|t| {
-                                                        t.label.ends_with(&m.quality) && t.is_running() && t.label.starts_with(&r.title)
-                                                    });
-                                                    if running {
-                                                        ui.label(RichText::new("下载中").size(12.0).color(MUTED));
-                                                    } else {
-                                                        let b = egui::Button::new(RichText::new("下载").color(Color32::WHITE).strong())
-                                                            .fill(ACCENT)
-                                                            .stroke(Stroke::NONE)
-                                                            .corner_radius(CornerRadius::same(10));
-                                                        if ui.add(b).clicked() {
-                                                            want_video = Some(m.clone());
-                                                        }
-                                                    }
-                                                });
-                                            });
-                                        });
-                                        ui.add_space(6.0);
-                                    }
-                                }
-                            }
-                        }
-
-                        // 下载任务
-                        if !tasks.is_empty() {
-                            ui.add_space(8.0);
-                            ui.label(RichText::new(format!("下载任务（{}）", tasks.len())).size(13.0).strong().color(MUTED));
-                            ui.add_space(4.0);
-                            for t in tasks.iter() {
-                                card(ui, |ui| {
-                                    let st = t.result.lock().unwrap();
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new(&t.label).size(13.0).strong().color(TEXT));
-                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            match &*st {
-                                                TaskResult::Running => {
-                                                    if ui
-                                                        .add(
-                                                            egui::Button::new(RichText::new("取消").size(12.0).color(TEXT))
-                                                                .fill(CARD)
-                                                                .stroke(Stroke::new(1.0_f32, BORDER))
-                                                                .corner_radius(CornerRadius::same(8)),
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        want_cancel = Some(t.id);
-                                                    }
-                                                }
-                                                _ => {
-                                                    if ui
-                                                        .add(
-                                                            egui::Button::new(RichText::new("移除").size(12.0).color(TEXT))
-                                                                .fill(CARD)
-                                                                .stroke(Stroke::new(1.0_f32, BORDER))
-                                                                .corner_radius(CornerRadius::same(8)),
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        want_remove = Some(t.id);
-                                                    }
-                                                }
-                                            }
-                                        });
-                                    });
-                                    ui.add_space(4.0);
-                                    match &*st {
-                                        TaskResult::Running => {
-                                            let frac = t.prog.fraction();
-                                            progress_bar(ui, frac, ui.available_width());
-                                            let speed = util::fmt_speed(t.prog.speed());
-                                            let line = format!(
-                                                "{}% · {} · {}",
-                                                t.prog.percent(),
-                                                speed,
-                                                util::fmt_bytes(t.prog.done.load(Ordering::Relaxed))
-                                            );
-                                            ui.add_space(3.0);
-                                            ui.label(RichText::new(line).size(11.0).color(MUTED));
-                                        }
-                                        TaskResult::Done { published } => match published {
-                                            Ok(_) => {
-                                                let name = t
-                                                    .dest
-                                                    .file_name()
-                                                    .map(|s| s.to_string_lossy().to_string())
-                                                    .unwrap_or_default();
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(format!("已完成 · 已保存到 系统「下载」/Armory/{}", name))
-                                                            .size(12.0)
-                                                            .color(ACCENT),
-                                                    )
-                                                    .wrap(),
-                                                );
-                                            }
-                                            Err(e) => {
-                                                let sz = std::fs::metadata(&t.dest).map(|m| m.len()).unwrap_or(0);
-                                                ui.label(
-                                                    RichText::new(format!(
-                                                        "已完成 · {}（保留在应用目录）",
-                                                        util::fmt_bytes(sz)
-                                                    ))
-                                                    .size(12.0)
-                                                    .color(ACCENT),
-                                                );
-                                                ui.add_space(2.0);
-                                                ui.add(egui::Label::new(RichText::new(e.as_str()).size(11.0).color(MUTED)).wrap());
-                                            }
-                                        },
-                                        TaskResult::Failed(e) => {
-                                            let shown: String = e.chars().take(180).collect();
-                                            let shown = if e.chars().count() > 180 {
-                                                format!("{}…", shown)
-                                            } else {
-                                                shown
-                                            };
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(format!("失败：{}", shown)).size(12.0).color(MUTED),
-                                                )
-                                                .wrap(),
-                                            );
-                                        }
-                                    }
-                                });
-                                ui.add_space(6.0);
-                            }
-                        }
-
-                        ui.add_space(8.0);
-                        ui.label(
-                            RichText::new(format!(
-                                "下载完成后自动保存到 系统「下载」/Armory\n临时目录：{}",
-                                util::download_root().display()
-                            ))
-                                .size(11.0)
-                                .color(MUTED),
-                        );
-                        ui.add_space(16.0);
-                        // 底部手势条留白
-                        ui.add_space(if cfg!(target_os = "android") { 28.0 } else { 0.0 });
                     });
+                    ui.add_space(2.0);
+                    // 工作区页签：对应桌面端顶栏「本机软件 / Komi Store / YunX 下载」（Android 端不含本机软件）
+                    ui.horizontal(|ui| {
+                        for (tab, label) in [(MainTab::Komi, "Komi Store"), (MainTab::Yunx, "YunX 下载")] {
+                            let sel = cur_tab == tab;
+                            let b = egui::Button::new(
+                                RichText::new(label)
+                                    .size(13.5)
+                                    .strong()
+                                    .color(if sel { ACCENT } else { MUTED }),
+                            )
+                            .fill(if sel { Color32::from_rgb(0xFD, 0xE6, 0xC8) } else { CARD })
+                            .stroke(if sel {
+                                Stroke::new(1.0_f32, ACCENT)
+                            } else {
+                                Stroke::new(1.0_f32, BORDER)
+                            })
+                            .corner_radius(CornerRadius::same(8));
+                            if ui.add(b).clicked() && !sel {
+                                want_tab = Some(tab);
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+
+                    if cur_tab == MainTab::Yunx {
+                        self.yunx.page(ui, ctx, &mut yunx_actions);
+                    } else {
+                        store_page(ui, &mut self.store, &mut store_actions);
+                    }
+
+                    ui.add_space(16.0);
+                    // 底部手势条留白
+                    ui.add_space(if cfg!(target_os = "android") { 28.0 } else { 0.0 });
+                });
             });
 
-        if want_clear {
-            self.input.clear();
-            self.stage = Stage::Idle;
+        if let Some(t) = want_tab {
+            if self.tab != t {
+                self.tab = t;
+                // 切回商店时刷新本地数据（安装记录 / 收藏）
+                if t == MainTab::Komi {
+                    self.store.komi_file = komi::load();
+                }
+            }
         }
-        if want_parse {
-            self.start_parse(ctx);
+        if !store_actions.is_empty() {
+            self.store_dispatch(ctx, store_actions);
         }
-        if let Some(m) = want_video {
-            let title = match &self.stage {
-                Stage::Video(r) => r.title.clone(),
-                _ => "视频".into(),
-            };
-            self.start_video_download(ctx, m, &title);
-        }
-        if let Some((qc, f)) = want_cloud {
-            self.start_cloud_download(ctx, qc, f);
-        }
-        if let Some(u) = want_direct {
-            self.start_direct_download(ctx, u);
+        for act in yunx_actions {
+            match act {
+                crate::yunx::YunxAction::Submit(job) => {
+                    let crate::yunx::YunxDownload { label, dest, run } = job;
+                    self.spawn_download(ctx, label, dest, None, run);
+                }
+                crate::yunx::YunxAction::OpenUrl(u) => {
+                    if let Err(e) = crate::open_url(&u) {
+                        self.store.notice = e;
+                    }
+                }
+            }
         }
         if let Some(id) = want_cancel {
             if let Some(t) = self.tasks.iter().find(|t| t.id == id) {
@@ -760,10 +900,8 @@ impl eframe::App for ArmoryApp {
             self.tasks.retain(|t| t.id != id);
         }
 
-        // 有任务在跑、正在解析或正在拉网盘文件列表时持续刷新
-        let busy = self.parsing
-            || self.tasks.iter().any(|t| t.is_running())
-            || matches!(&self.stage, Stage::Netdisk(n) if n.loading);
+        // 有任务在跑、或 YunX 正在解析 / 登录 / 列目录时持续刷新
+        let busy = self.yunx.is_busy() || self.tasks.iter().any(|t| t.is_running());
         if busy {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
@@ -817,7 +955,7 @@ fn install_style(ctx: &egui::Context) {
     });
 }
 
-fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     let frame = egui::Frame::new()
         .fill(CARD)
         .stroke(Stroke::new(1.0_f32, BORDER))
@@ -829,7 +967,7 @@ fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     });
 }
 
-fn progress_bar(ui: &mut egui::Ui, frac: f32, width: f32) {
+pub(crate) fn progress_bar(ui: &mut egui::Ui, frac: f32, width: f32) {
     let h = 6.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, h), egui::Sense::hover());
     let painter = ui.painter();
@@ -841,8 +979,1410 @@ fn progress_bar(ui: &mut egui::Ui, frac: f32, width: f32) {
     }
 }
 
+/// 任务日志列表（底部面板）：显示每个下载任务的进度 / 完成状态与取消、移除按钮
+fn task_list_ui(
+    ui: &mut egui::Ui,
+    tasks: &[DownloadTask],
+    want_cancel: &mut Option<u64>,
+    want_remove: &mut Option<u64>,
+) {
+    ui.add_space(8.0);
+    ui.label(RichText::new(format!("下载任务（{}）", tasks.len())).size(13.0).strong().color(MUTED));
+    ui.add_space(4.0);
+    for t in tasks.iter() {
+        card(ui, |ui| {
+            let st = t.result.lock().unwrap();
+            ui.horizontal(|ui| {
+                // 先放右侧按钮，再让标题占用剩余宽度并在过长时省略，避免长文件名把按钮挤出屏幕
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    match &*st {
+                        TaskResult::Running => {
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new("取消").size(12.0).color(TEXT))
+                                        .fill(CARD)
+                                        .stroke(Stroke::new(1.0_f32, BORDER))
+                                        .corner_radius(CornerRadius::same(8)),
+                                )
+                                .clicked()
+                            {
+                                *want_cancel = Some(t.id);
+                            }
+                        }
+                        _ => {
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new("移除").size(12.0).color(TEXT))
+                                        .fill(CARD)
+                                        .stroke(Stroke::new(1.0_f32, BORDER))
+                                        .corner_radius(CornerRadius::same(8)),
+                                )
+                                .clicked()
+                            {
+                                *want_remove = Some(t.id);
+                            }
+                        }
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(&t.label).size(13.0).strong().color(TEXT))
+                                .truncate(),
+                        );
+                    });
+                });
+            });
+            ui.add_space(4.0);
+            match &*st {
+                TaskResult::Running => {
+                    let frac = t.prog.fraction();
+                    progress_bar(ui, frac, ui.available_width());
+                    let speed = util::fmt_speed(t.prog.speed());
+                    let line = format!(
+                        "{}% · {} · {}",
+                        t.prog.percent(),
+                        speed,
+                        util::fmt_bytes(t.prog.done.load(Ordering::Relaxed))
+                    );
+                    ui.add_space(3.0);
+                    ui.label(RichText::new(line).size(11.0).color(MUTED));
+                }
+                TaskResult::Done { saved, install } => {
+                    match saved {
+                        Ok(_) => {
+                            let name = t
+                                .dest
+                                .file_name()
+                                .map(|s| s.to_string_lossy().to_string())
+                                .unwrap_or_default();
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!(
+                                        "已完成 · 已保存到 系统「下载」/Armory/{}",
+                                        name
+                                    ))
+                                    .size(12.0)
+                                    .color(ACCENT),
+                                )
+                                .wrap(),
+                            );
+                        }
+                        Err(e) => {
+                            let sz = std::fs::metadata(&t.dest).map(|m| m.len()).unwrap_or(0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "已完成 · {}（保留在应用目录）",
+                                    util::fmt_bytes(sz)
+                                ))
+                                .size(12.0)
+                                .color(ACCENT),
+                            );
+                            ui.add_space(2.0);
+                            ui.add(
+                                egui::Label::new(RichText::new(e.as_str()).size(11.0).color(MUTED))
+                                    .wrap(),
+                            );
+                        }
+                    }
+                    if let Some(ins) = install {
+                        ui.add_space(3.0);
+                        match ins {
+                            Ok(()) => {
+                                ui.label(
+                                    RichText::new("已调起系统安装器，请在系统弹窗中确认安装")
+                                        .size(11.0)
+                                        .color(ACCENT),
+                                );
+                            }
+                            Err(e) => {
+                                ui.add(
+                                    egui::Label::new(RichText::new(e.as_str()).size(11.0).color(MUTED))
+                                        .wrap(),
+                                );
+                            }
+                        }
+                    }
+                }
+                TaskResult::Failed(e) => {
+                    let shown: String = e.chars().take(180).collect();
+                    let shown = if e.chars().count() > 180 {
+                        format!("{}…", shown)
+                    } else {
+                        shown
+                    };
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("失败：{}", shown)).size(12.0).color(MUTED),
+                        )
+                        .wrap(),
+                    );
+                }
+            }
+        });
+        ui.add_space(6.0);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Komi Store 页面（结构 / 文案对齐桌面端 crates/desktop/src/ui.rs，仅改为竖屏自适应）
+// ---------------------------------------------------------------------------
+
+pub(crate) const ACCENT_BG: Color32 = Color32::from_rgb(0xFD, 0xE6, 0xC8);
+pub(crate) const SKY: Color32 = Color32::from_rgb(0x1D, 0x6F, 0x9E);
+pub(crate) const SKY_BG: Color32 = Color32::from_rgb(0xE3, 0xF0, 0xF8);
+pub(crate) const WARN: Color32 = Color32::from_rgb(0xB4, 0x53, 0x09);
+pub(crate) const WARN_BG: Color32 = Color32::from_rgb(0xFE, 0xF3, 0xC7);
+pub(crate) const OK: Color32 = Color32::from_rgb(0x2F, 0x7D, 0x32);
+pub(crate) const OK_BG: Color32 = Color32::from_rgb(0xE3, 0xF4, 0xE3);
+pub(crate) const BODY: Color32 = Color32::from_rgb(0x44, 0x44, 0x40);
+
+pub(crate) fn pill(ui: &mut egui::Ui, text: &str, bg: Color32, fg: Color32) {
+    let tw = measure_text(ui, text, 11.0);
+    let w = (tw + 15.0).ceil();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 21.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        text,
+        egui::FontId::proportional(11.0),
+        fg,
+    );
+}
+
+/// 侧栏筛选项 → 竖屏横向小按钮
+fn chip_btn(ui: &mut egui::Ui, label: &str, selected: bool) -> bool {
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = Vec2::new(10.0, 5.0);
+        let b = egui::Button::new(
+            RichText::new(label).size(12.5).color(if selected { Color32::WHITE } else { TEXT }),
+        )
+        .wrap_mode(egui::TextWrapMode::Extend)
+        .fill(if selected { ACCENT } else { CARD })
+        .stroke(if selected {
+            Stroke::new(1.0_f32, ACCENT)
+        } else {
+            Stroke::new(1.0_f32, BORDER)
+        })
+        .corner_radius(CornerRadius::same(7));
+        ui.add(b).clicked()
+    })
+    .inner
+}
+
+/// 小按钮：kind 0 = 白底描边（Soft），1 = 琥珀主按钮（Primary），2 = 无边框（Ghost）
+pub(crate) fn small_btn(ui: &mut egui::Ui, label: &str, kind: u8) -> bool {
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = Vec2::new(10.0, 5.0);
+        let b = match kind {
+            1 => egui::Button::new(RichText::new(label).size(12.5).color(Color32::WHITE).strong())
+                .fill(ACCENT)
+                .stroke(Stroke::NONE),
+            2 => egui::Button::new(RichText::new(label).size(12.5).color(MUTED))
+                .fill(Color32::TRANSPARENT)
+                .stroke(Stroke::NONE),
+            _ => egui::Button::new(RichText::new(label).size(12.5).color(TEXT))
+                .fill(CARD)
+                .stroke(Stroke::new(1.0_f32, BORDER)),
+        }
+        .wrap_mode(egui::TextWrapMode::Extend)
+        .corner_radius(CornerRadius::same(7));
+        ui.add(b).clicked()
+    })
+    .inner
+}
+
+pub(crate) fn measure_text(ui: &egui::Ui, text: &str, size: f32) -> f32 {
+    ui.fonts(|f| {
+        f.layout(
+            text.to_string(),
+            egui::FontId::proportional(size),
+            TEXT,
+            f32::INFINITY,
+        )
+        .size()
+        .x
+    })
+}
+
+pub(crate) fn btn_width(ui: &egui::Ui, label: &str) -> f32 {
+    measure_text(ui, label, 12.5) + 26.0
+}
+
+/// 手动换行排布：按每个控件的预估宽度分行（egui 自带 wrap 会把最后一个按钮压窄而不是换行）
+pub(crate) fn flow_row(
+    ui: &mut egui::Ui,
+    avail: f32,
+    widths: &[f32],
+    gap: f32,
+    mut draw: impl FnMut(&mut egui::Ui, usize),
+) {
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    let mut cur: Vec<usize> = Vec::new();
+    let mut used = 0.0f32;
+    for (i, w) in widths.iter().enumerate() {
+        let add = if cur.is_empty() { *w } else { gap + *w };
+        if !cur.is_empty() && used + add > avail {
+            rows.push(std::mem::take(&mut cur));
+            cur.push(i);
+            used = *w;
+        } else {
+            cur.push(i);
+            used += add;
+        }
+    }
+    if !cur.is_empty() {
+        rows.push(cur);
+    }
+    for row in rows {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for &i in &row {
+                draw(ui, i);
+            }
+        });
+    }
+}
+
+/// 一排可换行的 chip，返回被点击项的索引
+pub(crate) fn chip_flow(ui: &mut egui::Ui, items: &[(String, bool)], avail: f32) -> Option<usize> {
+    let widths: Vec<f32> = items
+        .iter()
+        .map(|(t, _)| measure_text(ui, t, 12.5) + 26.0)
+        .collect();
+    let mut clicked = None;
+    flow_row(ui, avail, &widths, 8.0, |ui, i| {
+        let (t, sel) = &items[i];
+        if chip_btn(ui, t, *sel) {
+            clicked = Some(i);
+        }
+    });
+    clicked
+}
+
+fn group_label(ui: &mut egui::Ui, text: &str) {
+    ui.add_space(4.0);
+    ui.label(RichText::new(text).size(11.5).color(MUTED));
+}
+
+pub(crate) fn shorten_chars(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        let t: String = s.chars().take(n).collect();
+        format!("{}…", t)
+    }
+}
+
+/// 本地时间 "YYYY-MM-DD HH:MM"（UTC+8）
+pub(crate) fn fmt_local_time(secs: u64) -> String {
+    let t = secs + 8 * 3600;
+    let days = (t / 86400) as i64;
+    let rem = t % 86400;
+    // Howard Hinnant civil_from_days
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{:04}-{:02}-{:02} {:02}:{:02}", y, m, d, rem / 3600, (rem % 3600) / 60)
+}
+
+/// 把 `[文字](链接)` 转成 `文字 (链接)`，避免纯文本预览里残留 Markdown 链接语法
+fn md_links_to_text(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(a) = rest.find('[') {
+        out.push_str(&rest[..a]);
+        let after = &rest[a + 1..];
+        if let Some(b) = after.find("](") {
+            let label = &after[..b];
+            let after2 = &after[b + 2..];
+            if let Some(c) = after2.find(')') {
+                let url = &after2[..c];
+                out.push_str(label);
+                if label.is_empty() && !url.is_empty() {
+                    out.push_str(url);
+                }
+                rest = &after2[c + 1..];
+                continue;
+            }
+        }
+        out.push('[');
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// 简易 Markdown 预览：去代码围栏 / 标题符号 / 粗体星号 / 行内代码，限制长度
+fn plain_md(md: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut in_code = false;
+    for line in md.lines() {
+        let l = line.trim_end();
+        if l.trim_start().starts_with("```") {
+            in_code = !in_code;
+            continue;
+        }
+        let t = l.trim();
+        if t.is_empty() {
+            if !out.last().map_or(true, |s: &String| s.is_empty()) {
+                out.push(String::new());
+            }
+            continue;
+        }
+        if in_code {
+            out.push(format!("    {}", l));
+            continue;
+        }
+        let s = t.trim_start_matches('#').trim();
+        let s = s.trim_start_matches('>').trim();
+        let s = s
+            .replace("**", "")
+            .replace("__", "")
+            .replace('`', "")
+            .replace("![", "[");
+        out.push(md_links_to_text(&s));
+    }
+    let s = out.join("\n").trim().to_string();
+    if s.chars().count() > 6000 {
+        let t: String = s.chars().take(6000).collect();
+        format!("{}\n…", t)
+    } else {
+        s
+    }
+}
+
+pub(crate) fn letter_chip(ui: &mut egui::Ui, name: &str, size: f32) {
+    let ch: String = name
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_default();
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same((size * 0.22).round() as u8), TRACK);
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        ch,
+        egui::FontId::proportional(size * 0.5),
+        ACCENT,
+    );
+}
+
+/// 警告 / 错误提示框
+fn warn_box(ui: &mut egui::Ui, text: &str, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(WARN_BG)
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add(egui::Label::new(RichText::new(text).size(12.0).color(WARN)).wrap());
+            add(ui);
+        });
+}
+
+/// 资产操作按钮行：安装（可安装时）/ 下载 / 复制链接 / 大小
+fn asset_buttons(
+    ui: &mut egui::Ui,
+    a: &komi::Asset,
+    install_meta: Option<(String, String, String)>,
+    notice: &mut String,
+    actions: &mut Vec<StoreAction>,
+) {
+    if let Some(meta) = install_meta {
+        if small_btn(ui, "安装", 1) {
+            actions.push(StoreAction::Download {
+                name: a.name.clone(),
+                url: a.url.clone(),
+                meta: Some(meta),
+            });
+        }
+    }
+    if small_btn(ui, "下载", 0) {
+        actions.push(StoreAction::Download {
+            name: a.name.clone(),
+            url: a.url.clone(),
+            meta: None,
+        });
+    }
+    if small_btn(ui, "复制链接", 2) {
+        if a.url.trim().is_empty() {
+            *notice = "该资产没有可复制的下载链接".into();
+        } else {
+            actions.push(StoreAction::CopyUrl {
+                name: a.name.clone(),
+                url: a.url.clone(),
+            });
+        }
+    }
+    if a.size > 0 {
+        ui.label(RichText::new(util::fmt_bytes(a.size)).size(11.0).color(MUTED));
+    }
+}
+
+/// 仓库卡片（komi_card 的竖屏版）：整卡可点进入详情
+fn store_card(ui: &mut egui::Ui, r: &komi::Repo, installed: Option<&str>, faved: bool) -> bool {
+    let resp = egui::Frame::new()
+        .fill(CARD)
+        .stroke(Stroke::new(1.0_f32, BORDER))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.0;
+            let row_w = ui.available_width();
+            ui.horizontal(|ui| {
+                letter_chip(ui, &r.name, 30.0);
+                let tw = (row_w - 30.0 - 8.0 - 78.0).max(60.0);
+                ui.allocate_ui_with_layout(Vec2::new(tw, 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(tw);
+                    ui.set_max_width(tw);
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.add(egui::Label::new(RichText::new(&r.name).size(14.0).strong().color(TEXT)).truncate());
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(shorten_chars(&r.full_name, 30))
+                                .size(11.0)
+                                .monospace()
+                                .color(MUTED),
+                        )
+                        .truncate(),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                    if r.stars > 0 {
+                        pill(ui, &format!("★ {}", komi::fmt_stars(r.stars)), WARN_BG, WARN);
+                    } else {
+                        pill(ui, "内置推荐", ACCENT_BG, ACCENT);
+                    }
+                });
+            });
+            let desc_empty = r.description.trim().is_empty();
+            let desc = if desc_empty {
+                "（没有描述）".to_string()
+            } else {
+                shorten_chars(r.description.trim(), 84)
+            };
+            ui.add(
+                egui::Label::new(
+                    RichText::new(desc)
+                        .size(11.5)
+                        .color(if desc_empty { MUTED } else { BODY }),
+                )
+                .wrap(),
+            );
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if faved {
+                    pill(ui, "★ 已收藏", WARN_BG, WARN);
+                }
+                if !r.language.is_empty() {
+                    pill(ui, &r.language, TRACK, MUTED);
+                }
+                for t in r.topics.iter().take(2) {
+                    pill(ui, &shorten_chars(t, 14), TRACK, MUTED);
+                }
+                if let Some(v) = installed {
+                    pill(ui, &format!("已装 v{}", v), OK_BG, OK);
+                }
+            });
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("查看详情与下载").size(11.5).color(ACCENT));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new("→").size(12.0).color(ACCENT));
+                });
+            });
+        });
+    let click = ui
+        .interact(
+            resp.response.rect,
+            ui.id().with(("komi_card", &r.full_name)),
+            egui::Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    click.clicked()
+}
+
+/// 仓库卡片列表（对应桌面端 komi_repo_grid）
+fn store_cards(
+    ui: &mut egui::Ui,
+    komi_file: &komi::KomiFile,
+    repos: &[komi::Repo],
+    all_faved: bool,
+    actions: &mut Vec<StoreAction>,
+) {
+    for r in repos {
+        let installed_ver = komi_file
+            .installed
+            .iter()
+            .find(|x| x.full_name.eq_ignore_ascii_case(&r.full_name))
+            .map(|x| x.version.clone());
+        let faved = all_faved
+            || komi_file
+                .favorites
+                .iter()
+                .any(|f| f.full_name.eq_ignore_ascii_case(&r.full_name));
+        if store_card(ui, r, installed_ver.as_deref(), faved) {
+            actions.push(StoreAction::Open(r.clone()));
+        }
+        ui.add_space(8.0);
+    }
+}
+
+/// 商店主页面（列表 / 详情 / 侧栏分组），操作写入 `actions`
+/// 轻提示条：出现后保留约 4 秒自动消失（期间持续请求重绘，避免无输入时停在屏幕上）
+fn show_notice(ui: &mut egui::Ui, st: &mut StoreState) {
+    if st.notice.is_empty() {
+        return;
+    }
+    let now = ui.input(|i| i.time);
+    if st.notice != st.notice_last {
+        st.notice_last = st.notice.clone();
+        st.notice_since = now;
+    }
+    if now - st.notice_since > 4.0 {
+        st.notice.clear();
+        st.notice_last.clear();
+        return;
+    }
+    let n = st.notice.clone();
+    pill(ui, &n, ACCENT_BG, ACCENT);
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_millis(250));
+}
+
+fn store_page(ui: &mut egui::Ui, st: &mut StoreState, actions: &mut Vec<StoreAction>) {
+    if !st.started {
+        st.started = true;
+        st.komi_file = komi::load();
+        actions.push(StoreAction::Reload);
+    }
+    if let Some(mut d) = st.detail.take() {
+        let back = store_detail_page(ui, st, &mut d, actions);
+        if !back {
+            st.detail = Some(d);
+        }
+        return;
+    }
+    show_notice(ui, st);
+
+    // 顶栏：搜索框 + 刷新（对应桌面端顶栏 Komi 列表区的「刷新 + 搜索 GitHub 仓库，回车确认…」）
+    ui.horizontal(|ui| {
+        let edit_w = (ui.available_width() - 74.0 - 22.0).max(100.0);
+        egui::Frame::new()
+            .fill(CARD)
+            .stroke(Stroke::new(1.0_f32, BORDER))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut st.query)
+                        .frame(false)
+                        .hint_text(RichText::new("搜索 GitHub 仓库，回车确认…").size(13.0).color(MUTED))
+                        .desired_width(edit_w)
+                        .font(egui::FontId::new(13.0, FontFamily::Proportional)),
+                );
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    // 搜索走「发现」流（在 已安装 / 收藏 / 排行榜 页签里回车同样跳到发现）
+                    actions.push(StoreAction::Search);
+                }
+            });
+        if small_btn(ui, "刷新", 0) {
+            actions.push(StoreAction::Reload);
+        }
+    });
+    ui.add_space(6.0);
+
+    // 页面标题（对应桌面端顶栏标题「Komi Store · xxx」）
+    let title = match st.tab {
+        StoreTab::Installed => "Komi Store · 已安装".to_string(),
+        StoreTab::Favorites => "Komi Store · 收藏".to_string(),
+        StoreTab::Starred => "Komi Store · 星标".to_string(),
+        StoreTab::Repos => "Komi Store · 仓库".to_string(),
+        StoreTab::Rank => {
+            let ptxt = if st.platform == komi::FeedPlatform::All {
+                "全部平台".to_string()
+            } else {
+                st.platform.label().to_string()
+            };
+            format!("Komi Store · 排行榜 · {} · {}", st.chart.label(), ptxt)
+        }
+        StoreTab::Discover => {
+            let ptxt = if st.platform == komi::FeedPlatform::All {
+                "全部平台".to_string()
+            } else {
+                st.platform.label().to_string()
+            };
+            let ctxt = if st.category == komi::FeedCategory::All {
+                "全部分类".to_string()
+            } else {
+                st.category.label().to_string()
+            };
+            let q = st.query.trim();
+            if q.is_empty() {
+                format!("Komi Store · {} · {}", ptxt, ctxt)
+            } else {
+                // 关键词搜索与原版一致：只按平台过滤，不叠加分类
+                format!("Komi Store · 搜索「{}」 · {}", q, ptxt)
+            }
+        }
+    };
+    ui.label(RichText::new(title).size(15.0).strong().color(TEXT));
+    ui.add_space(4.0);
+
+    // 侧栏分组（竖屏下改为横向 chip 排布，顺序与文案不变）：发现 / 排行榜 → 平台 → 分类 → 我的
+    let avail = ui.available_width();
+    {
+        let items = vec![
+            ("发现".to_string(), st.tab == StoreTab::Discover),
+            ("排行榜".to_string(), st.tab == StoreTab::Rank),
+        ];
+        if let Some(i) = chip_flow(ui, &items, avail) {
+            actions.push(StoreAction::SetTab(if i == 0 {
+                StoreTab::Discover
+            } else {
+                StoreTab::Rank
+            }));
+        }
+    }
+    group_label(ui, "平台");
+    {
+        let items: Vec<(String, bool)> = komi::FeedPlatform::ALL
+            .iter()
+            .map(|p| (p.label().to_string(), st.platform == *p))
+            .collect();
+        if let Some(i) = chip_flow(ui, &items, avail) {
+            let p = komi::FeedPlatform::ALL[i];
+            if p != st.platform {
+                actions.push(StoreAction::SetPlatform(p));
+            }
+        }
+    }
+    // 排行榜按榜单口径拉取、不吃分类，所以展示排行榜时隐藏「分类」分区；切回发现（或已安装 / 收藏）时重新显示
+    if st.tab != StoreTab::Rank {
+        group_label(ui, "分类");
+        let items: Vec<(String, bool)> = komi::FeedCategory::ALL
+            .iter()
+            .map(|c| (c.label().to_string(), st.category == *c))
+            .collect();
+        if let Some(i) = chip_flow(ui, &items, avail) {
+            let c = komi::FeedCategory::ALL[i];
+            if c != st.category {
+                actions.push(StoreAction::SetCategory(c));
+            }
+        }
+    }
+    group_label(ui, "我的");
+    {
+        let inst_n = st.komi_file.installed.len();
+        let fav_n = st.komi_file.favorites.len();
+        let logged = !st.token.trim().is_empty();
+        let gh_trail = |t: StoreTab| -> String {
+            if !logged {
+                "未登录".into()
+            } else if st.tab == t && !st.loading {
+                st.repos.len().to_string()
+            } else {
+                String::new()
+            }
+        };
+        let label = |name: &str, trail: &str| {
+            if trail.is_empty() {
+                name.to_string()
+            } else {
+                format!("{} {}", name, trail)
+            }
+        };
+        let items = vec![
+            (label("已安装", &inst_n.to_string()), st.tab == StoreTab::Installed),
+            (label("收藏", &fav_n.to_string()), st.tab == StoreTab::Favorites),
+            (label("星标", &gh_trail(StoreTab::Starred)), st.tab == StoreTab::Starred),
+            (label("仓库", &gh_trail(StoreTab::Repos)), st.tab == StoreTab::Repos),
+        ];
+        if let Some(i) = chip_flow(ui, &items, avail) {
+            let t = [
+                StoreTab::Installed,
+                StoreTab::Favorites,
+                StoreTab::Starred,
+                StoreTab::Repos,
+            ][i];
+            actions.push(StoreAction::SetTab(t));
+        }
+    }
+    // 已登录时提供「更换令牌」入口（未登录的填写入口在各 GitHub 列表页内）
+    if !st.token.trim().is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            pill(ui, "已登录", OK_BG, OK);
+            if small_btn(ui, "更换令牌", 2) {
+                st.show_token = true;
+            }
+        });
+    }
+    ui.add_space(6.0);
+
+    let komi_file = st.komi_file.clone();
+    match st.tab {
+        StoreTab::Discover | StoreTab::Rank => {
+            // 排行榜上方：榜单切换 chip + 规则说明（komi_rank_bar）
+            if st.tab == StoreTab::Rank {
+                let avail = ui.available_width();
+                let items: Vec<(String, bool)> = komi::RankChart::ALL
+                    .iter()
+                    .map(|c| (c.label().to_string(), st.chart == *c))
+                    .collect();
+                if let Some(i) = chip_flow(ui, &items, avail) {
+                    let c = komi::RankChart::ALL[i];
+                    if c != st.chart {
+                        actions.push(StoreAction::SetChart(c));
+                    }
+                }
+                ui.label(RichText::new(st.chart.rule()).size(11.5).color(MUTED));
+                ui.add_space(6.0);
+            }
+            if st.loading {
+                ui.horizontal_wrapped(|ui| {
+                    pill(ui, "加载中", SKY_BG, SKY);
+                    ui.label(RichText::new("正在从 GitHub 搜索带安装包的仓库…").size(12.5).color(MUTED));
+                });
+                return;
+            }
+            if !st.error.is_empty() {
+                let e = st.error.clone();
+                warn_box(ui, &format!("加载失败：{}", e), |ui| {
+                    if small_btn(ui, "重试", 2) {
+                        actions.push(StoreAction::Reload);
+                    }
+                });
+                return;
+            }
+            store_cards(ui, &komi_file, &st.repos, false, actions);
+            if st.more_loading {
+                ui.horizontal_wrapped(|ui| {
+                    pill(ui, "加载中", SKY_BG, SKY);
+                    ui.label(RichText::new("正在加载下一页…").size(12.0).color(MUTED));
+                });
+            } else if st.has_more {
+                if small_btn(ui, &format!("加载更多（已显示 {} 个）", st.repos.len()), 0) {
+                    actions.push(StoreAction::LoadMore);
+                }
+            } else if !st.repos.is_empty() {
+                ui.label(
+                    RichText::new(format!("已显示全部 {} 个仓库", st.repos.len()))
+                        .size(11.5)
+                        .color(MUTED),
+                );
+            }
+        }
+        StoreTab::Installed => {
+            let items = komi_file.installed.clone();
+            if items.is_empty() {
+                pill(ui, "暂无安装记录", TRACK, MUTED);
+                return;
+            }
+            let mut rm: Option<String> = None;
+            for it in &items {
+                egui::Frame::new()
+                    .fill(CARD)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            letter_chip(ui, &it.name, 34.0);
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new(&it.name).size(14.5).strong().color(TEXT));
+                                    pill(ui, &format!("v{}", it.version), ACCENT_BG, ACCENT);
+                                });
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(shorten_chars(&it.full_name, 46))
+                                            .size(11.5)
+                                            .monospace()
+                                            .color(MUTED),
+                                    )
+                                    .truncate(),
+                                );
+                            });
+                        });
+                        ui.add_space(2.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if small_btn(ui, "更新 / 重装", 0) {
+                                actions.push(StoreAction::Reinstall {
+                                    full: it.full_name.clone(),
+                                    name: it.name.clone(),
+                                });
+                            }
+                            if small_btn(ui, "GitHub ↗", 2) {
+                                actions.push(StoreAction::OpenUrl(format!(
+                                    "https://github.com/{}",
+                                    it.full_name
+                                )));
+                            }
+                            if small_btn(ui, "目录", 2) {
+                                actions.push(StoreAction::CopyPath(it.path.clone()));
+                            }
+                            if small_btn(ui, "移除记录", 2) {
+                                rm = Some(it.full_name.clone());
+                            }
+                        });
+                        ui.label(
+                            RichText::new(format!("安装包：{} · {}", it.asset, it.time))
+                                .size(11.5)
+                                .color(MUTED),
+                        );
+                    });
+                ui.add_space(6.0);
+            }
+            if let Some(x) = rm {
+                st.komi_file.installed.retain(|i| !i.full_name.eq_ignore_ascii_case(&x));
+                komi::save(&st.komi_file);
+                st.notice = "已移除记录".into();
+            }
+        }
+        StoreTab::Favorites => {
+            if komi_file.favorites.is_empty() {
+                pill(ui, "暂无收藏", TRACK, MUTED);
+                return;
+            }
+            store_cards(ui, &komi_file, &komi_file.favorites, true, actions);
+        }
+        StoreTab::Starred | StoreTab::Repos => {
+            let is_starred = st.tab == StoreTab::Starred;
+            let title = if is_starred { "星标仓库" } else { "我的仓库" };
+            // 令牌填写 / 更换卡片
+            if st.show_token {
+                egui::Frame::new()
+                    .fill(CARD)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(
+                            RichText::new("GitHub 令牌（仅保存在本机，用于读取星标 / 仓库与 Star）")
+                                .size(12.0)
+                                .color(MUTED),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut st.token_input)
+                                .password(true)
+                                .hint_text(RichText::new("粘贴 GitHub 令牌（需含 Star 权限）").color(MUTED))
+                                .desired_width(f32::INFINITY),
+                        );
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if small_btn(ui, "保存令牌", 1) {
+                                actions.push(StoreAction::SaveToken);
+                            }
+                            if small_btn(ui, "取消", 2) {
+                                st.show_token = false;
+                            }
+                        });
+                    });
+                ui.add_space(6.0);
+            }
+            if st.token.trim().is_empty() {
+                egui::Frame::new()
+                    .fill(CARD)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            pill(ui, "未登录", TRACK, MUTED);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!(
+                                        "GitHub 尚未登录，填写 GitHub 令牌后可查看{}。",
+                                        title
+                                    ))
+                                    .size(12.5)
+                                    .color(TEXT),
+                                )
+                                .wrap(),
+                            );
+                        });
+                        ui.add_space(4.0);
+                        if small_btn(ui, "去填写令牌", 0) {
+                            st.show_token = true;
+                        }
+                    });
+                return;
+            }
+            if st.loading {
+                ui.horizontal_wrapped(|ui| {
+                    pill(ui, "加载中", SKY_BG, SKY);
+                    ui.label(
+                        RichText::new(format!("正在从 GitHub 读取{}…", title))
+                            .size(12.5)
+                            .color(MUTED),
+                    );
+                });
+                return;
+            }
+            if !st.error.is_empty() {
+                let e = st.error.clone();
+                warn_box(ui, &format!("加载失败：{}", e), |ui| {
+                    if small_btn(ui, "重试", 2) {
+                        actions.push(StoreAction::Reload);
+                    }
+                    if small_btn(ui, "去设置填写令牌", 2) {
+                        st.show_token = true;
+                    }
+                });
+                return;
+            }
+            if st.repos.is_empty() {
+                pill(
+                    ui,
+                    if is_starred {
+                        "这个 GitHub 账号还没有星标仓库"
+                    } else {
+                        "这个 GitHub 账号还没有仓库"
+                    },
+                    TRACK,
+                    MUTED,
+                );
+            } else {
+                store_cards(ui, &komi_file, &st.repos, false, actions);
+            }
+            if st.has_more {
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    let label = if st.more_loading { "加载中…" } else { "加载更多" };
+                    if small_btn(ui, label, 0) && !st.more_loading {
+                        actions.push(StoreAction::LoadMore);
+                    }
+                    ui.label(
+                        RichText::new(format!("已加载 {} 个仓库", st.repos.len()))
+                            .size(11.5)
+                            .color(MUTED),
+                    );
+                });
+            }
+        }
+    }
+}
+
+/// 仓库详情页（对应桌面端 komi_detail_toolbar + komi_detail_page）；返回 true 表示点了「← 返回列表」
+fn store_detail_page(
+    ui: &mut egui::Ui,
+    st: &mut StoreState,
+    d: &mut KomiDetail,
+    actions: &mut Vec<StoreAction>,
+) -> bool {
+    let mut back = false;
+    ui.horizontal_wrapped(|ui| {
+        if small_btn(ui, "← 返回列表", 2) {
+            back = true;
+            actions.push(StoreAction::Back);
+        }
+        ui.label(RichText::new("Komi Store / 仓库详情").size(12.0).color(MUTED));
+    });
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        if small_btn(ui, "GitHub ↗", 0) {
+            actions.push(StoreAction::OpenUrl(d.repo.html_url.clone()));
+        }
+        // Star（需 GitHub 令牌）
+        let star_label = if d.star_busy {
+            "Star 处理中…"
+        } else if d.starred {
+            "★ 已 Star"
+        } else {
+            "☆ Star"
+        };
+        if small_btn(ui, star_label, if d.starred { 0 } else { 2 }) {
+            actions.push(StoreAction::StarToggle);
+        }
+        // 本地收藏
+        let faved = st
+            .komi_file
+            .favorites
+            .iter()
+            .any(|r| r.full_name.eq_ignore_ascii_case(&d.repo.full_name));
+        let fav_label = if faved { "★ 已收藏" } else { "☆ 收藏" };
+        if small_btn(ui, fav_label, if faved { 0 } else { 2 }) {
+            if faved {
+                st.komi_file
+                    .favorites
+                    .retain(|r| !r.full_name.eq_ignore_ascii_case(&d.repo.full_name));
+                komi::save(&st.komi_file);
+                st.notice = "已取消收藏".into();
+            } else {
+                st.komi_file.favorites.insert(0, d.repo.clone());
+                komi::save(&st.komi_file);
+                st.notice = format!("已收藏 {}", d.repo.name);
+            }
+        }
+    });
+    if !st.notice.is_empty() {
+        ui.add_space(4.0);
+        show_notice(ui, st);
+    }
+    if !d.star_note.is_empty() {
+        ui.add_space(4.0);
+        ui.add(egui::Label::new(RichText::new(&d.star_note).size(11.5).color(WARN)).wrap());
+    }
+    ui.add_space(8.0);
+
+    // 仓库头部卡片
+    let repo = d.repo.clone();
+    egui::Frame::new()
+        .fill(CARD)
+        .stroke(Stroke::new(1.0_f32, BORDER))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(14))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let row_w = ui.available_width();
+            ui.horizontal(|ui| {
+                letter_chip(ui, &repo.name, 46.0);
+                let tw = (row_w - 46.0 - 8.0).max(120.0);
+                ui.allocate_ui_with_layout(Vec2::new(tw, 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(tw);
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(&repo.name).size(19.0).strong().color(TEXT));
+                        if repo.stars > 0 {
+                            pill(ui, &format!("★ {}", komi::fmt_stars(repo.stars)), WARN_BG, WARN);
+                        }
+                        if !repo.language.is_empty() {
+                            pill(ui, &repo.language, TRACK, MUTED);
+                        }
+                        if !repo.pushed_at.is_empty() {
+                            ui.label(
+                                RichText::new(format!(
+                                    "更新于 {}",
+                                    repo.pushed_at.chars().take(10).collect::<String>()
+                                ))
+                                .size(11.0)
+                                .color(MUTED),
+                            );
+                        }
+                    });
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&repo.full_name).size(11.5).monospace().color(MUTED),
+                        )
+                        .wrap(),
+                    );
+                });
+            });
+            ui.add_space(8.0);
+            egui::Frame::new()
+                .fill(BG)
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    if repo.description.trim().is_empty() {
+                        ui.label(RichText::new("（该仓库没有填写简介）").size(12.0).color(MUTED));
+                    } else {
+                        ui.add(
+                            egui::Label::new(RichText::new(&repo.description).size(12.5).color(BODY))
+                                .wrap(),
+                        );
+                    }
+                });
+            if !repo.topics.is_empty() {
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    for t in repo.topics.iter().take(8) {
+                        pill(ui, &format!("#{}", shorten_chars(t, 16)), TRACK, MUTED);
+                    }
+                });
+            }
+        });
+    ui.add_space(10.0);
+
+    let cur_plat = komi::current_platform();
+
+    // 详情顺序：下载 → 最新 Release → README
+    if d.loading {
+        ui.label(RichText::new("最新 Release").size(14.0).strong().color(TEXT));
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            pill(ui, "加载中", SKY_BG, SKY);
+            ui.label(RichText::new("正在获取 Release 与资产列表…").size(12.0).color(MUTED));
+        });
+    } else if !d.error.is_empty() {
+        ui.label(RichText::new("最新 Release").size(14.0).strong().color(TEXT));
+        ui.add_space(4.0);
+        let e = d.error.clone();
+        warn_box(ui, &format!("读取 Release 失败：{}", e), |ui| {
+            if small_btn(ui, "重试", 2) {
+                actions.push(StoreAction::Open(repo.clone()));
+            }
+        });
+    } else if let Some(rel) = d.release.clone() {
+        // ---------------- 下载区
+        ui.label(RichText::new("下载").size(14.0).strong().color(TEXT));
+        ui.add_space(4.0);
+        // 按平台分组统计（Android 端把 Android 排在第一位）
+        let plat_order = ["Android", "Windows", "macOS", "Linux", "源码", "其他"];
+        let mut counts: Vec<(&'static str, usize)> = Vec::new();
+        let mut total = 0usize;
+        for p in plat_order {
+            let c = rel
+                .assets
+                .iter()
+                .filter(|a| {
+                    !komi::is_aux_asset(&a.name) && komi::asset_platform(&a.name) == p
+                })
+                .count();
+            if c > 0 {
+                counts.push((p, c));
+                total += c;
+            }
+        }
+        // 默认选中当前平台；若该 Release 没有当前平台资产则回退到第一个有资产的平台
+        let mut sel = d.plat.clone();
+        if sel != "全部" && !counts.iter().any(|(p, _)| *p == sel) {
+            sel = if counts.iter().any(|(p, _)| *p == cur_plat) {
+                cur_plat.to_string()
+            } else {
+                counts
+                    .first()
+                    .map(|(p, _)| p.to_string())
+                    .unwrap_or_else(|| "全部".into())
+            };
+        }
+        ui.horizontal_wrapped(|ui| {
+            if chip_btn(ui, &format!("全部 {}", total), sel == "全部") {
+                sel = "全部".into();
+            }
+            for (p, c) in &counts {
+                if chip_btn(ui, &format!("{} {}", p, c), sel == *p) {
+                    sel = (*p).to_string();
+                }
+            }
+        });
+        d.plat = sel.clone();
+        ui.add_space(4.0);
+        let sel = d.plat.clone();
+        let pick = if sel == "全部" {
+            None
+        } else {
+            komi::recommend_in(&rel.assets, sel.as_str())
+        };
+        if sel == cur_plat {
+            ui.label(
+                RichText::new(format!(
+                    "已默认选中当前平台 {}：选中平台内的推荐安装包会用 ★ 标出。",
+                    cur_plat
+                ))
+                .size(11.5)
+                .color(MUTED),
+            );
+        } else if sel == "全部" {
+            ui.label(
+                RichText::new(format!(
+                    "当前平台为 {}，可切回对应页签查看推荐安装包。",
+                    cur_plat
+                ))
+                .size(11.5)
+                .color(MUTED),
+            );
+        } else {
+            ui.label(
+                RichText::new(format!(
+                    "当前平台为 {}；该 Release 暂无 {} 资产，已显示 {} 的资产（仅支持下载）。",
+                    cur_plat, cur_plat, sel
+                ))
+                .size(11.5)
+                .color(WARN),
+            );
+        }
+        ui.add_space(4.0);
+        let meta = (repo.full_name.clone(), repo.name.clone(), rel.display_ver());
+        let can_install = |a: &komi::Asset| -> bool {
+            a.name.to_lowercase().ends_with(".apk")
+        };
+
+        // 推荐资产快捷行
+        if let Some(pi) = pick {
+            let a = rel.assets[pi].clone();
+            let install_meta = if sel == cur_plat && can_install(&a) {
+                Some(meta.clone())
+            } else {
+                None
+            };
+            egui::Frame::new()
+                .fill(ACCENT_BG)
+                .stroke(Stroke::new(1.0_f32, ACCENT))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        pill(ui, "★ 推荐", CARD, ACCENT);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(shorten_chars(&a.name, 52)).size(12.0).color(TEXT),
+                            )
+                            .wrap(),
+                        );
+                    });
+                    ui.add_space(2.0);
+                    ui.horizontal_wrapped(|ui| {
+                        asset_buttons(ui, &a, install_meta, &mut st.notice, actions);
+                    });
+                });
+            ui.add_space(6.0);
+        }
+
+        // 其余资产列表
+        let mut listed = 0usize;
+        for (i, a) in rel.assets.iter().enumerate() {
+            if komi::is_aux_asset(&a.name) {
+                continue;
+            }
+            let ap = komi::asset_platform(&a.name);
+            if sel != "全部" && ap != sel {
+                continue;
+            }
+            if pick == Some(i) {
+                continue;
+            }
+            listed += 1;
+            let a = a.clone();
+            let install_meta = if ap == cur_plat && can_install(&a) {
+                Some(meta.clone())
+            } else {
+                None
+            };
+            egui::Frame::new()
+                .fill(CARD)
+                .stroke(Stroke::new(1.0_f32, BORDER))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        pill(ui, ap, TRACK, MUTED);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(shorten_chars(&a.name, 56)).size(12.0).color(TEXT),
+                            )
+                            .wrap(),
+                        );
+                    });
+                    ui.add_space(2.0);
+                    ui.horizontal_wrapped(|ui| {
+                        asset_buttons(ui, &a, install_meta, &mut st.notice, actions);
+                    });
+                });
+            ui.add_space(6.0);
+        }
+        if listed == 0 && pick.is_none() {
+            ui.label(RichText::new("该分类下没有可下载的资产。").size(12.0).color(MUTED));
+        }
+        ui.add_space(10.0);
+
+        // ---------------- 最新 Release
+        ui.label(RichText::new("最新 Release").size(14.0).strong().color(TEXT));
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            pill(
+                ui,
+                &format!("v{}", rel.display_ver().trim_start_matches('v')),
+                ACCENT_BG,
+                ACCENT,
+            );
+            if !rel.published_at.is_empty() {
+                ui.label(
+                    RichText::new(format!(
+                        "发布于 {}",
+                        rel.published_at.chars().take(10).collect::<String>()
+                    ))
+                    .size(11.5)
+                    .color(MUTED),
+                );
+            }
+            ui.label(
+                RichText::new(format!("{} 个资产", rel.assets.len()))
+                    .size(11.5)
+                    .color(MUTED),
+            );
+            if !rel.html_url.is_empty() && small_btn(ui, "Release 页面 ↗", 2) {
+                actions.push(StoreAction::OpenUrl(rel.html_url.clone()));
+            }
+        });
+        let body = plain_md(&rel.body);
+        if !body.is_empty() {
+            ui.add_space(4.0);
+            egui::Frame::new()
+                .fill(TRACK)
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    egui::ScrollArea::vertical()
+                        .id_salt("komi_rel_body")
+                        .max_height(320.0)
+                        .min_scrolled_height(320.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.add(egui::Label::new(RichText::new(body).size(12.0).color(BODY)).wrap());
+                        });
+                });
+        }
+    }
+
+    // ---------------- README
+    ui.add_space(10.0);
+    ui.label(RichText::new("README").size(14.0).strong().color(TEXT));
+    ui.add_space(4.0);
+    if d.loading {
+        ui.horizontal_wrapped(|ui| {
+            pill(ui, "加载中", SKY_BG, SKY);
+            ui.label(RichText::new("正在读取仓库 README…").size(12.0).color(MUTED));
+        });
+    } else if let Some(md) = d.readme.clone() {
+        let text = plain_md(&md);
+        if text.is_empty() {
+            ui.label(RichText::new("（该仓库没有可读取的 README）").size(12.0).color(MUTED));
+        } else {
+            egui::Frame::new()
+                .fill(TRACK)
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    egui::ScrollArea::vertical()
+                        .id_salt("komi_readme_body")
+                        .max_height(360.0)
+                        .min_scrolled_height(360.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.add(egui::Label::new(RichText::new(text).size(12.0).color(BODY)).wrap());
+                        });
+                });
+        }
+    } else {
+        ui.label(RichText::new("（该仓库没有可读取的 README）").size(12.0).color(MUTED));
+    }
+    ui.add_space(8.0);
+
+    back
+}
+
 /// URL 百分号解码（用于从直链提取文件名）
-fn percent_decode(s: &str) -> String {
+pub(crate) fn percent_decode(s: &str) -> String {
     fn hex(c: u8) -> Option<u8> {
         match c {
             b'0'..=b'9' => Some(c - b'0'),
@@ -869,7 +2409,7 @@ fn percent_decode(s: &str) -> String {
 }
 
 /// 把媒体文件名清洗成安全的单级文件名（去掉路径分隔符等）
-fn safe_file_name(name: &str) -> String {
+pub(crate) fn safe_file_name(name: &str) -> String {
     let s: String = name
         .chars()
         .map(|c| match c {

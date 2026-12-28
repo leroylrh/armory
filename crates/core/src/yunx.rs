@@ -168,6 +168,7 @@ pub struct QuarkCtx {
 // 云盘账号（多平台，Cookie 方式；目前夸克已接入校验与直链解析，其余先保存 Cookie）
 // ----------------------------------------------------------------------------
 /// 账号页列出的云盘平台：key / 显示名 / 网页入口 / 是否已接入解析 / 获取 Cookie 提示
+#[derive(Clone)]
 pub struct AccountPlatform {
     pub key: &'static str,
     pub label: &'static str,

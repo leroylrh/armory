@@ -2,7 +2,6 @@
 
 mod appicon;
 mod clipboard;
-mod drive;
 mod jobs;
 mod selfupdate;
 mod state;
@@ -13,7 +12,7 @@ mod weblogin;
 mod winmenu;
 
 // 共享核心：保持与原先 `crate::xxx` 路径兼容，桌面模块无需改动引用
-pub use armory_core::{download, komi, model, sync, util, video, yunx};
+pub use armory_core::{download, drive, komi, model, sync, util, video, yunx};
 
 use eframe::egui;
 use std::io::Write;
