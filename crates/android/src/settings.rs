@@ -218,29 +218,33 @@ impl SettingsUi {
             );
         }
 
-        // ---------- 页签导航（横向 chip，顺序 / 图标 / 文案与桌面一致） ----------
+        // ---------- 页签导航（固定两列网格，顺序 / 图标 / 文案与桌面一致，留足间距避免挤压） ----------
         egui::Frame::new()
             .fill(pal.sidebar)
-            .inner_margin(Margin::symmetric(12, 8))
+            .inner_margin(Margin::symmetric(14, 8))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.spacing_mut().item_spacing.y = 6.0;
-                    let tabs: [(SettingsTab, &str, &str); 6] = [
-                        (SettingsTab::Appearance, "外", "外观与行为"),
-                        (SettingsTab::Download, "下", "下载与网络"),
-                        (SettingsTab::Komi, "K", "Komi 商店"),
-                        (SettingsTab::Repo, "新", "更新与项目"),
-                        (SettingsTab::Rescan, "扫", "本机扫描"),
-                        (SettingsTab::Sync, "同", "同步与备份"),
-                    ];
-                    for (tab, icon, title) in tabs {
-                        if settings_tab_chip(ui, &pal, self.tab == tab, icon, title) {
-                            self.tab = tab;
+                let tabs: [(SettingsTab, &str, &str); 6] = [
+                    (SettingsTab::Appearance, "外", "外观与行为"),
+                    (SettingsTab::Download, "下", "下载与网络"),
+                    (SettingsTab::Komi, "K", "Komi 商店"),
+                    (SettingsTab::Repo, "新", "更新与项目"),
+                    (SettingsTab::Rescan, "扫", "本机扫描"),
+                    (SettingsTab::Sync, "同", "同步与备份"),
+                ];
+                let gap = 8.0;
+                let col_w = ((ui.available_width() - gap) / 2.0).max(90.0);
+                for row in tabs.chunks(2) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for (tab, icon, title) in row {
+                            if settings_tab_chip(ui, &pal, self.tab == *tab, icon, title, col_w) {
+                                self.tab = *tab;
+                            }
                         }
-                    }
-                });
+                    });
+                    ui.add_space(6.0);
+                }
             });
         // 分隔线
         let sep_rect = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(full_w, 1.0));
@@ -944,32 +948,23 @@ fn settings_tab_chip(
     selected: bool,
     icon: &str,
     title: &str,
+    width: f32,
 ) -> bool {
-    let icon_sz = 22.0;
-    let gap = 6.0;
-    let pad = 9.0;
-    let text_w = ui.fonts(|f| {
-        f.layout_no_wrap(
-            title.to_string(),
-            egui::FontId::new(12.5, FontFamily::Proportional),
-            pal.text,
-        )
-        .size()
-        .x
-    });
-    let w = pad * 2.0 + icon_sz + gap + text_w;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 36.0), egui::Sense::click());
+    let icon_sz = 24.0;
+    let gap = 8.0;
+    let pad = 10.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 38.0), egui::Sense::click());
     let p = ui.painter();
     if selected {
-        p.rect_filled(rect, CornerRadius::same(7), pal.panel);
+        p.rect_filled(rect, CornerRadius::same(8), pal.panel);
         p.rect_stroke(
             rect,
-            CornerRadius::same(7),
+            CornerRadius::same(8),
             Stroke::new(1.0, pal.accent),
             egui::StrokeKind::Inside,
         );
     } else if resp.hovered() {
-        p.rect_filled(rect, CornerRadius::same(7), pal.panel_hover);
+        p.rect_filled(rect, CornerRadius::same(8), pal.panel_hover);
     }
     let crect = egui::Rect::from_center_size(
         egui::pos2(rect.left() + pad + icon_sz / 2.0, rect.center().y),
@@ -985,14 +980,14 @@ fn settings_tab_chip(
         crect.center(),
         egui::Align2::CENTER_CENTER,
         icon,
-        egui::FontId::new(11.0, FontFamily::Proportional),
+        egui::FontId::new(11.5, FontFamily::Proportional),
         fg,
     );
     p.text(
         egui::pos2(rect.left() + pad + icon_sz + gap, rect.center().y),
         egui::Align2::LEFT_CENTER,
         title,
-        egui::FontId::new(12.5, FontFamily::Proportional),
+        egui::FontId::new(13.0, FontFamily::Proportional),
         if selected { pal.text } else { pal.text2 },
     );
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
@@ -1001,27 +996,33 @@ fn settings_tab_chip(
 fn draw_mini_window(p: &egui::Painter, rect: egui::Rect, radius: CornerRadius, tp: &Palette) {
     p.rect_filled(rect, radius, tp.bg);
     p.rect_stroke(rect, radius, Stroke::new(1.0, tp.border), egui::StrokeKind::Inside);
-    let sb = egui::Rect::from_min_size(rect.min, Vec2::new(22.0, rect.height()));
+    let sb_w = (rect.width() * 0.22).clamp(14.0, 20.0);
+    let sb = egui::Rect::from_min_size(rect.min, Vec2::new(sb_w, rect.height()));
     p.rect_filled(
         sb,
         CornerRadius { nw: radius.nw, sw: radius.sw, ne: 0, se: 0 },
         tp.sidebar,
     );
     for i in 0..4 {
-        let c = egui::pos2(sb.center().x, sb.top() + 10.0 + i as f32 * 9.0);
-        p.circle_filled(c, if i == 0 { 2.8 } else { 2.0 }, if i == 0 { tp.accent } else { tp.border_strong });
+        let c = egui::pos2(sb.center().x, sb.top() + 9.0 + i as f32 * 8.0);
+        p.circle_filled(c, if i == 0 { 2.4 } else { 1.8 }, if i == 0 { tp.accent } else { tp.border_strong });
     }
-    let x0 = sb.right() + 7.0;
+    let pad = 5.0;
+    let gap = 4.0;
+    let x0 = sb.right() + pad;
+    let card_w = ((rect.right() - pad - x0 - gap) / 2.0).max(10.0);
+    let card_h = (rect.height() - pad * 2.0).max(16.0);
     for i in 0..2 {
         let cr = egui::Rect::from_min_size(
-            egui::pos2(x0 + i as f32 * 40.0, rect.top() + 9.0),
-            Vec2::new(34.0, rect.height() - 18.0),
+            egui::pos2(x0 + i as f32 * (card_w + gap), rect.top() + pad),
+            Vec2::new(card_w, card_h),
         );
-        p.rect_filled(cr, CornerRadius::same(5), tp.panel);
-        p.rect_stroke(cr, CornerRadius::same(5), Stroke::new(1.0, tp.border), egui::StrokeKind::Inside);
-        let bar = egui::Rect::from_min_size(cr.min + Vec2::new(5.0, 7.0), Vec2::new(14.0, 3.0));
+        p.rect_filled(cr, CornerRadius::same(4), tp.panel);
+        p.rect_stroke(cr, CornerRadius::same(4), Stroke::new(1.0, tp.border), egui::StrokeKind::Inside);
+        let inner_w = (card_w - 8.0).max(4.0);
+        let bar = egui::Rect::from_min_size(cr.min + Vec2::new(4.0, 6.0), Vec2::new((inner_w * 0.55).max(3.0), 2.5));
         p.rect_filled(bar, CornerRadius::same(1), tp.accent);
-        let bar2 = egui::Rect::from_min_size(cr.min + Vec2::new(5.0, 15.0), Vec2::new(22.0, 2.5));
+        let bar2 = egui::Rect::from_min_size(cr.min + Vec2::new(4.0, 12.0), Vec2::new((inner_w * 0.85).max(4.0), 2.0));
         p.rect_filled(bar2, CornerRadius::same(1), tp.border_strong);
     }
 }

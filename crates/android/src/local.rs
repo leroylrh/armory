@@ -6,8 +6,8 @@ use eframe::egui::{self, Align, CornerRadius, Layout, Margin, RichText, Stroke};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::ui::{
-    btn_width, card, chip_flow, fmt_local_time, letter_chip, pill, shorten_chars, small_btn, BODY, BORDER, CARD,
-    MUTED, OK, OK_BG, TEXT, TRACK,
+    btn_fit_width, btn_width, card, chip_flow, fmt_local_time, letter_chip, pill, small_btn, small_btn_w, BODY, BORDER,
+    CARD, MUTED, OK, OK_BG, TEXT, TRACK,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -412,30 +412,43 @@ impl LocalUi {
                 "未安装 · 来自其它设备的同步记录".to_string()
             };
             ui.add(egui::Label::new(RichText::new(meta).size(11.5).color(MUTED())).truncate());
-            // 标识行：包名（点击复制）
-            let id_txt = shorten_chars(&e.package, 34);
-            let b = egui::Button::new(RichText::new(format!("package: {}", id_txt)).size(11.0).color(BODY()))
-                .fill(TRACK())
-                .stroke(Stroke::new(1.0_f32, BORDER()))
-                .corner_radius(CornerRadius::same(8));
-            if ui.add_sized([ui.available_width().min(260.0), 22.0], b).clicked() {
+            // 标识行：包名（单行省略，点击复制完整包名）
+            if package_chip(ui, &e.package) {
                 let _ = crate::copy_text(&e.package);
                 act = Some("copy");
             }
-            // 操作区
-            let mut acts: Vec<(&'static str, u8)> = Vec::new();
+            // 操作区：主操作固定一行，次级操作单独一行，宽度由实际字宽决定，不挤压不随机换行
+            ui.add_space(2.0);
             if e.installed {
-                acts.push(("打开", 1));
-                acts.push(("应用信息", 0));
-                acts.push(("卸载", 0));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for (label, kind) in [("打开", 1u8), ("应用信息", 0u8), ("卸载", 0u8)] {
+                        let w = crate::ui::btn_fit_width(ui, label, kind);
+                        if crate::ui::small_btn_w(ui, label, kind, w) {
+                            act = Some(if label == "打开" {
+                                "打开"
+                            } else if label == "应用信息" {
+                                "应用信息"
+                            } else {
+                                "卸载"
+                            });
+                        }
+                    }
+                });
             }
-            acts.push(("主页 ↗", 2));
-            acts.push(("GitHub ↗", 2));
-            acts.push(("编辑", 2));
-            let widths: Vec<f32> = acts.iter().map(|(t, _)| btn_width(ui, t)).collect();
-            crate::ui::flow_row(ui, ui.available_width(), &widths, 6.0, |ui, i| {
-                if small_btn(ui, acts[i].0, acts[i].1) {
-                    act = Some(acts[i].0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for label in ["主页 ↗", "GitHub ↗", "编辑"] {
+                    let w = crate::ui::btn_fit_width(ui, label, 2);
+                    if crate::ui::small_btn_w(ui, label, 2, w) {
+                        act = Some(if label == "主页 ↗" {
+                            "主页 ↗"
+                        } else if label == "GitHub ↗" {
+                            "GitHub ↗"
+                        } else {
+                            "编辑"
+                        });
+                    }
                 }
             });
         });
@@ -468,4 +481,55 @@ impl LocalUi {
             _ => {}
         }
     }
+}
+
+/// 包名条：单行左对齐 + 超宽省略号，点击复制完整包名；不再折成两行挤压在固定高度里
+fn package_chip(ui: &mut egui::Ui, pkg: &str) -> bool {
+    let w = ui.available_width().max(80.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::Vec2::new(w, 28.0), egui::Sense::click());
+    let bg = if resp.hovered() { crate::theme::CARD() } else { TRACK() };
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(7), bg);
+    p.rect_stroke(
+        rect,
+        CornerRadius::same(7),
+        Stroke::new(1.0_f32, BORDER()),
+        egui::StrokeKind::Inside,
+    );
+    let text = format!("package: {}", pkg);
+    let font = egui::FontId::proportional(11.5);
+    let max_w = (rect.width() - 18.0).max(20.0);
+    let fitted = fit_single_line(ui, &text, &font, max_w);
+    p.text(
+        egui::pos2(rect.left() + 9.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        fitted,
+        font,
+        BODY(),
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+fn fit_single_line(ui: &egui::Ui, text: &str, font: &egui::FontId, max_w: f32) -> String {
+    let width = |s: &str| {
+        ui.fonts(|f| f.layout_no_wrap(s.to_string(), font.clone(), BODY()).size().x)
+    };
+    if width(text) <= max_w {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut lo = 0usize;
+    let mut hi = chars.len();
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        let cand: String = chars[..mid].iter().collect::<String>() + "…";
+        if width(&cand) <= max_w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let mut out: String = chars[..lo].iter().collect();
+    out.push('…');
+    out
 }

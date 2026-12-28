@@ -903,7 +903,7 @@ impl eframe::App for ArmoryApp {
         let mut yunx_actions: Vec<crate::yunx::YunxAction> = Vec::new();
         let cur_tab = self.tab;
 
-        // ---------- 顶栏：白色/深色面板底 + 工作区页签（对齐桌面端顶栏） ----------
+        // ---------- 顶栏：固定标题栏（不随内容滚动，放置「藏器」+ 设置 / 任务日志） ----------
         let status_top: i8 = if cfg!(target_os = "android") { 38 } else { 10 };
         egui::TopBottomPanel::top("armory_top")
             .frame(
@@ -911,13 +911,13 @@ impl eframe::App for ArmoryApp {
                     left: 16,
                     right: 16,
                     top: status_top,
-                    bottom: 0,
+                    bottom: 8,
                 }),
             )
             .show(ctx, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("藏器").size(22.0).strong().color(TEXT()));
+                    ui.label(RichText::new("藏器").size(21.0).strong().color(TEXT()));
                     ui.add_space(2.0);
                     ui.label(RichText::new(format!("v{}", crate::VERSION)).size(12.0).color(MUTED()));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -932,23 +932,8 @@ impl eframe::App for ArmoryApp {
                         }
                     });
                 });
-                ui.add_space(2.0);
-                // 工作区页签：对应桌面端顶栏「本机软件 / Komi Store / YunX 下载」，选中项底线高亮
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    for (tab, label) in [
-                        (MainTab::Local, "本机软件"),
-                        (MainTab::Komi, "Komi Store"),
-                        (MainTab::Yunx, "YunX 下载"),
-                    ] {
-                        if workspace_tab_btn(ui, label, cur_tab == tab) && cur_tab != tab {
-                            want_tab = Some(tab);
-                        }
-                    }
-                });
-                ui.add_space(4.0);
                 // 底部分隔线
-                let y = ui.cursor().min.y;
+                let y = ui.cursor().min.y + 7.0;
                 let x0 = ui.max_rect().left();
                 let x1 = ui.max_rect().right();
                 ui.painter().line_segment(
@@ -957,7 +942,44 @@ impl eframe::App for ArmoryApp {
                 );
             });
 
-        // 任务日志底部面板（对应桌面端顶栏「任务日志」抽屉）
+        // ---------- 底部大页签导航（固定底栏，不随内容滚动；对应桌面端工作区页签） ----------
+        egui::TopBottomPanel::bottom("armory_bottom_nav")
+            .frame(
+                egui::Frame::new().fill(SIDEBAR()).inner_margin(Margin {
+                    left: 8,
+                    right: 8,
+                    top: 0,
+                    bottom: if cfg!(target_os = "android") { 24 } else { 8 },
+                }),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(ui.available_width());
+                // 顶部分隔线
+                let y = ui.cursor().min.y;
+                let x0 = ui.max_rect().left();
+                let x1 = ui.max_rect().right();
+                ui.painter().line_segment(
+                    [egui::pos2(x0, y), egui::pos2(x1, y)],
+                    Stroke::new(1.0_f32, BORDER()),
+                );
+                ui.add_space(1.0);
+                let gap = 4.0;
+                let w = ((ui.available_width() - gap * 2.0) / 3.0).max(60.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for (tab, label) in [
+                        (MainTab::Local, "本机软件"),
+                        (MainTab::Komi, "Komi Store"),
+                        (MainTab::Yunx, "YunX 下载"),
+                    ] {
+                        if bottom_nav_btn(ui, label, cur_tab == tab, w) && cur_tab != tab {
+                            want_tab = Some(tab);
+                        }
+                    }
+                });
+            });
+
+        // 任务日志底部面板（对应桌面端顶栏「任务日志」抽屉，固定在底部大页签上方）
         if self.jobs_open && !self.tasks.is_empty() {
             egui::TopBottomPanel::bottom("jobs_panel")
                 .frame(
@@ -1016,9 +1038,7 @@ impl eframe::App for ArmoryApp {
                         MainTab::Local => self.local.page(ui, ctx),
                         MainTab::Komi => store_page(ui, &mut self.store, &mut store_actions),
                     }
-                    ui.add_space(16.0);
-                    // 底部手势条留白
-                    ui.add_space(if cfg!(target_os = "android") { 28.0 } else { 0.0 });
+                    ui.add_space(14.0);
                 });
             });
 
@@ -1094,32 +1114,34 @@ fn install_style(ctx: &egui::Context) {
     crate::settings::apply_theme(ctx, &s);
 }
 
-/// 工作区页签（与桌面端 `workspace_tab` 一致：白/深色面板底、文字 + 选中底线，不使用填充胶囊）
-fn workspace_tab_btn(ui: &mut egui::Ui, title: &str, selected: bool) -> bool {
-    ui.scope(|ui| {
-        ui.spacing_mut().button_padding = Vec2::new(6.0, 8.0);
-        let color = if selected { TEXT() } else { BODY() };
-        let mut label = RichText::new(title).size(14.0).color(color);
-        if selected {
-            label = label.strong();
-        }
-        let b = egui::Button::new(label)
-            .fill(Color32::TRANSPARENT)
-            .stroke(Stroke::NONE)
-            .corner_radius(CornerRadius::same(5))
-            .min_size(Vec2::new(0.0, 36.0));
-        let resp = ui.add(b);
-        if selected {
-            let r = resp.rect;
-            let line = egui::Rect::from_min_size(
-                egui::pos2(r.left() + 4.0, r.bottom() - 2.0),
-                Vec2::new((r.width() - 8.0).max(16.0), 2.0),
-            );
-            ui.painter().rect_filled(line, CornerRadius::same(1), ACCENT());
-        }
-        resp.clicked()
-    })
-    .inner
+/// 底部大页签项：整宽可点，选中项加粗 + 黑色短下划线
+fn bottom_nav_btn(ui: &mut egui::Ui, title: &str, selected: bool, width: f32) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 52.0), egui::Sense::click());
+    let p = ui.painter();
+    if selected {
+        p.rect_filled(rect.shrink2(Vec2::new(4.0, 4.0)), CornerRadius::same(8), ACCENT_BG());
+    } else if resp.hovered() {
+        p.rect_filled(rect.shrink2(Vec2::new(4.0, 4.0)), CornerRadius::same(8), TRACK());
+    }
+    let color = if selected { TEXT() } else { BODY() };
+    let font = egui::FontId::proportional(14.5);
+    let text_w = ui.fonts(|f| f.layout_no_wrap(title.to_string(), font.clone(), color).size().x);
+    p.text(
+        rect.center() - Vec2::new(0.0, 2.0),
+        egui::Align2::CENTER_CENTER,
+        title,
+        font,
+        color,
+    );
+    if selected {
+        let line_w = (text_w.min(width - 28.0)).max(20.0);
+        let line = egui::Rect::from_min_size(
+            egui::pos2(rect.center().x - line_w / 2.0, rect.bottom() - 11.0),
+            Vec2::new(line_w, 2.5),
+        );
+        p.rect_filled(line, CornerRadius::same(1), ACCENT());
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 pub(crate) fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
@@ -1331,13 +1353,20 @@ fn chip_btn(ui: &mut egui::Ui, label: &str, selected: bool) -> bool {
 
 /// 小按钮：kind 0 = 白底描边（Soft），1 = 主按钮（黑底白字 / 深色反转），2 = 无边框（Ghost）
 pub(crate) fn small_btn(ui: &mut egui::Ui, label: &str, kind: u8) -> bool {
+    let w = btn_fit_width(ui, label, kind);
+    small_btn_w(ui, label, kind, w)
+}
+
+/// 指定宽度的小按钮（用于卡片操作区，避免宽度估算偏差导致换行或文字挤压）
+pub(crate) fn small_btn_w(ui: &mut egui::Ui, label: &str, kind: u8, width: f32) -> bool {
     ui.scope(|ui| {
-        ui.spacing_mut().button_padding = Vec2::new(10.0, 6.0);
+        let padx = if kind == 2 { 8.0 } else { 10.0 };
+        ui.spacing_mut().button_padding = Vec2::new(padx, 6.0);
         let b = match kind {
             1 => egui::Button::new(RichText::new(label).size(12.5).color(ACCENT_TEXT()).strong())
                 .fill(ACCENT())
                 .stroke(Stroke::NONE),
-            2 => egui::Button::new(RichText::new(label).size(12.5).color(MUTED()))
+            2 => egui::Button::new(RichText::new(label).size(12.5).color(BODY()))
                 .fill(Color32::TRANSPARENT)
                 .stroke(Stroke::NONE),
             _ => egui::Button::new(RichText::new(label).size(12.5).color(TEXT()))
@@ -1345,10 +1374,17 @@ pub(crate) fn small_btn(ui: &mut egui::Ui, label: &str, kind: u8) -> bool {
                 .stroke(Stroke::new(1.0_f32, BORDER())),
         }
         .wrap_mode(egui::TextWrapMode::Extend)
-        .corner_radius(CornerRadius::same(6));
+        .corner_radius(CornerRadius::same(6))
+        .min_size(Vec2::new(width, 34.0));
         ui.add(b).clicked()
     })
     .inner
+}
+
+/// 按钮实际宽度（与 small_btn_w 的内边距匹配）
+pub(crate) fn btn_fit_width(ui: &egui::Ui, label: &str, kind: u8) -> f32 {
+    let padx = if kind == 2 { 8.0 } else { 10.0 };
+    (measure_text(ui, label, 12.5) + padx * 2.0 + 2.0).ceil()
 }
 
 pub(crate) fn measure_text(ui: &egui::Ui, text: &str, size: f32) -> f32 {
