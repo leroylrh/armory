@@ -3373,7 +3373,43 @@ fn asset_buttons(
     }
 }
 
-/// 仓库卡片（komi_card 的竖屏版）：整卡可点进入详情
+/// 文本截断到指定行数以内（超出末尾加省略号），用于固定高度的 Komi 卡片描述槽
+fn fit_lines(ui: &egui::Ui, text: &str, size: f32, color: Color32, max_w: f32, max_lines: usize) -> String {
+    let text = text.trim();
+    if text.is_empty() {
+        return String::new();
+    }
+    let font = egui::FontId::proportional(size);
+    let lines = |s: &str| -> usize {
+        ui.fonts(|f| f.layout(s.to_owned(), font.clone(), color, max_w).rows.len())
+    };
+    if lines(text) <= max_lines {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let (mut lo, mut hi) = (0usize, chars.len());
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        let mut s: String = chars[..mid].iter().collect();
+        s.push('…');
+        if lines(&s) <= max_lines {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let mut out: String = chars[..lo].iter().collect();
+    out.push('…');
+    out
+}
+
+/// Komi 卡片统一固定高度：内边距 24 + 头部 34 + 间距 8 + 描述两行 + 标签行 21
+fn komi_card_height(ui: &egui::Ui) -> f32 {
+    let lh = ui.fonts(|f| f.row_height(&egui::FontId::proportional(11.5)));
+    24.0 + 34.0 + 8.0 + lh * 2.0 + 21.0
+}
+
+/// 仓库卡片（komi_card 的竖屏版）：整卡可点进入详情，所有卡片固定高度
 /// 返回 (点击打开详情, 点击了「译」按钮, 卡片外框矩形)
 fn store_card(
     ui: &mut egui::Ui,
@@ -3389,94 +3425,150 @@ fn store_card(
         && !tr_busy
         && !r.description.trim().is_empty()
         && !has_cjk(&r.description);
+    let card_h = komi_card_height(ui);
+    let lh115 = ui.fonts(|f| f.row_height(&egui::FontId::proportional(11.5)));
+    let desc_h = lh115 * 2.0;
     let resp = egui::Frame::new()
         .fill(CARD())
         .stroke(Stroke::new(1.0_f32, BORDER()))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
+            let inner_w = ui.available_width();
+            ui.set_width(inner_w);
             ui.spacing_mut().item_spacing.y = 4.0;
-            let row_w = ui.available_width();
-            ui.horizontal(|ui| {
-                if let Some(tex) = icon {
-                    ui.add(
-                        egui::Image::new(egui::load::SizedTexture::new(tex.id(), Vec2::splat(30.0)))
-                            .corner_radius(CornerRadius::same(7)),
+            ui.allocate_ui_with_layout(
+                Vec2::new(inner_w, card_h - 24.0),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_width(inner_w);
+                    ui.set_height(card_h - 24.0);
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    // 头部行固定 34 高：图标 + 名称 / 仓库名（单行省略）+ 星标 / 译
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(inner_w, 34.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.set_width(inner_w);
+                            ui.set_height(34.0);
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            if let Some(tex) = icon {
+                                ui.add(
+                                    egui::Image::new(egui::load::SizedTexture::new(
+                                        tex.id(),
+                                        Vec2::splat(30.0),
+                                    ))
+                                    .corner_radius(CornerRadius::same(7)),
+                                );
+                            } else {
+                                letter_chip(ui, &r.name, 30.0);
+                            }
+                            let tw = (inner_w - 30.0 - 8.0 - 104.0).max(60.0);
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(tw, 34.0),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    ui.set_width(tw);
+                                    ui.set_height(34.0);
+                                    ui.spacing_mut().item_spacing.y = 1.0;
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&r.name).size(14.0).strong().color(TEXT()),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&r.full_name)
+                                                .size(11.0)
+                                                .monospace()
+                                                .color(MUTED()),
+                                        )
+                                        .truncate(),
+                                    );
+                                },
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if r.stars > 0 {
+                                    pill(ui, &format!("★ {}", komi::fmt_stars(r.stars)), WARN_BG(), WARN());
+                                } else {
+                                    pill(ui, "内置推荐", ACCENT_BG(), ACCENT());
+                                }
+                                if tr_busy {
+                                    ui.label(RichText::new("翻译中…").size(11.0).color(MUTED()));
+                                } else if can_tr {
+                                    let lr = ui.add(
+                                        egui::Label::new(
+                                            RichText::new("译").size(11.5).color(ACCENT()),
+                                        )
+                                        .sense(egui::Sense::click()),
+                                    );
+                                    let lr = lr.on_hover_text("把简介翻译为中文（MyMemory）");
+                                    tr_rect = Some(lr.rect.expand2(Vec2::new(6.0, 4.0)));
+                                }
+                            });
+                        },
                     );
-                } else {
-                    letter_chip(ui, &r.name, 30.0);
-                }
-                let tw = (row_w - 30.0 - 8.0 - 104.0).max(60.0);
-                ui.allocate_ui_with_layout(Vec2::new(tw, 0.0), Layout::top_down(Align::Min), |ui| {
-                    ui.set_width(tw);
-                    ui.set_max_width(tw);
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.add(egui::Label::new(RichText::new(&r.name).size(14.0).strong().color(TEXT())).wrap());
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(&r.full_name)
-                                .size(11.0)
-                                .monospace()
-                                .color(MUTED()),
-                        )
-                        .wrap(),
+                    // 描述槽固定两行高，超出截断；无描述显示占位
+                    let desc_src = translated.unwrap_or(r.description.as_str());
+                    let desc_empty = desc_src.trim().is_empty();
+                    let desc_raw = if desc_empty { "（没有描述）" } else { desc_src };
+                    let desc_color = if desc_empty { MUTED() } else { BODY() };
+                    let desc = fit_lines(ui, desc_raw, 11.5, desc_color, inner_w, 2);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(inner_w, desc_h),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_width(inner_w);
+                            ui.set_min_height(desc_h);
+                            if !desc.is_empty() {
+                                ui.add(
+                                    egui::Label::new(RichText::new(desc).size(11.5).color(desc_color))
+                                        .wrap(),
+                                );
+                            }
+                        },
                     );
-                });
-                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                    if r.stars > 0 {
-                        pill(ui, &format!("★ {}", komi::fmt_stars(r.stars)), WARN_BG(), WARN());
-                    } else {
-                        pill(ui, "内置推荐", ACCENT_BG(), ACCENT());
+                    // 标签槽固定单行高，只显示宽度放得下的完整标签
+                    let mut tags: Vec<(String, Color32, Color32)> = Vec::new();
+                    if translated.is_some() {
+                        tags.push(("中文".into(), ACCENT_BG(), ACCENT()));
                     }
-                    if tr_busy {
-                        ui.label(RichText::new("翻译中…").size(11.0).color(MUTED()));
-                    } else if can_tr {
-                        let lr = ui.add(
-                            egui::Label::new(RichText::new("译").size(11.5).color(ACCENT()))
-                                .sense(egui::Sense::click()),
-                        );
-                        let lr = lr.on_hover_text("把简介翻译为中文（MyMemory）");
-                        tr_rect = Some(lr.rect.expand2(Vec2::new(6.0, 4.0)));
+                    if faved {
+                        tags.push(("★ 已收藏".into(), WARN_BG(), WARN()));
                     }
-                });
-            });
-            let desc_src = translated.unwrap_or(r.description.as_str());
-            let desc_empty = desc_src.trim().is_empty();
-            let desc = if desc_empty {
-                "（没有描述）".to_string()
-            } else {
-                desc_src.trim().to_string()
-            };
-            ui.add(
-                egui::Label::new(
-                    RichText::new(desc)
-                        .size(11.5)
-                        .color(if desc_empty { MUTED() } else { BODY() }),
-                )
-                .wrap(),
+                    if !r.language.is_empty() {
+                        tags.push((r.language.clone(), TRACK(), MUTED()));
+                    }
+                    for t in r.topics.iter().take(3) {
+                        tags.push((t.clone(), TRACK(), MUTED()));
+                    }
+                    if r.topics.len() > 3 {
+                        tags.push((format!("+{}", r.topics.len() - 3), TRACK(), MUTED()));
+                    }
+                    if let Some(v) = installed {
+                        tags.push((format!("已装 v{}", v), OK_BG(), OK()));
+                    }
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(inner_w, 21.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.set_width(inner_w);
+                            ui.set_height(21.0);
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let mut used = 0.0f32;
+                            for (text, bg, fg) in tags {
+                                let w = (measure_text(ui, &text, 11.0) + 15.0).ceil();
+                                if used > 0.0 && used + 6.0 + w > inner_w {
+                                    break;
+                                }
+                                pill(ui, &text, bg, fg);
+                                used += if used > 0.0 { 6.0 + w } else { w };
+                            }
+                        },
+                    );
+                },
             );
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                if translated.is_some() {
-                    pill(ui, "中文", ACCENT_BG(), ACCENT());
-                }
-                if faved {
-                    pill(ui, "★ 已收藏", WARN_BG(), WARN());
-                }
-                if !r.language.is_empty() {
-                    pill(ui, &r.language, TRACK(), MUTED());
-                }
-                for t in r.topics.iter().take(3) {
-                    pill(ui, t, TRACK(), MUTED());
-                }
-                if r.topics.len() > 3 {
-                    pill(ui, &format!("+{}", r.topics.len() - 3), TRACK(), MUTED());
-                }
-                if let Some(v) = installed {
-                    pill(ui, &format!("已装 v{}", v), OK_BG(), OK());
-                }
-            });
         });
     let rect = resp.response.rect;
     let click = ui
