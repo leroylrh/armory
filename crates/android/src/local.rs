@@ -4,7 +4,8 @@
 use armory_core::android_apps::{self, AndroidApp, AndroidAppsFile};
 use eframe::egui::{self, Align, CornerRadius, Layout, Margin, RichText, Stroke, Vec2};
 use std::collections::HashMap;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::ui::{
     chip_scroll_row, compact_btn, fmt_local_time, letter_chip, pill, sidebar_item,
@@ -38,6 +39,14 @@ pub struct LocalUi {
     uninstall: Option<(String, String)>,
     /// 应用图标纹理缓存（按包名，懒加载；None 表示该应用无图标，回退首字）
     icons: HashMap<String, Option<egui::TextureHandle>>,
+    /// 主页 / GitHub 自动发现后台通道与进度
+    discover_rx: Option<Receiver<crate::linkdiscover::Msg>>,
+    discover_total: usize,
+    discover_done: usize,
+    discover_found: usize,
+    discover_note: String,
+    /// 上次自动发现因网络 / 限流失败的时间：一段时间内回到前台不反复重试，手动重新扫描可立即重试
+    discover_fail_at: Option<Instant>,
 }
 
 impl LocalUi {
@@ -56,6 +65,12 @@ impl LocalUi {
             edit_gh: String::new(),
             uninstall: None,
             icons: HashMap::new(),
+            discover_rx: None,
+            discover_total: 0,
+            discover_done: 0,
+            discover_found: 0,
+            discover_note: String::new(),
+            discover_fail_at: None,
         }
     }
 
@@ -93,6 +108,10 @@ impl LocalUi {
     }
 
     pub fn refresh(&mut self, ctx: &egui::Context) {
+        self.refresh_ex(ctx, false);
+    }
+
+    fn refresh_ex(&mut self, ctx: &egui::Context, force_discovery: bool) {
         match crate::list_installed_apps() {
             Ok(list) => {
                 let merged = android_apps::merge_scan(&list, self.file.clone());
@@ -103,14 +122,121 @@ impl LocalUi {
                 if self.notice.starts_with("读取已安装应用失败") {
                     self.notice.clear();
                 }
+                if force_discovery {
+                    self.discover_fail_at = None;
+                    self.discover_note.clear();
+                }
+                self.maybe_start_discovery(ctx, force_discovery);
             }
             Err(e) => self.toast(ctx, e),
         }
     }
 
-    /// 设置页「立即重新扫描」
+    /// 设置页「立即重新扫描」/ 本机软件页「重新扫描」：同时重试未完成的链接自动发现
     pub fn rescan(&mut self, ctx: &egui::Context) {
-        self.refresh(ctx);
+        self.refresh_ex(ctx, true);
+    }
+
+    /// 为尚未检查的非系统应用启动后台链接自动发现（已有链接的条目直接标记检查完成）
+    fn maybe_start_discovery(&mut self, ctx: &egui::Context, force: bool) {
+        self.poll_discovery(ctx);
+        if self.discover_rx.is_some() {
+            return;
+        }
+        if !force {
+            if let Some(t) = self.discover_fail_at {
+                if t.elapsed() < Duration::from_secs(300) {
+                    return;
+                }
+            }
+        }
+        let mut complete = Vec::new();
+        let mut tasks = Vec::new();
+        for e in &self.file.entries {
+            if !e.installed || e.system || e.manual_links || e.auto_checked {
+                continue;
+            }
+            if android_apps::has_real_homepage(e) && !e.github.trim().is_empty() {
+                complete.push(e.package.clone());
+            } else {
+                tasks.push(crate::linkdiscover::Task {
+                    package: e.package.clone(),
+                    name: e.name.clone(),
+                });
+            }
+        }
+        if !complete.is_empty() {
+            let mut f = android_apps::load();
+            let mut dirty = false;
+            for e in f.entries.iter_mut() {
+                if complete.contains(&e.package) && !e.auto_checked {
+                    e.auto_checked = true;
+                    dirty = true;
+                }
+            }
+            if dirty {
+                android_apps::save(&f);
+                self.file = android_apps::load();
+            }
+        }
+        if tasks.is_empty() {
+            return;
+        }
+        let (tx, rx) = channel();
+        self.discover_rx = Some(rx);
+        self.discover_total = tasks.len();
+        self.discover_done = 0;
+        self.discover_found = 0;
+        self.discover_note.clear();
+        let token = crate::settings::active().github_token.trim().to_string();
+        let repaint = ctx.clone();
+        std::thread::spawn(move || crate::linkdiscover::run(tasks, token, tx, repaint));
+        ctx.request_repaint();
+    }
+
+    /// 处理后台自动发现线程发回的结果（结果写回磁盘后刷新内存列表）
+    fn poll_discovery(&mut self, ctx: &egui::Context) {
+        let Some(rx) = self.discover_rx.take() else { return };
+        let mut file_changed = false;
+        let mut disconnected = false;
+        loop {
+            match rx.try_recv() {
+                Ok(crate::linkdiscover::Msg::Item { package, guess, checked }) => {
+                    self.discover_done += 1;
+                    let found = !guess.is_empty();
+                    let mut f = android_apps::load();
+                    if let Some(e) = f.entries.iter_mut().find(|e| e.package == package) {
+                        if android_apps::apply_auto_result(e, &guess, checked) {
+                            android_apps::save(&f);
+                            file_changed = true;
+                            if found {
+                                self.discover_found += 1;
+                            }
+                        }
+                    }
+                }
+                Ok(crate::linkdiscover::Msg::Failed(reason)) => {
+                    self.discover_fail_at = Some(Instant::now());
+                    self.toast(ctx, reason);
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+        if file_changed {
+            self.file = android_apps::load();
+        }
+        if disconnected {
+            if self.discover_found > 0 {
+                self.discover_note = format!("已为 {} 个应用自动发现链接", self.discover_found);
+            }
+        } else {
+            self.discover_rx = Some(rx);
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
     }
 
     /// 系统返回：先关闭本机软件页的弹窗（卸载确认 / 编辑链接）
@@ -296,6 +422,7 @@ impl LocalUi {
     }
 
     pub fn page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        self.poll_discovery(ctx);
         if !self.scanned {
             self.refresh(ctx);
         }
@@ -383,7 +510,7 @@ impl LocalUi {
             ui.label(RichText::new("本机软件").size(19.0).strong().color(TEXT()));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if small_btn(ui, "重新扫描", 2) {
-                    self.refresh(ctx);
+                    self.rescan(ctx);
                 }
             });
         });
@@ -394,6 +521,19 @@ impl LocalUi {
             format!("共 {} 个应用 · 已安装 {} · 扫描于 {}", total, installed, self.scanned_at)
         };
         ui.label(RichText::new(sub).size(11.5).color(MUTED()));
+        if self.discover_rx.is_some() {
+            ui.label(
+                RichText::new(format!(
+                    "正在自动发现主页 / GitHub（{}/{}）…",
+                    self.discover_done.min(self.discover_total),
+                    self.discover_total
+                ))
+                .size(11.0)
+                .color(MUTED()),
+            );
+        } else if !self.discover_note.is_empty() {
+            ui.label(RichText::new(self.discover_note.as_str()).size(11.0).color(MUTED()));
+        }
 
         // 搜索框
         egui::Frame::new()
@@ -602,6 +742,8 @@ impl LocalUi {
             if !e.github.trim().is_empty() {
                 buttons.push(("GitHub ↗", 0, "GitHub ↗"));
             }
+            // 自动发现的链接可能有误，保留编辑入口方便手动修正（修正后不再被自动覆盖）
+            buttons.push(("编辑", 0, "编辑"));
             if !buttons.is_empty() {
                 ui.horizontal(|ui| {
                     let gap = 4.0;

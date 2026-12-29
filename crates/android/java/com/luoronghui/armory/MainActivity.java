@@ -385,7 +385,49 @@ public class MainActivity extends android.app.NativeActivity {
         return sb.toString();
     }
 
-    /** 返回可启动的已安装应用 JSON 数组（package / name / version / system / updated_ms） */
+    /** 收集 Bundle（应用 / Activity 的 meta-data）里的 http/https 链接候选，供 Rust 侧解析主页与 GitHub */
+    private static void collectMetaLinks(android.os.Bundle b, java.util.List<String[]> out, int cap) {
+        if (b == null || out.size() >= cap) return;
+        try {
+            for (String k : b.keySet()) {
+                if (out.size() >= cap) break;
+                if (k == null || k.isEmpty()) continue;
+                Object v;
+                try {
+                    v = b.get(k);
+                } catch (Throwable t) {
+                    continue;
+                }
+                if (v instanceof String) {
+                    addMetaLink(k, (String) v, out, cap);
+                } else if (v instanceof String[]) {
+                    for (String s : (String[]) v) {
+                        if (out.size() >= cap) break;
+                        addMetaLink(k, s, out, cap);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void addMetaLink(String k, String v, java.util.List<String[]> out, int cap) {
+        if (out.size() >= cap || v == null) return;
+        String s = v.trim();
+        if (s.length() < 8 || s.length() > 512) return;
+        String lo = s.toLowerCase(java.util.Locale.ROOT);
+        if (!lo.startsWith("http://") && !lo.startsWith("https://")) return;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c <= 0x20 || c == 0x7f) return;
+        }
+        for (String[] e : out) {
+            if (e[0].equals(k) && e[1].equals(s)) return;
+        }
+        out.add(new String[]{k, s});
+    }
+
+    /** 返回可启动的已安装应用 JSON 数组（package / name / version / system / updated_ms / meta） */
     public String listInstalledJson() {
         try {
             PackageManager pm = getPackageManager();
@@ -406,13 +448,25 @@ public class MainActivity extends android.app.NativeActivity {
                 if (label == null || label.trim().isEmpty()) label = ai.packageName;
                 String version = "";
                 long updated = 0L;
+                boolean system = (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+                java.util.List<String[]> metaLinks = new java.util.ArrayList<>();
                 try {
-                    PackageInfo pi = pm.getPackageInfo(ai.packageName, 0);
+                    // 仅非系统应用需要读取 meta-data / Activity 链接候选
+                    int piFlags = system ? 0 : (PackageManager.GET_META_DATA | PackageManager.GET_ACTIVITIES);
+                    PackageInfo pi = pm.getPackageInfo(ai.packageName, piFlags);
                     if (pi.versionName != null) version = pi.versionName;
                     updated = pi.lastUpdateTime;
+                    if (!system) {
+                        collectMetaLinks(ai.metaData, metaLinks, 40);
+                        if (pi.applicationInfo != null) collectMetaLinks(pi.applicationInfo.metaData, metaLinks, 40);
+                        if (pi.activities != null) {
+                            for (int a = 0; a < pi.activities.length; a++) {
+                                if (pi.activities[a] != null) collectMetaLinks(pi.activities[a].metaData, metaLinks, 40);
+                            }
+                        }
+                    }
                 } catch (Throwable ignored) {
                 }
-                boolean system = (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
                 if (!first) sb.append(',');
                 first = false;
                 sb.append("{\"package\":\"").append(jsonEsc(ai.packageName)).append("\"");
@@ -420,6 +474,15 @@ public class MainActivity extends android.app.NativeActivity {
                 sb.append(",\"version\":\"").append(jsonEsc(version)).append("\"");
                 sb.append(",\"system\":").append(system ? "true" : "false");
                 sb.append(",\"updated_ms\":").append(updated);
+                if (!metaLinks.isEmpty()) {
+                    sb.append(",\"meta\":[");
+                    for (int m = 0; m < metaLinks.size(); m++) {
+                        if (m > 0) sb.append(',');
+                        String[] kv = metaLinks.get(m);
+                        sb.append("{\"k\":\"").append(jsonEsc(kv[0])).append("\",\"v\":\"").append(jsonEsc(kv[1])).append("\"}");
+                    }
+                    sb.append(']');
+                }
                 sb.append('}');
             }
             sb.append(']');

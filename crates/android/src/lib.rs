@@ -13,6 +13,7 @@ pub const VERSION: &str = armory_core::VERSION;
 
 pub mod ui;
 
+mod linkdiscover;
 mod local;
 mod selfupdate;
 mod settings;
