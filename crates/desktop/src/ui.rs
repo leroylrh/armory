@@ -373,50 +373,6 @@ struct PreviewMsg {
     res: Result<std::path::PathBuf, String>,
 }
 
-/// 网盘上传任务状态
-#[derive(Clone)]
-enum UploadState {
-    /// 排队中（已在本地选好，等待开始）
-    Queued,
-    /// 上传中
-    Uploading,
-    /// 已完成
-    Done,
-    /// 失败（附原因）
-    Failed(String),
-    /// 用户取消
-    Canceled,
-}
-
-/// 网盘上传面板中的单个文件任务
-#[derive(Clone)]
-struct UploadTask {
-    name: String,
-    size: u64,
-    /// 当前文件已上传字节数
-    sent: u64,
-    state: UploadState,
-    /// 速度估算：上次进度时间 / 字节数与平滑后的速度（字节/秒）
-    last_tick: Instant,
-    last_sent: u64,
-    speed: f64,
-}
-
-/// 网盘上传后台线程回传消息
-enum UploadMsg {
-    Progress { index: usize, sent: u64 },
-    FileDone { index: usize, res: Result<(), String> },
-    BatchDone { ok: usize, fail: usize, canceled: bool },
-}
-
-/// 已提交、等待写入界面的上传批次（平台 + 目标目录 + 文件列表）
-struct UploadBatch {
-    platform: yunx::Platform,
-    dir: String,
-    dir_label: String,
-    files: Vec<std::path::PathBuf>,
-}
-
 pub struct App {
     base: Catalog,
     custom: CustomFile,
@@ -450,6 +406,8 @@ pub struct App {
 
     jobs: Arc<Jobs>,
     jobs_open: bool,
+    /// 任务队列定时落盘（运行中的任务刷新进度与日志）
+    last_jobs_save: Instant,
     /// 任务日志里点「删除」且任务带下载文件时，等待确认的弹窗对象
     jobs_del_confirm: Option<Arc<Job>>,
     /// 点「卸载」后等待确认的条目：确认后按设置交给系统或任务卸载
@@ -602,7 +560,9 @@ pub struct App {
     pan_add_new: bool,
     /// 账号资料 / 容量缓存：账号行 id -> 校验结果
     pan_infos: std::collections::HashMap<String, drive::AccountInfo>,
-    pan_info_rx: Option<Receiver<Vec<(String, String, drive::AccountInfo)>>>,
+    pan_info_tx: Sender<Vec<(String, String, drive::AccountInfo)>>,
+    pan_info_rx: Receiver<Vec<(String, String, drive::AccountInfo)>>,
+    pan_info_inflight: usize,
     pan_info_busy: bool,
     pan_info_loaded: bool,
     /// 账号详情弹窗（平台 key；空 = 未打开）
@@ -658,20 +618,11 @@ pub struct App {
     drive_share_err: String,
     drive_share_period: u32,
 
-    // ---- 网盘文件上传（工具栏「上传文件」/ 拖入窗口）----
-    drive_upload_rx: Option<Receiver<UploadMsg>>,
-    /// 当前上传批次的任务列表（每行一个文件，带进度与状态）
-    drive_upload_tasks: Vec<UploadTask>,
-    drive_upload_platform: Option<yunx::Platform>,
-    /// 当前批次的目标目录 id 与界面显示名（面包屑路径）
-    drive_upload_dir: String,
-    drive_upload_dir_label: String,
-    /// 取消标志（当前批次）
-    drive_upload_cancel: Arc<AtomicBool>,
-    /// 已提交、等待上一批结束后自动开始的批次队列
-    drive_upload_queue: std::collections::VecDeque<UploadBatch>,
+    // ---- 网盘文件上传（工具栏「上传文件」/ 拖入窗口 / Ctrl+V 粘贴；进度显示在任务队列）----
     /// 上传完成后的延迟刷新时间点（网盘列表有短暂缓存，稍后再刷一次）：（到期时间, 平台, 目标目录）
     drive_upload_refresh_at: Option<(Instant, yunx::Platform, String)>,
+    /// Ctrl+V 粘贴上传的按键边沿检测（按住不放只触发一次）
+    drive_paste_key_held: bool,
 
     // ---- 网盘文件预览（行内「预览」：下载到本地缓存后交给系统默认程序打开）----
     drive_preview_rx: Option<Receiver<PreviewMsg>>,
@@ -803,30 +754,40 @@ enum Btn {
 }
 
 fn button(ui: &mut Ui, pal: &Palette, label: &str, kind: Btn) -> egui::Response {
-    let (fill, stroke, fg) = match kind {
-        Btn::Primary => (pal.accent, Color32::TRANSPARENT, pal.accent_text),
-        Btn::Soft => (pal.panel_hover, pal.border, pal.text),
-        Btn::Ghost => (Color32::TRANSPARENT, pal.border, pal.text2),
-        Btn::Warn => (pal.warn_bg, Color32::TRANSPARENT, pal.warn),
-        Btn::Danger => (pal.panel_hover, pal.border_strong, pal.text),
-    };
-    let b = egui::Button::new(reg(label, 12.5, fg))
-        .fill(fill)
-        .stroke(Stroke::new(1.0, stroke))
-        .corner_radius(CornerRadius::same(6))
-        .min_size(Vec2::new(0.0, 30.0));
-    ui.add(b)
+    button_ex(ui, pal, label, kind, 0.0)
 }
 
-/// 固定宽度的按钮（侧栏底部「项目仓库 / 检查新版」两枚并排用）
+/// 固定最小宽度的按钮（侧栏底部「项目仓库 / 检查新版」两枚并排用）
 fn button_w(ui: &mut Ui, pal: &Palette, label: &str, kind: Btn, width: f32) -> egui::Response {
-    let (fill, stroke, fg) = btn_palette(pal, kind);
-    let b = egui::Button::new(reg(label, 12.5, fg))
-        .fill(fill)
-        .stroke(Stroke::new(1.0, stroke))
-        .corner_radius(CornerRadius::same(6))
-        .min_size(Vec2::new(width, 30.0));
-    ui.add(b)
+    button_ex(ui, pal, label, kind, width)
+}
+
+/// 自绘普通按钮：悬停时变色/描边，按下时反色底 + 强调描边 + 文字下沉，和卡片内按钮一致
+fn button_ex(ui: &mut Ui, pal: &Palette, label: &str, kind: Btn, min_w: f32) -> egui::Response {
+    let font = FontId::proportional(12.5);
+    let tw = ui.fonts(|f| f.layout_no_wrap(label.to_owned(), font.clone(), pal.text).size().x);
+    let pad = ui.spacing().button_padding;
+    let w = (tw + pad.x * 2.0).max(min_w);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::click());
+    let hovered = resp.hovered();
+    let pressed = resp.is_pointer_button_down_on();
+    let (fill, stroke, fg, sw) = button_visual(pal, kind, hovered, pressed);
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(6), fill);
+    p.rect_stroke(
+        rect,
+        CornerRadius::same(6),
+        Stroke::new(sw, stroke),
+        egui::StrokeKind::Inside,
+    );
+    p.text(
+        rect.center() + Vec2::new(0.0, if pressed { 0.5 } else { 0.0 }),
+        Align2::CENTER_CENTER,
+        label,
+        font,
+        fg,
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// 任务日志里的紧凑按钮（可置灰）：暂停 / 开始 / 删除 / 打开 / 打开所在目录 等
@@ -844,17 +805,36 @@ fn job_btn_fill(
     enabled: bool,
     width: f32,
 ) -> egui::Response {
-    let (fill, stroke, fg) = match kind {
-        Btn::Primary => (pal.accent, pal.accent, pal.accent_text),
-        Btn::Soft => (pal.panel_hover, pal.border, pal.text),
-        _ => (pal.panel, pal.border, pal.text),
-    };
-    let b = egui::Button::new(reg(label, 11.5, fg))
-        .fill(fill)
-        .stroke(Stroke::new(1.0, stroke))
-        .corner_radius(CornerRadius::same(6))
-        .min_size(Vec2::new(width, 24.0));
-    ui.add_enabled(enabled, b)
+    ui.add_enabled_ui(enabled, |ui| {
+        let font = FontId::proportional(11.5);
+        let tw = ui.fonts(|f| f.layout_no_wrap(label.to_owned(), font.clone(), pal.text).size().x);
+        let pad = ui.spacing().button_padding;
+        let w = (tw + pad.x * 2.0).max(width);
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 24.0), Sense::click());
+        let hovered = resp.hovered();
+        let pressed = resp.is_pointer_button_down_on();
+        let (fill, mut stroke, fg, sw) = button_visual(pal, kind, hovered, pressed);
+        if matches!(kind, Btn::Primary) && !hovered && !pressed {
+            stroke = pal.accent;
+        }
+        let p = ui.painter();
+        p.rect_filled(rect, CornerRadius::same(6), fill);
+        p.rect_stroke(
+            rect,
+            CornerRadius::same(6),
+            Stroke::new(sw, stroke),
+            egui::StrokeKind::Inside,
+        );
+        p.text(
+            rect.center() + Vec2::new(0.0, if pressed { 0.5 } else { 0.0 }),
+            Align2::CENTER_CENTER,
+            label,
+            font,
+            fg,
+        );
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    })
+    .inner
 }
 
 fn pill(ui: &mut Ui, text: &str, bg: Color32, fg: Color32) {
@@ -879,7 +859,8 @@ fn cat_chip(ui: &mut Ui, text: &str, bg: Color32, fg: Color32, size: f32) {
     );
 }
 
-/// 在指定中心点绘制云盘/视频平台标识：圆角方形底 + 实心灰阶品牌 logo，图片严格居中
+/// 在指定中心点绘制云盘/视频平台标识：直接使用应用原版全彩 Logo（透明底，按 Logo 自身形状原样绘制），
+/// 已登录不透明、未登录 45% 透明度；无图标资源时回退为圆形首字（与原版 YunX 一致）
 fn pan_logo_paint_at(
     ui: &egui::Ui,
     center: egui::Pos2,
@@ -890,24 +871,17 @@ fn pan_logo_paint_at(
     size: f32,
 ) {
     let rect = Rect::from_center_size(center, Vec2::splat(size));
-    let (bg, fg) = if logged { (pal.accent, pal.accent_text) } else { pal.chip[2] };
-    let radius = (size * 0.18).round().clamp(4.0, 10.0) as u8;
-    ui.painter().rect_filled(rect, CornerRadius::same(radius), bg);
     if let Some(tex) = tex {
-        // 蒙版内容已统一归一化为 64×64 画布内最大 58px 且几何居中；按 0.78 倍绘制，保持视觉大小一致
-        let box_sz = (size * 0.78).round();
-        let c = rect.center();
-        let ir = Rect::from_min_size(
-            egui::pos2((c.x - box_sz / 2.0).round(), (c.y - box_sz / 2.0).round()),
-            Vec2::splat(box_sz),
-        );
+        let tint = if logged { Color32::WHITE } else { Color32::from_white_alpha(115) };
         ui.painter().image(
             tex.id(),
-            ir,
+            rect,
             Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            fg,
+            tint,
         );
     } else {
+        let (bg, fg) = if logged { (pal.accent, pal.accent_text) } else { pal.chip[2] };
+        ui.painter().circle_filled(rect.center(), size * 0.5, bg);
         ui.painter().text(
             rect.center(),
             Align2::CENTER_CENTER,
@@ -931,18 +905,6 @@ fn progress_bar(ui: &mut Ui, pal: &Palette, frac: f32, width: f32) {
     if w > 0.5 {
         let r = Rect::from_min_size(rect.min, Vec2::new(w.max(4.0).min(rect.width()), rect.height()));
         ui.painter().rect_filled(r, CornerRadius::same(2), pal.accent);
-    }
-}
-
-/// 网盘上传面板用的 6px 圆角进度条（可指定颜色：上传中强调色 / 完成成功绿 / 失败红）
-fn upload_bar(ui: &mut Ui, pal: &Palette, frac: f32, width: f32, color: Color32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 6.0), Sense::hover());
-    let radius = CornerRadius::same(3);
-    ui.painter().rect_filled(rect, radius, pal.border);
-    let w = rect.width() * frac.clamp(0.0, 1.0);
-    if w > 0.5 {
-        let r = Rect::from_min_size(rect.min, Vec2::new(w.max(4.0).min(rect.width()), rect.height()));
-        ui.painter().rect_filled(r, radius, color);
     }
 }
 
@@ -1134,13 +1096,23 @@ impl App {
         settings.concurrency = settings.concurrency.clamp(1, 8);
         settings.retry_count = settings.retry_count.min(10);
         settings.speed_limit_mbps = settings.speed_limit_mbps.min(100);
+        // 开机自启：开启时按当前 exe 路径刷新 Run 项；未开启则读取系统实际状态（兼容安装向导创建的启动快捷方式）
+        if settings.auto_start {
+            if util::set_autostart(true).is_err() {
+                settings.auto_start = false;
+            }
+        } else {
+            settings.auto_start = util::autostart_enabled();
+        }
+        let boot_autostart = std::env::args().any(|a| a == "--autostart");
 
         let sys_light = theme::system_is_light();
         let (dark, pal) = theme::resolve(&settings.theme, sys_light);
         theme::apply_style(&cc.egui_ctx, &pal);
 
         let rescan_flag = Arc::new(AtomicBool::new(false));
-        let jobs = Jobs::new(settings.concurrency, rescan_flag.clone());
+        // 任务队列落盘到 appdata/jobs.json：重启后恢复任务记录与未完成任务的断点
+        let jobs = Jobs::with_store(settings.concurrency, rescan_flag.clone(), dir.join("jobs.json"));
         let (scan_tx, scan_rx) = channel();
         let (link_tx, link_rx) = channel();
         let link_cache: std::collections::HashMap<String, state::LinkInfo> =
@@ -1204,11 +1176,12 @@ impl App {
             ("video_xhs", VIDEO_LOGO_XHS),
             ("video_pixiv", VIDEO_LOGO_PIXIV),
         ] {
-            if let Some(t) = raw_mask_texture(&cc.egui_ctx, &format!("pan-logo-{}", key), raw, 64) {
+            if let Some(t) = raw_logo_texture(&cc.egui_ctx, &format!("pan-logo-{}", key), raw, 64) {
                 pan_logos.insert(key, t);
             }
         }
 
+        let (pan_info_tx, pan_info_rx) = channel();
         let mut app = App {
             base,
             custom,
@@ -1235,6 +1208,7 @@ impl App {
             link_pending: HashSet::new(),
             jobs,
             jobs_open: false,
+            last_jobs_save: Instant::now(),
             jobs_del_confirm: None,
             uninstall_confirm: None,
             toasts: Vec::new(),
@@ -1334,7 +1308,9 @@ impl App {
             pan_cookie_edit: String::new(),
             pan_add_new: false,
             pan_infos: std::collections::HashMap::new(),
-            pan_info_rx: None,
+            pan_info_tx,
+            pan_info_rx,
+            pan_info_inflight: 0,
             pan_info_busy: false,
             pan_info_loaded: false,
             pan_modal: String::new(),
@@ -1373,14 +1349,8 @@ impl App {
             drive_share_pwd: String::new(),
             drive_share_err: String::new(),
             drive_share_period: 7,
-            drive_upload_rx: None,
-            drive_upload_tasks: Vec::new(),
-            drive_upload_platform: None,
-            drive_upload_dir: String::new(),
-            drive_upload_dir_label: String::new(),
-            drive_upload_cancel: Arc::new(AtomicBool::new(false)),
-            drive_upload_queue: std::collections::VecDeque::new(),
             drive_upload_refresh_at: None,
+            drive_paste_key_held: false,
             drive_preview_rx: None,
             drive_previewing: None,
             shot_path: None,
@@ -1417,7 +1387,7 @@ impl App {
             use raw_window_handle::{HasWindowHandle, RawWindowHandle};
             if let Ok(h) = cc.window_handle() {
                 if let RawWindowHandle::Win32(w) = h.as_raw() {
-                    crate::winmenu::init(w.hwnd.get(), cc.egui_ctx.clone());
+                    crate::winmenu::init(w.hwnd.get(), cc.egui_ctx.clone(), boot_autostart);
                 }
             }
         }
@@ -1725,25 +1695,9 @@ impl App {
                         error: String::new(),
                     });
                     if std::env::args().any(|x| x == "--demo-drive-upload") {
-                        // 截图验证上传任务面板（仅内存示例状态，不联网、不写入磁盘）
-                        let now = Instant::now();
-                        let mk = |name: &str, size: u64, sent: u64, state: UploadState, speed: f64| UploadTask {
-                            name: name.into(),
-                            size,
-                            sent,
-                            state,
-                            last_tick: now,
-                            last_sent: sent,
-                            speed,
-                        };
-                        app.drive_upload_tasks = vec![
-                            mk("PowerToysSetup-0.103.3551.0-x64.exe", 315_700_000, 118_000_000, UploadState::Uploading, 22.4 * 1024.0 * 1024.0),
-                            mk("设计稿备份.zip", 86_000_000, 86_000_000, UploadState::Done, 0.0),
-                            mk("说明文档.pdf", 2_400_000, 0, UploadState::Queued, 0.0),
-                            mk("旧版安装包.exe", 9_800_000, 0, UploadState::Failed("网络连接超时，请检查网络后重试".into()), 0.0),
-                        ];
-                        app.drive_upload_platform = Some(yunx::Platform::Quark);
-                        app.drive_upload_dir_label = "/工具安装包".into();
+                        // 截图验证任务队列里的上传任务（仅内存示例状态，不联网、不写入磁盘）
+                        app.jobs.demo_upload_seed();
+                        app.jobs_open = true;
                     }
                     if std::env::args().any(|x| x == "--demo-drive-many") {
                         // 截图验证：长列表滚动时顶部工具区保持不动
@@ -3338,7 +3292,7 @@ impl App {
     }
 
     // ---------------------------------------------------------------- 网盘上传
-    /// 当前网盘目录的显示名（如「根目录」或「/软件/工具」），用于上传面板标题
+    /// 当前网盘目录的显示名（如「根目录」或「/软件/工具」），用于上传任务副标题 / 日志
     fn drive_dir_label(trail: &[(String, String)]) -> String {
         if trail.is_empty() {
             "根目录".to_string()
@@ -3357,7 +3311,7 @@ impl App {
         }
     }
 
-    /// 提交一批本地文件上传到当前网盘目录；已有批次在传时自动排队
+    /// 提交本地文件上传到当前网盘目录：每个文件作为一个上传任务进入任务队列（进度 / 速度 / 取消都在任务队列面板）
     fn drive_upload_submit(&mut self, ctx: &egui::Context, files: Vec<std::path::PathBuf>) {
         let YunxUi::Drive(d) = self.yunx_state.clone() else {
             self.toast("请先进入个人网盘再上传文件", ToastKind::Warn);
@@ -3396,176 +3350,36 @@ impl App {
         }
         let dir = d.trail.last().map(|t| t.0.clone()).unwrap_or_default();
         let dir_label = Self::drive_dir_label(&d.trail);
-        let batch = UploadBatch { platform: p, dir, dir_label, files: valid };
-        if self.drive_upload_rx.is_some() {
-            let n = batch.files.len();
-            self.drive_upload_queue.push_back(batch);
-            self.toast(format!("已加入上传队列（{} 个文件），上一批完成后自动开始", n), ToastKind::Info);
-            ctx.request_repaint();
-            return;
-        }
-        self.drive_upload_start(ctx, batch);
-    }
-
-    /// 启动一个上传批次：后台线程按顺序逐个上传文件，进度 / 结果通过通道回传
-    fn drive_upload_start(&mut self, ctx: &egui::Context, batch: UploadBatch) {
-        let UploadBatch { platform, dir, dir_label, files } = batch;
-        let tasks: Vec<UploadTask> = files
-            .iter()
-            .map(|f| {
-                let name = f
-                    .file_name()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| "未命名文件".into());
-                let size = std::fs::metadata(f).map(|m| m.len()).unwrap_or(0);
-                UploadTask {
+        let n = valid.len();
+        for f in valid {
+            let name = f
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "未命名文件".into());
+            let size = std::fs::metadata(&f).map(|m| m.len()).unwrap_or(0);
+            let prog = DlProgress::new();
+            self.jobs.submit(
+                format!("上传 {}", name),
+                format!("{} · {} · {}", p.label(), dir_label, util::fmt_bytes(size)),
+                Payload::DriveUpload {
+                    platform: p,
+                    dir: dir.clone(),
+                    dir_label: dir_label.clone(),
+                    path: f.display().to_string(),
                     name,
                     size,
-                    sent: 0,
-                    state: UploadState::Queued,
-                    last_tick: Instant::now(),
-                    last_sent: 0,
-                    speed: 0.0,
-                }
-            })
-            .collect();
-        let (tx, rx) = channel();
-        self.drive_upload_rx = Some(rx);
-        self.drive_upload_tasks = tasks;
-        self.drive_upload_platform = Some(platform);
-        self.drive_upload_dir = dir.clone();
-        self.drive_upload_dir_label = dir_label;
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.drive_upload_cancel = cancel.clone();
-        let ui = ctx.clone();
-        std::thread::spawn(move || {
-            let mut ok = 0usize;
-            let mut fail = 0usize;
-            let mut canceled_any = false;
-            for (i, path) in files.iter().enumerate() {
-                if cancel.load(Ordering::Relaxed) {
-                    canceled_any = true;
-                    let _ = tx.send(UploadMsg::FileDone { index: i, res: Err(drive::UPLOAD_CANCELED.into()) });
-                    continue;
-                }
-                let name = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-                let total = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-                let c2 = cancel.clone();
-                let tx2 = tx.clone();
-                let mut last_emit = Instant::now() - Duration::from_millis(200);
-                let res = drive::drive_upload(
-                    platform,
-                    &dir,
-                    path,
-                    &name,
-                    &mut |sent| {
-                        // 节流约 80ms 推送一次进度，避免刷屏
-                        if last_emit.elapsed() >= Duration::from_millis(80) || sent >= total {
-                            last_emit = Instant::now();
-                            let _ = tx2.send(UploadMsg::Progress { index: i, sent });
-                            ui.request_repaint();
-                        }
-                    },
-                    &|| c2.load(Ordering::Relaxed),
-                );
-                match &res {
-                    Ok(()) => ok += 1,
-                    Err(e) if e == drive::UPLOAD_CANCELED => canceled_any = true,
-                    Err(_) => fail += 1,
-                }
-                let _ = tx.send(UploadMsg::FileDone { index: i, res });
-                ui.request_repaint();
-            }
-            let _ = tx.send(UploadMsg::BatchDone { ok, fail, canceled: canceled_any });
-            ui.request_repaint();
-        });
+                },
+                Some(prog),
+            );
+        }
+        self.jobs_open = true;
+        self.toast(format!("已加入上传队列：{} 个文件", n), ToastKind::Info);
+        ctx.request_repaint();
     }
 
-    /// 处理上传后台线程的消息：更新进度 / 状态、完成提示、刷新列表、启动排队批次
-    fn drive_upload_poll(&mut self, ctx: &egui::Context) {
-        let mut msgs: Vec<UploadMsg> = Vec::new();
-        let mut disc = false;
-        if let Some(rx) = &self.drive_upload_rx {
-            loop {
-                match rx.try_recv() {
-                    Ok(m) => msgs.push(m),
-                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        disc = true;
-                        break;
-                    }
-                }
-            }
-        }
-        let mut finished: Option<(usize, usize, bool)> = None;
-        for m in msgs {
-            match m {
-                UploadMsg::Progress { index, sent } => {
-                    if let Some(t) = self.drive_upload_tasks.get_mut(index) {
-                        let now = Instant::now();
-                        let dt = now.duration_since(t.last_tick).as_secs_f64();
-                        if dt >= 0.25 {
-                            let db = sent.saturating_sub(t.last_sent) as f64;
-                            let inst = db / dt;
-                            t.speed = if t.speed <= 0.0 { inst } else { t.speed * 0.55 + inst * 0.45 };
-                            t.last_tick = now;
-                            t.last_sent = sent;
-                        }
-                        t.sent = sent.min(t.size);
-                        if matches!(t.state, UploadState::Queued) {
-                            t.state = UploadState::Uploading;
-                        }
-                    }
-                }
-                UploadMsg::FileDone { index, res } => {
-                    if let Some(t) = self.drive_upload_tasks.get_mut(index) {
-                        match res {
-                            Ok(()) => {
-                                t.sent = t.size;
-                                t.state = UploadState::Done;
-                            }
-                            Err(e) if e == drive::UPLOAD_CANCELED => t.state = UploadState::Canceled,
-                            Err(e) => t.state = UploadState::Failed(e),
-                        }
-                        t.speed = 0.0;
-                    }
-                }
-                UploadMsg::BatchDone { ok, fail, canceled } => finished = Some((ok, fail, canceled)),
-            }
-        }
-        if disc && finished.is_none() {
-            // 后台线程异常退出：给仍在进行中的任务标记失败，避免面板一直卡在「上传中」
-            for t in &mut self.drive_upload_tasks {
-                if matches!(t.state, UploadState::Uploading | UploadState::Queued) {
-                    t.state = UploadState::Failed("上传线程意外结束".into());
-                }
-            }
-            finished = Some((0, 0, false));
-        }
-        if let Some((ok, fail, canceled)) = finished {
-            self.drive_upload_rx = None;
-            if canceled {
-                self.toast(format!("上传已取消（已完成 {} 个，失败 {} 个）", ok, fail), ToastKind::Info);
-            } else if fail == 0 {
-                self.toast(format!("上传完成：{} 个文件", ok), ToastKind::Ok);
-            } else if ok == 0 {
-                self.toast(format!("上传失败：{} 个文件未上传成功", fail), ToastKind::Err);
-            } else {
-                self.toast(format!("上传结束：成功 {} 个，失败 {} 个", ok, fail), ToastKind::Warn);
-            }
-            // 立即刷新 + 约 2 秒后再补刷一次（网盘列表有短暂缓存，刚上传的文件可能晚一两秒才出现）
-            if let Some(p) = self.drive_upload_platform {
-                let dir = self.drive_upload_dir.clone();
-                if ok > 0 {
-                    self.yunx_refresh_dir_if(ctx, p, &dir);
-                    self.drive_upload_refresh_at = Some((Instant::now() + Duration::from_millis(2200), p, dir));
-                }
-            }
-            if let Some(next) = self.drive_upload_queue.pop_front() {
-                self.drive_upload_start(ctx, next);
-            }
-        }
+    /// 上传完成后的延迟补刷（网盘列表有短暂缓存，刚上传的文件可能晚一两秒才出现）
+    fn drive_upload_refresh_tick(&mut self, ctx: &egui::Context) {
         if let Some((due, p, dir)) = self.drive_upload_refresh_at.clone() {
             if Instant::now() >= due {
                 self.drive_upload_refresh_at = None;
@@ -3574,93 +3388,6 @@ impl App {
                 ctx.request_repaint_after(Duration::from_millis(300));
             }
         }
-    }
-
-    /// 顶部上传任务面板：列出当前批次的文件、进度条、速度 / 状态；返回（点击取消, 点击关闭）
-    fn drive_upload_panel_ui(&self, ui: &mut Ui, pal: &Palette, d: &DriveUi) -> (bool, bool) {
-        let mut cancel = false;
-        let mut clear = false;
-        if self.drive_upload_tasks.is_empty() || self.drive_upload_platform != Some(d.platform) {
-            return (false, false);
-        }
-        let active = self.drive_upload_rx.is_some()
-            || self.drive_upload_tasks.iter().any(|t| matches!(t.state, UploadState::Uploading | UploadState::Queued));
-        let tasks = &self.drive_upload_tasks;
-        let total_n = tasks.len();
-        let done_n = tasks.iter().filter(|t| matches!(t.state, UploadState::Done)).count();
-        let failed_n = tasks.iter().filter(|t| matches!(t.state, UploadState::Failed(_))).count();
-        let sum_done: u64 = tasks.iter().map(|t| t.sent).sum();
-        let sum_total: u64 = tasks.iter().map(|t| t.size).sum();
-        let overall = if sum_total > 0 { (sum_done as f64 / sum_total as f64) as f32 } else { 0.0 };
-        let canceling = self.drive_upload_cancel.load(Ordering::Relaxed);
-        ui.add_space(6.0);
-        egui::Frame::new()
-            .fill(pal.panel_hover)
-            .corner_radius(CornerRadius::same(6))
-            .inner_margin(Margin::same(8))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    let title = if active { "正在上传" } else { "上传结果" };
-                    ui.label(bold(format!("{} · {}", title, shorten(&self.drive_upload_dir_label, 26)), 12.5, pal.text));
-                    let mut summary = format!("{}/{} 完成", done_n, total_n);
-                    if failed_n > 0 {
-                        summary.push_str(&format!(" · {} 失败", failed_n));
-                    }
-                    if !self.drive_upload_queue.is_empty() {
-                        summary.push_str(&format!(" · 另有 {} 批排队", self.drive_upload_queue.len()));
-                    }
-                    pill(ui, &summary, pal.accent_bg, pal.accent);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if active {
-                            let lbl = if canceling { "取消中…" } else { "取消上传" };
-                            if button(ui, &pal, lbl, Btn::Ghost).clicked() && !canceling {
-                                cancel = true;
-                            }
-                        } else if button(ui, &pal, "关闭", Btn::Ghost).clicked() {
-                            clear = true;
-                        }
-                        if active {
-                            ui.label(reg(format!("总进度 {:.0}%", overall * 100.0), 11.5, pal.muted));
-                        }
-                    });
-                });
-                ui.add_space(2.0);
-                for (i, t) in tasks.iter().enumerate() {
-                    if i >= 4 {
-                        ui.label(reg(format!("… 另有 {} 个文件", total_n - 4), 11.0, pal.muted));
-                        break;
-                    }
-                    let frac = if t.size > 0 { (t.sent as f32 / t.size as f32).clamp(0.0, 1.0) } else if matches!(t.state, UploadState::Done) { 1.0 } else { 0.0 };
-                    let (bar_color, state_txt, state_color) = match &t.state {
-                        UploadState::Queued => (pal.muted, "排队中".to_string(), pal.muted),
-                        UploadState::Uploading => (
-                            pal.accent,
-                            format!("{} / {} · {}", util::fmt_bytes(t.sent), util::fmt_bytes(t.size), if t.speed > 1.0 { util::fmt_speed(t.speed) } else { "准备中".into() }),
-                            pal.accent,
-                        ),
-                        UploadState::Done => (pal.ok, format!("已完成 · {}", util::fmt_bytes(t.size)), pal.ok),
-                        UploadState::Canceled => (pal.muted, "已取消".to_string(), pal.muted),
-                        UploadState::Failed(e) => (pal.danger, shorten(e, 34), pal.danger),
-                    };
-                    ui.horizontal(|ui| {
-                        ui.allocate_ui_with_layout(Vec2::new(200.0, 18.0), Layout::left_to_right(Align::Center), |ui| {
-                            ui.set_min_width(200.0);
-                            ui.set_max_width(200.0);
-                            ui.add(egui::Label::new(reg(shorten(&t.name, 30), 12.0, pal.text)).truncate());
-                        });
-                        upload_bar(ui, &pal, frac, 240.0, bar_color);
-                        let resp = ui.add(egui::Label::new(reg(state_txt.clone(), 11.5, state_color)).truncate());
-                        if let UploadState::Failed(e) = &t.state {
-                            resp.on_hover_text(e);
-                        }
-                    });
-                }
-                if !active && self.drive_upload_queue.is_empty() {
-                    ui.label(reg("提示：可直接将本地文件拖入窗口，上传到当前文件夹", 11.0, pal.muted));
-                }
-            });
-        (cancel, clear)
     }
 
     fn yunx_share_download(&mut self, ctx: &egui::Context, entries: Vec<drive::Entry>) {
@@ -5085,7 +4812,7 @@ impl App {
             .local_icon_src(e)
             .and_then(|src| self.local_icons.get(&src.key()).cloned());
 
-        egui::Frame::new()
+        let card_frame = egui::Frame::new()
             .fill(pal.panel)
             .stroke(Stroke::new(1.0, pal.border))
             .corner_radius(CornerRadius::same(6))
@@ -5227,16 +4954,41 @@ impl App {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         if !e.winget.is_empty() {
                             let id_txt = shorten(&e.winget, 26);
-                            let b = egui::Button::new(mono(format!("winget: {}", id_txt), 11.0, pal.text2))
-                                .fill(pal.panel_hover)
-                                .stroke(Stroke::new(1.0, pal.border))
-                                .corner_radius(CornerRadius::same(8));
                             let bw = (w * 0.82).max(120.0);
-                            if ui
-                                .add_sized([bw, 20.0], b)
-                                .on_hover_text("点击复制 winget ID")
-                                .clicked()
-                            {
+                            let (brect, bresp) = ui.allocate_exact_size(Vec2::new(bw, 20.0), Sense::click());
+                            let hovered = bresp.hovered();
+                            let pressed = bresp.is_pointer_button_down_on();
+                            let bg = if pressed { pal.accent_bg } else if hovered { pal.panel_hover } else { pal.panel_hover };
+                            let border = if pressed {
+                                pal.accent
+                            } else if hovered {
+                                pal.border_strong
+                            } else {
+                                pal.border
+                            };
+                            let fg = if hovered || pressed { pal.text } else { pal.text2 };
+                            let sw = if pressed { 1.5 } else { 1.0 };
+                            let p = ui.painter();
+                            p.rect_filled(brect, CornerRadius::same(8), bg);
+                            p.rect_stroke(
+                                brect,
+                                CornerRadius::same(8),
+                                Stroke::new(sw, border),
+                                egui::StrokeKind::Inside,
+                            );
+                            let txt = fit_lines(ui, &format!("winget: {}", id_txt), 11.0, fg, bw - 16.0, 1);
+                            let dy = if pressed { 0.5 } else { 0.0 };
+                            p.with_clip_rect(brect.intersect(ui.clip_rect())).text(
+                                brect.center() + Vec2::new(0.0, dy),
+                                Align2::CENTER_CENTER,
+                                txt,
+                                FontId::monospace(11.0),
+                                fg,
+                            );
+                            let bresp = bresp
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text("点击复制 winget ID");
+                            if bresp.clicked() {
                                 ui.ctx().copy_text(e.winget.clone());
                                 self.toast(format!("已复制 {}", e.winget), ToastKind::Info);
                             }
@@ -5348,6 +5100,15 @@ impl App {
                     _ => {}
                 }
             });
+        // 鼠标进入卡片时显示强调色边框（与 Komi Store 卡片一致）
+        if ui.rect_contains_pointer(card_frame.response.rect) {
+            ui.painter().rect_stroke(
+                card_frame.response.rect,
+                CornerRadius::same(6),
+                Stroke::new(1.5, pal.accent),
+                egui::StrokeKind::Inside,
+            );
+        }
     }
 
 // ------------------------------------------------------------------ Komi Store（内嵌）
@@ -6425,6 +6186,7 @@ impl App {
                 ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
                     for job in &jobs {
                         let st = job.status();
+                        let is_upload_job = job.is_upload();
                         let pausing = st == JobStatus::Running && job.pause_requested();
                         let dot = match st {
                             JobStatus::Queued => pal.muted,
@@ -6437,13 +6199,14 @@ impl App {
                         let out_path = job.out_path();
                         let p_total = job.progress.as_ref().map(|p| p.total.load(Ordering::Relaxed)).unwrap_or(0);
                         // 右上角状态（进行中 / 暂停下载带百分比，完成后显示「已完成」）
+                        let run_word = if is_upload_job { "上传中" } else { "下载中" };
                         let status_badge: (String, Color32) = match st {
                             JobStatus::Queued => ("排队中".into(), pal.muted),
                             JobStatus::Running if p_total > 0 => job
                                 .progress
                                 .as_ref()
-                                .map(|p| (format!("下载中 {}%", p.percent()), pal.accent))
-                                .unwrap_or_else(|| ("下载中".into(), pal.accent)),
+                                .map(|p| (format!("{} {}%", run_word, p.percent()), pal.accent))
+                                .unwrap_or_else(|| (run_word.into(), pal.accent)),
                             JobStatus::Running => ("进行中".into(), pal.accent),
                             JobStatus::Paused if p_total > 0 => job
                                 .progress
@@ -6600,7 +6363,13 @@ impl App {
                                         btns.push(("取消".into(), Btn::Danger, true, "取消任务".into(), 1));
                                     }
                                     JobStatus::Paused => {
-                                        btns.push(("继续".into(), Btn::Primary, true, "从断点继续下载".into(), 4));
+                                        btns.push((
+                                            "继续".into(),
+                                            Btn::Primary,
+                                            true,
+                                            if is_upload_job { "重新上传".into() } else { "从断点继续下载".into() },
+                                            4,
+                                        ));
                                         btns.push(("删除".into(), Btn::Danger, true, "删除任务".into(), 3));
                                     }
                                     JobStatus::Done => {
@@ -6625,7 +6394,11 @@ impl App {
                                             "重试".into(),
                                             Btn::Primary,
                                             true,
-                                            "重新执行（下载类任务从断点续传）".into(),
+                                            if is_upload_job {
+                                                "重新上传".into()
+                                            } else {
+                                                "重新执行（下载类任务从断点续传）".into()
+                                            },
                                             4,
                                         ));
                                         btns.push(("删除".into(), Btn::Danger, true, "删除任务".into(), 3));
@@ -7472,6 +7245,14 @@ impl App {
         if let Some(e) = location_err {
             self.toast(format!("下载存放位置无效：{}", e), ToastKind::Err);
         }
+        if save_requested || apply_requested {
+            if let Err(e) = util::set_autostart(self.settings.auto_start) {
+                self.toast(format!("开机自启设置失败：{}", e), ToastKind::Err);
+                save_requested = false;
+                apply_requested = false;
+                self.settings_tab = SettingsTab::Appearance;
+            }
+        }
 
         if save_requested {
             self.settings.threads = self.settings.threads.clamp(1, 32);
@@ -7547,6 +7328,19 @@ impl App {
                     }
                 }
             });
+        });
+        ui.add_space(8.0);
+        section_title(ui, pal, "启动");
+        settings_card(ui, pal, |ui| {
+            if setting_row(
+                ui,
+                pal,
+                "开机自启",
+                "登录 Windows 后自动在后台启动（最小化到托盘）",
+                |ui| toggle_switch(ui, pal, &mut self.settings.auto_start),
+            ) {
+                self.settings.dirty = true;
+            }
         });
     }
 
@@ -9365,8 +9159,6 @@ impl App {
         let mut share_entry: Option<drive::Entry> = None;
         let mut preview_entry: Option<drive::Entry> = None;
         let mut upload_pick = false;
-        let mut upload_cancel = false;
-        let mut upload_clear = false;
         let mut clear_search = false;
         let multi = self.drive_multi;
         let search_query = self.drive_search.trim().to_lowercase();
@@ -9378,26 +9170,6 @@ impl App {
                 let (bg, fg) = pal.chip[0];
                 pill(ui, d.platform.label(), bg, fg);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let search_resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.drive_search)
-                            .hint_text(hint("搜索当前目录…", &pal))
-                            .desired_width(220.0),
-                    );
-                    if search_resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        self.drive_search.clear();
-                    }
-                    if !self.drive_search.is_empty() {
-                        if button_w(ui, &pal, "清除", Btn::Ghost, 52.0).clicked() {
-                            self.drive_search.clear();
-                        }
-                    }
-                    let q_now = self.drive_search.trim().to_lowercase();
-                    if !q_now.is_empty() {
-                        let matched = d.files.iter().filter(|f| f.name.to_lowercase().contains(&q_now)).count();
-                        pill(ui, &format!("匹配 {} / 共 {} 项", matched, d.files.len()), pal.accent_bg, pal.accent);
-                    } else {
-                        ui.label(reg(format!("共 {} 项", d.files.len()), 12.0, pal.muted));
-                    }
                     if self.drive_multi && !d.selected.is_empty() {
                         pill(ui, &format!("已选 {} 项", d.selected.len()), pal.accent_bg, pal.accent);
                     }
@@ -9430,7 +9202,7 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if drive::supports_upload(d.platform)
                         && button(ui, &pal, "上传文件", Btn::Primary)
-                            .on_hover_text("选择一个或多个本地文件上传到当前文件夹；也可直接把文件拖入窗口")
+                            .on_hover_text("选择一个或多个本地文件上传到当前文件夹；也可拖入窗口或按 Ctrl+V 粘贴")
                             .clicked()
                     {
                         upload_pick = true;
@@ -9459,43 +9231,6 @@ impl App {
                     }
                 });
             }
-            if !self.drive_confirm_del.is_empty() {
-                ui.add_space(4.0);
-                egui::Frame::new()
-                    .fill(pal.danger_bg)
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::same(8))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            let names: Vec<String> = self
-                                .drive_confirm_del
-                                .iter()
-                                .take(3)
-                                .map(|e| format!("「{}」", shorten(&e.name, 18)))
-                                .collect();
-                            ui.label(reg(
-                                format!("确认删除 {} 共 {} 项？删除后会移入网盘回收站。", names.join("、"), self.drive_confirm_del.len()),
-                                12.0,
-                                pal.danger,
-                            ));
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if button_w(ui, &pal, "取消", Btn::Ghost, 60.0).clicked() {
-                                    del_cancel = true;
-                                }
-                                if button_w(ui, &pal, "确认删除", Btn::Primary, 88.0).clicked() {
-                                    del_confirm = true;
-                                }
-                            });
-                        });
-                    });
-            }
-            // 上传任务面板（仅在当前平台有上传任务时显示：进度条 / 速度 / 状态 / 取消）
-            if drive::supports_upload(d.platform) && !self.drive_upload_tasks.is_empty() && self.drive_upload_platform == Some(d.platform) {
-                let (c, cl) = self.drive_upload_panel_ui(ui, &pal, &d);
-                upload_cancel = c;
-                upload_clear = cl;
-            }
             let visible_entries: Vec<drive::Entry> = d
                 .files
                 .iter()
@@ -9523,15 +9258,9 @@ impl App {
                     {
                         multi_on = true;
                     }
-                    ui.label(reg(
-                        if drive::supports_upload(d.platform) {
-                            "单击文件夹进入 · 双击文件下载 · 可直接把本地文件拖入窗口上传 · 行尾「更多」可重命名 / 移动 / 分享 / 删除"
-                        } else {
-                            "单击文件夹进入 · 双击文件下载 · 行尾「更多」里可重命名 / 移动 / 分享 / 删除"
-                        },
-                        11.5,
-                        pal.muted,
-                    ));
+                    if drive::supports_upload(d.platform) {
+                        ui.label(reg("可直接拖入或 Ctrl+V 粘贴上传", 11.5, pal.muted));
+                    }
                 } else {
                     if button(ui, &pal, "✓ 多选", Btn::Soft)
                         .on_hover_text("退出多选模式（Esc）")
@@ -9580,6 +9309,27 @@ impl App {
                     if button(ui, &pal, sort_lbl, Btn::Ghost).on_hover_text(sort_tip).clicked() {
                         sort_cycle = true;
                     }
+                    // 搜索框紧挨排序按钮左侧（搜索在排序前面）
+                    let search_resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.drive_search)
+                            .id(egui::Id::new("drive_search"))
+                            .hint_text(hint("搜索当前目录…", &pal))
+                            .desired_width(200.0),
+                    );
+                    if search_resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        self.drive_search.clear();
+                    }
+                    if !self.drive_search.is_empty() && button_w(ui, &pal, "清除", Btn::Ghost, 52.0).clicked() {
+                        self.drive_search.clear();
+                    }
+                    // 目录总数 / 匹配数紧随搜索与排序一组展示
+                    let q_now = self.drive_search.trim().to_lowercase();
+                    if !q_now.is_empty() {
+                        let matched = d.files.iter().filter(|f| f.name.to_lowercase().contains(&q_now)).count();
+                        pill(ui, &format!("匹配 {} / 共 {} 项", matched, d.files.len()), pal.accent_bg, pal.accent);
+                    } else {
+                        ui.label(reg(format!("共 {} 项", d.files.len()), 12.0, pal.muted));
+                    }
                 });
             });
             if !d.error.is_empty() {
@@ -9600,6 +9350,58 @@ impl App {
                     });
             }
         });
+        // 删除确认弹窗：不再内嵌在顶部操作栏里
+        if !self.drive_confirm_del.is_empty() {
+            let items = self.drive_confirm_del.clone();
+            let mut action = 0u8; // 1 = 确认删除，2 = 取消
+            let mframe = egui::Frame::new()
+                .fill(pal.panel)
+                .stroke(Stroke::new(1.0, pal.border))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::same(18));
+            let _ = egui::Modal::new(egui::Id::new("drive_delete_confirm")).frame(mframe).show(ctx, |ui| {
+                ui.set_width(420.0);
+                ui.label(bold("确认删除", 16.0, pal.text));
+                ui.add_space(6.0);
+                if items.len() == 1 {
+                    ui.label(reg(
+                        format!("确定要删除「{}」吗？", shorten(&items[0].name, 36)),
+                        12.5,
+                        pal.text2,
+                    ));
+                } else {
+                    let names: Vec<String> = items.iter().take(3).map(|e| format!("「{}」", shorten(&e.name, 18))).collect();
+                    let more = if items.len() > 3 { " 等" } else { "" };
+                    ui.label(reg(
+                        format!("确定要删除 {} 共 {} 项吗？{}", names.join("、"), items.len(), more),
+                        12.5,
+                        pal.text2,
+                    ));
+                }
+                ui.add_space(4.0);
+                ui.label(reg("删除后会移入网盘回收站。", 11.5, pal.muted));
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if button_w(ui, &pal, "确认删除", Btn::Danger, 104.0).clicked() {
+                        action = 1;
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if button_w(ui, &pal, "取消", Btn::Ghost, 76.0).clicked() {
+                            action = 2;
+                        }
+                    });
+                });
+            });
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                action = 2;
+            }
+            if action == 1 {
+                del_confirm = true;
+            } else if action == 2 {
+                del_cancel = true;
+            }
+        }
         // 只有文件列表区域滚动：列表外框固定不动，行在框内滚动；每个目录独立滚动记忆，进子目录 / 返回上级从顶部开始
         ui.add_space(8.0);
         let list_size = Vec2::new(ui.available_width(), ui.available_height().max(0.0));
@@ -9931,7 +9733,9 @@ impl App {
                     self.drive_confirm_del = sel;
                 }
             }
-            if esc && is_multi {
+            if !self.drive_confirm_del.is_empty() {
+                // 删除确认弹窗打开时，Esc 只关闭弹窗，不触发退出多选或返回上级
+            } else if esc && is_multi {
                 // 多选模式下 Esc 先退出多选，不返回上级
                 multi_off = true;
             } else if esc || backspace {
@@ -10063,16 +9867,6 @@ impl App {
                 self.drive_upload_submit(ctx, picked);
             }
         }
-        if upload_cancel {
-            self.drive_upload_cancel.store(true, Ordering::Relaxed);
-            // 取消当前批次时，一并取消排队中的后续批次
-            self.drive_upload_queue.clear();
-            self.toast("正在取消上传…", ToastKind::Info);
-        }
-        if upload_clear {
-            self.drive_upload_tasks.clear();
-            self.drive_upload_platform = None;
-        }
     }
 
     fn yunx_accounts_view(&mut self, ctx: &egui::Context, ui: &mut Ui, pal: &Palette, plats: &[yunx::AccountPlatform]) {
@@ -10124,8 +9918,11 @@ impl App {
         let video_plats = yunx::video_account_platforms();
         let video_logged_n = self.pan_login.logged_count(&video_plats);
         let video_total = video_plats.len();
-        let all_plats: Vec<(&yunx::AccountPlatform, bool)> = plats
-            .iter()
+        // 已登录账号的网盘优先排在前面，其余保持原有顺序
+        let mut drive_plats: Vec<&yunx::AccountPlatform> = plats.iter().collect();
+        drive_plats.sort_by_key(|p| !self.pan_login.logged_in(p.key));
+        let all_plats: Vec<(&yunx::AccountPlatform, bool)> = drive_plats
+            .into_iter()
             .map(|p| (p, false))
             .chain(video_plats.iter().map(|p| (p, true)))
             .collect();
@@ -10768,14 +10565,29 @@ impl App {
         if targets.is_empty() {
             return;
         }
-        let (tx, rx) = channel();
-        self.pan_info_rx = Some(rx);
+        let tx = self.pan_info_tx.clone();
+        self.pan_info_inflight += 1;
         self.pan_info_busy = true;
         let ui_c = ctx.clone();
         std::thread::spawn(move || {
             let mut out = Vec::new();
             for (key, id, pl, cred) in targets {
-                let info = drive::account_info(pl, &cred);
+                let mut info = drive::account_info(pl, &cred);
+                // 首次登录后配额接口偶尔晚于登录态生效：校验有效但还没拿到容量时短退避重试一次
+                if info.valid == Some(true)
+                    && info.total.unwrap_or(0) == 0
+                    && drive::supports_quota_info(pl)
+                {
+                    std::thread::sleep(Duration::from_millis(1200));
+                    let again = drive::account_info(pl, &cred);
+                    if again.used.is_some() || again.total.unwrap_or(0) > 0 {
+                        info = drive::AccountInfo {
+                            nickname: if again.nickname.is_empty() { info.nickname } else { again.nickname },
+                            account: if again.account.is_empty() { info.account } else { again.account },
+                            ..again
+                        };
+                    }
+                }
                 out.push((key, id, info));
             }
             let _ = tx.send(out);
@@ -11950,23 +11762,71 @@ fn btn_palette(pal: &Palette, kind: Btn) -> (Color32, Color32, Color32) {
     }
 }
 
+/// 按钮交互态配色：常态 → 悬停（变色 + 强描边）→ 按下（反色底 + 强调描边）
+fn button_visual(pal: &Palette, kind: Btn, hovered: bool, pressed: bool) -> (Color32, Color32, Color32, f32) {
+    let (mut fill, mut stroke, mut fg) = btn_palette(pal, kind);
+    let mut sw = 1.0f32;
+    if pressed {
+        fill = if matches!(kind, Btn::Warn) { pal.warn_bg } else { pal.accent_bg };
+        stroke = if matches!(kind, Btn::Warn) { pal.warn } else { pal.accent };
+        fg = if matches!(kind, Btn::Warn) { pal.warn } else { pal.text };
+        sw = 1.5;
+    } else if hovered {
+        match kind {
+            Btn::Primary => {
+                fill = pal.accent_hover;
+                stroke = pal.border_strong;
+                fg = pal.accent_text;
+            }
+            Btn::Warn => {
+                fill = pal.warn_bg;
+                stroke = pal.warn;
+                fg = pal.warn;
+            }
+            _ => {
+                fill = pal.panel_hover;
+                stroke = pal.border_strong;
+                fg = pal.text;
+            }
+        }
+    }
+    (fill, stroke, fg, sw)
+}
+
 /// 卡片内操作按钮：固定 宽 w × 高 CARD_BTN_H，字号一致、不换行（超长截断）
 /// 软件卡片右上角的小编辑按钮：22×22 圆角热区 + 手绘铅笔图标（不依赖字体里的符号字形）
 fn edit_icon_button(ui: &mut Ui, pal: &Palette) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
     let hovered = resp.hovered();
+    let pressed = resp.is_pointer_button_down_on();
+    let bg = if pressed {
+        pal.accent_bg
+    } else if hovered {
+        pal.panel_hover
+    } else {
+        pal.panel
+    };
     let p = ui.painter();
-    if hovered {
-        p.rect_filled(rect, CornerRadius::same(6), pal.panel_hover);
+    if hovered || pressed {
+        p.rect_filled(rect, CornerRadius::same(6), bg);
         p.rect_stroke(
             rect,
             CornerRadius::same(6),
-            Stroke::new(1.0, pal.border),
+            Stroke::new(
+                if pressed { 1.5 } else { 1.0 },
+                if pressed { pal.accent } else { pal.border_strong },
+            ),
             egui::StrokeKind::Inside,
         );
     }
-    let col = if hovered { pal.accent } else { pal.muted };
-    let c = rect.center();
+    let col = if pressed {
+        pal.text
+    } else if hovered {
+        pal.accent
+    } else {
+        pal.muted
+    };
+    let c = rect.center() + if pressed { Vec2::new(0.0, 0.5) } else { Vec2::ZERO };
     let dir = Vec2::new(0.7071, -0.7071); // 笔尖（左下）→ 笔尾（右上）
     let n = Vec2::new(0.7071, 0.7071);
     let half = 2.2;
@@ -11981,20 +11841,34 @@ fn edit_icon_button(ui: &mut Ui, pal: &Palette) -> egui::Response {
         shoulder - n * half,
     ];
     p.add(egui::Shape::convex_polygon(poly, col, Stroke::new(0.8, col)));
-    // 笔尾橡皮擦分界线（用卡片底色切开）
+    // 笔尾橡皮擦分界线（用当前底色切开）
     let band = tail - dir * 2.4;
-    p.line_segment([band + n * half, band - n * half], Stroke::new(1.3, pal.panel));
+    p.line_segment([band + n * half, band - n * half], Stroke::new(1.3, bg));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn card_button(ui: &mut Ui, pal: &Palette, label: &str, kind: Btn, w: f32) -> egui::Response {
-    let (fill, stroke, fg) = btn_palette(pal, kind);
-    let b = egui::Button::new(reg(label, 12.0, fg))
-        .fill(fill)
-        .stroke(Stroke::new(1.0, stroke))
-        .corner_radius(CornerRadius::same(6))
-        .wrap_mode(egui::TextWrapMode::Truncate);
-    ui.add_sized([w, CARD_BTN_H], b)
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, CARD_BTN_H), Sense::click());
+    let pressed = resp.is_pointer_button_down_on();
+    let (fill, stroke, fg, sw) = button_visual(pal, kind, resp.hovered(), pressed);
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(6), fill);
+    p.rect_stroke(
+        rect,
+        CornerRadius::same(6),
+        Stroke::new(sw, stroke),
+        egui::StrokeKind::Inside,
+    );
+    let txt = fit_lines(ui, label, 12.0, fg, (w - 10.0).max(8.0), 1);
+    let dy = if pressed { 0.5 } else { 0.0 };
+    p.with_clip_rect(rect.intersect(ui.clip_rect())).text(
+        rect.center() + Vec2::new(0.0, dy),
+        Align2::CENTER_CENTER,
+        txt,
+        FontId::proportional(12.0),
+        fg,
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Komi Store 卡片：统一尺寸（信息区 112 + 2×2 等宽按钮），返回点击动作
@@ -12138,8 +12012,8 @@ fn raw_icon_texture(ctx: &egui::Context, name: &str, raw: &[u8]) -> Option<egui:
     Some(ctx.load_texture(name.to_string(), img, egui::TextureOptions::LINEAR))
 }
 
-/// 由 size×size 原始 RGBA 蒙版创建纹理（云盘品牌 logo）
-fn raw_mask_texture(ctx: &egui::Context, name: &str, raw: &[u8], size: usize) -> Option<egui::TextureHandle> {
+/// 由 size×size 原始 RGBA 创建纹理（云盘/视频平台全彩 Logo，透明底）
+fn raw_logo_texture(ctx: &egui::Context, name: &str, raw: &[u8], size: usize) -> Option<egui::TextureHandle> {
     if raw.len() != size * size * 4 {
         return None;
     }
@@ -12390,12 +12264,36 @@ fn komi_card(
                     if tr_busy {
                         ui.label(reg("翻译中…", 11.0, pal.muted));
                     } else if can_tr {
-                        let lr = ui.add(
-                            egui::Label::new(reg("译", 11.0, pal.accent))
-                                .sense(Sense::click()),
+                        let (trect, tr_resp) =
+                            ui.allocate_exact_size(Vec2::new(20.0, lh115.max(16.0)), Sense::click());
+                        let th = tr_resp.hovered();
+                        let tp = tr_resp.is_pointer_button_down_on();
+                        let p = ui.painter();
+                        if th || tp {
+                            p.rect_filled(
+                                trect,
+                                CornerRadius::same(4),
+                                if tp { pal.accent } else { pal.accent_bg },
+                            );
+                            p.rect_stroke(
+                                trect,
+                                CornerRadius::same(4),
+                                Stroke::new(1.0, pal.accent),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        p.text(
+                            trect.center() + Vec2::new(0.0, if tp { 0.5 } else { 0.0 }),
+                            Align2::CENTER_CENTER,
+                            "译",
+                            FontId::proportional(11.0),
+                            if tp { pal.accent_text } else { pal.accent },
                         );
-                        let lr = lr.on_hover_text("把简介翻译为中文（MyMemory）");
-                        tr_rect = Some(lr.rect.expand2(Vec2::new(6.0, 4.0)));
+                        if th {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        let _ = tr_resp.on_hover_text("把简介翻译为中文（MyMemory）");
+                        tr_rect = Some(trect.expand2(Vec2::new(2.0, 2.0)));
                     }
                 });
             });
@@ -12604,25 +12502,44 @@ fn komi_category_row(ui: &mut Ui, pal: &Palette, c: komi::FeedCategory, selected
 
 fn seg_button(ui: &mut Ui, pal: &Palette, label: &str, selected: bool, width: f32) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
+    let hovered = resp.hovered();
+    let pressed = resp.is_pointer_button_down_on();
     let p = ui.painter();
     let bg = if selected {
-        pal.accent
-    } else if resp.hovered() {
+        if pressed { pal.accent_hover } else { pal.accent }
+    } else if pressed {
+        pal.accent_bg
+    } else if hovered {
         pal.panel_hover
     } else {
         Color32::TRANSPARENT
     };
     p.rect_filled(rect, CornerRadius::same(5), bg);
     if !selected {
-        p.rect_stroke(rect.shrink(0.5), CornerRadius::same(5), Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+        p.rect_stroke(
+            rect.shrink(0.5),
+            CornerRadius::same(5),
+            Stroke::new(if pressed { 1.5 } else { 1.0 }, if pressed { pal.accent } else { pal.border }),
+            egui::StrokeKind::Inside,
+        );
     }
+    let fg = if selected {
+        pal.accent_text
+    } else if pressed {
+        pal.text
+    } else {
+        pal.text2
+    };
     p.text(
-        rect.center(),
+        rect.center() + Vec2::new(0.0, if pressed { 0.5 } else { 0.0 }),
         Align2::CENTER_CENTER,
         label,
         FontId::new(12.5, FontFamily::Proportional),
-        if selected { pal.accent_text } else { pal.text2 },
+        fg,
     );
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     resp.clicked()
 }
 
@@ -13322,50 +13239,54 @@ impl eframe::App for App {
         self.pan_account_modal_ui(ctx);
         self.pan_pwd_modal_ui(ctx);
         // 云盘账号信息刷新结果（昵称 / 登录账号 / 空间容量 / 失效判定）
-        let pinfo = self.pan_info_rx.as_ref().and_then(|rx| match rx.try_recv() {
-            Ok(v) => Some(Some(v)),
-            Err(std::sync::mpsc::TryRecvError::Empty) => None,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(None),
-        });
-        if let Some(res) = pinfo {
-            self.pan_info_rx = None;
-            self.pan_info_busy = false;
-            if let Some(list) = res {
-                let mut changed = false;
-                let mut bad: Vec<String> = Vec::new();
-                for (key, id, info) in list {
-                    self.pan_infos.insert(id.clone(), info.clone());
-                    match info.valid {
-                        Some(true) => {
-                            if !info.nickname.trim().is_empty() || !info.account.trim().is_empty() {
-                                // WebDAV 的 account 字段保存服务器地址作为连接身份，刷新只更新昵称，不用用户名覆盖
-                                let acct_field = if key == "webdav" { "" } else { info.account.as_str() };
-                                self.pan_login.update_meta(&key, &id, &info.nickname, acct_field);
-                                changed = true;
-                            }
-                        }
-                        Some(false) => {
-                            let label = yunx::account_platforms()
-                                .iter()
-                                .find(|p| p.key == key)
-                                .map(|p| p.label)
-                                .unwrap_or("云盘");
-                            if !bad.iter().any(|b| b == label) {
-                                bad.push(label.to_string());
-                            }
-                        }
-                        None => {}
+        // 可能同时有多个刷新任务在跑（进页面全量刷新 + 登录成功后的单账号刷新），逐条消费不互相覆盖
+        while let Ok(list) = self.pan_info_rx.try_recv() {
+            self.pan_info_inflight = self.pan_info_inflight.saturating_sub(1);
+            if self.pan_info_inflight == 0 {
+                self.pan_info_busy = false;
+            }
+            let mut changed = false;
+            let mut bad: Vec<String> = Vec::new();
+            for (key, id, info) in list {
+                // 旧的全量刷新晚于单账号刷新返回时，不要用旧结果覆盖更新过的同一账号
+                if let Some(old) = self.pan_infos.get(&id) {
+                    let old_has_quota = old.used.is_some() && old.total.unwrap_or(0) > 0;
+                    let new_has_quota = info.used.is_some() && info.total.unwrap_or(0) > 0;
+                    if old.valid == Some(true) && info.valid == Some(true) && old_has_quota && !new_has_quota {
+                        continue;
                     }
                 }
-                if changed {
-                    yunx::save_login(&self.pan_login);
+                self.pan_infos.insert(id.clone(), info.clone());
+                match info.valid {
+                    Some(true) => {
+                        if !info.nickname.trim().is_empty() || !info.account.trim().is_empty() {
+                            // WebDAV 的 account 字段保存服务器地址作为连接身份，刷新只更新昵称，不用用户名覆盖
+                            let acct_field = if key == "webdav" { "" } else { info.account.as_str() };
+                            self.pan_login.update_meta(&key, &id, &info.nickname, acct_field);
+                            changed = true;
+                        }
+                    }
+                    Some(false) => {
+                        let label = yunx::account_platforms()
+                            .iter()
+                            .find(|p| p.key == key)
+                            .map(|p| p.label)
+                            .unwrap_or("云盘");
+                        if !bad.iter().any(|b| b == label) {
+                            bad.push(label.to_string());
+                        }
+                    }
+                    None => {}
                 }
-                if !bad.is_empty() {
-                    self.toast(
-                        format!("{} 登录态已失效，请在账号「更多」里重新登录或退出", bad.join("、")),
-                        ToastKind::Warn,
-                    );
-                }
+            }
+            if changed {
+                yunx::save_login(&self.pan_login);
+            }
+            if !bad.is_empty() {
+                self.toast(
+                    format!("{} 登录态已失效，请在账号「更多」里重新登录或退出", bad.join("、")),
+                    ToastKind::Warn,
+                );
             }
         }
         // 账号密码登录结果
@@ -13484,8 +13405,8 @@ impl eframe::App for App {
                 }
             }
         }
-        // 网盘上传进度 / 结果 / 延迟刷新
-        self.drive_upload_poll(ctx);
+        // 网盘上传完成后的延迟补刷（上传进度 / 结果走任务队列事件）
+        self.drive_upload_refresh_tick(ctx);
         self.drive_preview_poll();
         // 网盘 / 分享后台消息
         let mut dmsgs: Vec<DriveMsg> = Vec::new();
@@ -13691,16 +13612,28 @@ impl eframe::App for App {
         };
         for evt in events {
             let id = evt.id;
-            let title = {
+            let (title, status, upload_target) = {
                 let l = self.jobs.list.lock().unwrap();
-                l.iter().find(|j| j.id == id).map(|j| j.title.clone())
+                match l.iter().find(|j| j.id == id) {
+                    Some(j) => (
+                        j.title.clone(),
+                        j.status(),
+                        if j.is_upload() { j.upload_target() } else { None },
+                    ),
+                    None => continue,
+                }
             };
-            // 任务已被用户删除：不再提示
-            let Some(title) = title else { continue };
             match evt.outcome {
                 crate::jobs::JobOutcome::Done => {
                     self.uninstall_fallback.remove(&id);
-                    self.toast(format!("完成：{}", title), ToastKind::Ok);
+                    if let Some((p, dir)) = upload_target.clone() {
+                        // 网盘上传完成：刷新当前所在的目标目录（并安排一次延迟补刷，网盘列表有短暂缓存）
+                        self.toast(format!("上传完成：{}", title.trim_start_matches("上传 ")), ToastKind::Ok);
+                        self.yunx_refresh_dir_if(ctx, p, &dir);
+                        self.drive_upload_refresh_at = Some((Instant::now() + Duration::from_millis(2200), p, dir));
+                    } else {
+                        self.toast(format!("完成：{}", title), ToastKind::Ok);
+                    }
                     if let Some(pos) = self.komi_pending.iter().position(|(jid, _)| *jid == id) {
                         let (_, item) = self.komi_pending.remove(pos);
                         self.komi_file
@@ -13727,11 +13660,23 @@ impl eframe::App for App {
                     }
                     if fell_back {
                         self.toast(format!("winget 卸载 {} 失败，已改用备选卸载程序", title), ToastKind::Warn);
+                    } else if upload_target.is_some() {
+                        let short = title.trim_start_matches("上传 ");
+                        if status == JobStatus::Cancelled {
+                            self.toast(format!("已取消上传：{}", short), ToastKind::Info);
+                        } else {
+                            self.toast(format!("上传失败：{}（详见任务日志）", short), ToastKind::Err);
+                        }
                     } else {
                         self.toast(format!("未成功：{}（详见任务日志）", title), ToastKind::Err);
                     }
                 }
             }
+        }
+        // 4.5) 任务队列定时落盘：有任务运行时每 2 秒刷新一次进度 / 日志（提交、暂停、完成等状态变化已即时保存）
+        if self.jobs.running_count() > 0 && self.last_jobs_save.elapsed() >= Duration::from_millis(2000) {
+            self.last_jobs_save = Instant::now();
+            self.jobs.persist();
         }
         // 5) 清理过期 toast
         self.toasts.retain(|t| t.born.elapsed() < Duration::from_millis(TOAST_LIFE_MS));
@@ -13750,6 +13695,43 @@ impl eframe::App for App {
             let dropped: Vec<std::path::PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
             if !dropped.is_empty() {
                 self.drive_upload_submit(ctx, dropped);
+            }
+            // Ctrl+V 粘贴上传：资源管理器里 Ctrl+C 复制的文件 / 文件夹；仅搜索框等文本输入聚焦或有弹窗时不拦截
+            let text_focused = ctx.memory(|m| m.has_focus(egui::Id::new("drive_search")))
+                || self.drive_edit.is_some()
+                || self.drive_creating;
+            let modal_open = self.settings_open
+                || self.add_open
+                || self.update_open
+                || self.close_dialog
+                || self.drive_share_open
+                || !self.drive_move_entries.is_empty()
+                || !self.drive_confirm_del.is_empty()
+                || self.jobs_del_confirm.is_some()
+                || self.uninstall_confirm.is_some()
+                || !self.pan_modal.is_empty()
+                || self.pan_web.is_some()
+                || self.pan_rename.is_some()
+                || !self.pan_kick_confirm.is_empty()
+                || !self.pan_pwd_key.is_empty();
+            let paste_down = ctx.input(|i| i.focused) && crate::clipboard::paste_shortcut_down();
+            let paste_pressed = paste_down && !self.drive_paste_key_held;
+            if !paste_down {
+                self.drive_paste_key_held = false;
+            } else if paste_pressed {
+                self.drive_paste_key_held = true;
+            }
+            if paste_pressed
+                && !text_focused
+                && !modal_open
+                && drive_upload_ok
+            {
+                let files = crate::clipboard::read_files();
+                if files.is_empty() {
+                    self.toast("剪贴板里没有可上传的文件", ToastKind::Warn);
+                } else {
+                    self.drive_upload_submit(ctx, files);
+                }
             }
         }
 
@@ -13823,7 +13805,6 @@ impl eframe::App for App {
             || matches!(self.komi_detail, Some((_, KomiDetailState::Loading)))
             || matches!(self.yunx_state, YunxUi::Parsing(_))
             || self.drive_busy
-            || self.drive_upload_rx.is_some()
             || self.drive_upload_refresh_at.is_some()
             || self.drive_preview_rx.is_some()
             || self.pan_info_busy

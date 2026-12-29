@@ -2,6 +2,7 @@ use crate::download::{self, DlProgress};
 use crate::model::{DownloadOpts, EnvItem};
 use crate::state;
 use crate::util::{fmt_bytes, fmt_speed, now_hm, strip_ansi, CREATE_NO_WINDOW};
+use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
 use std::io::Read;
 use std::os::windows::process::CommandExt;
@@ -12,7 +13,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum JobStatus {
     Queued,
     Running,
@@ -20,6 +22,12 @@ pub enum JobStatus {
     Done,
     Failed,
     Cancelled,
+}
+
+impl Default for JobStatus {
+    fn default() -> Self {
+        JobStatus::Queued
+    }
 }
 
 impl JobStatus {
@@ -38,7 +46,7 @@ impl JobStatus {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub enum Payload {
     Winget { args: Vec<String> },
     Cmd { line: String },
@@ -83,6 +91,18 @@ pub enum Payload {
         headers: Vec<(String, String)>,
         opts: DownloadOpts,
     },
+    /// 网盘上传：把本地文件上传到指定网盘目录（平台 / 目录为提交时所在网盘页的快照）
+    DriveUpload {
+        platform: crate::yunx::Platform,
+        /// 目标目录标识（空 = 根目录）
+        dir: String,
+        /// 目标目录显示名（用于任务副标题 / 日志）
+        dir_label: String,
+        /// 本地文件路径
+        path: String,
+        name: String,
+        size: u64,
+    },
 }
 
 impl Payload {
@@ -94,6 +114,9 @@ impl Payload {
                 | Payload::YunxDownload { .. }
                 | Payload::HlsDownload { .. }
         )
+    }
+    pub fn is_upload(&self) -> bool {
+        matches!(self, Payload::DriveUpload { .. })
     }
 }
 
@@ -109,6 +132,65 @@ pub enum JobOutcome {
 pub struct JobEvent {
     pub id: u64,
     pub outcome: JobOutcome,
+}
+
+/// 任务队列持久化文件（`%APPDATA%\SoftwareHub\jobs.json`）：重启后恢复任务列表、日志与未完成任务的下载进度
+const STORE_VERSION: u32 = 1;
+/// 持久化时最多保留的已结束任务条数（未完成任务全部保留）
+const STORE_MAX_FINISHED: usize = 100;
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct StoreFile {
+    version: u32,
+    jobs: Vec<JobRecord>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct ProgressRecord {
+    done: u64,
+    total: u64,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct JobRecord {
+    id: u64,
+    title: String,
+    subtitle: String,
+    status: JobStatus,
+    logs: Vec<String>,
+    created: String,
+    finished: Option<String>,
+    summary: String,
+    out_path: Option<String>,
+    payload: Option<Payload>,
+    /// 本轮 / 上次运行用时（毫秒），用于恢复已完成任务的用时与平均速度展示
+    elapsed_ms: Option<u64>,
+    progress: Option<ProgressRecord>,
+}
+
+/// 把内存中的任务拍平成可持久化的记录
+fn snapshot_job(job: &Job) -> JobRecord {
+    let progress = job.progress.as_ref().map(|p| ProgressRecord {
+        done: p.done.load(Ordering::Relaxed),
+        total: p.total.load(Ordering::Relaxed),
+    });
+    JobRecord {
+        id: job.id,
+        title: job.title.clone(),
+        subtitle: job.subtitle.clone(),
+        status: job.status(),
+        logs: job.logs.lock().map(|g| g.iter().cloned().collect()).unwrap_or_default(),
+        created: job.created.clone(),
+        finished: job.finished.lock().ok().and_then(|g| g.clone()),
+        summary: job.summary.lock().map(|g| g.clone()).unwrap_or_default(),
+        out_path: job.out_path().map(|p| p.display().to_string()),
+        payload: job.payload.lock().ok().and_then(|g| g.clone()),
+        elapsed_ms: job.elapsed().map(|d| d.as_millis().min(u64::MAX as u128) as u64),
+        progress,
+    }
 }
 
 pub struct Job {
@@ -182,6 +264,21 @@ impl Job {
             .and_then(|p| p.as_ref().map(|x| x.is_download()))
             .unwrap_or(false)
     }
+    /// 是否为网盘上传任务
+    pub fn is_upload(&self) -> bool {
+        self.payload
+            .lock()
+            .ok()
+            .and_then(|p| p.as_ref().map(|x| x.is_upload()))
+            .unwrap_or(false)
+    }
+    /// 上传任务的目标（平台, 目录 id），用于完成后刷新对应网盘目录
+    pub fn upload_target(&self) -> Option<(crate::yunx::Platform, String)> {
+        match self.payload.lock().ok().and_then(|g| g.clone()) {
+            Some(Payload::DriveUpload { platform, dir, .. }) => Some((platform, dir)),
+            _ => None,
+        }
+    }
 }
 
 /// worker 执行权守卫：离开作用域时释放
@@ -202,10 +299,26 @@ pub struct Jobs {
     /// 已结束 / 已暂停任务事件，由 UI 取走做 toast/刷新
     pub events: Mutex<VecDeque<JobEvent>>,
     pub rescan: Arc<AtomicBool>,
+    /// 持久化文件路径；None = 纯内存队列（自检 / 演示用，不读写用户的 jobs.json）
+    store: Option<PathBuf>,
+    /// 串行化落盘，避免多个 worker / UI 线程同时写同一个文件
+    save_lock: Mutex<()>,
+    /// 演示 / 截图模式：禁止落盘，避免把伪造任务写进真实记录
+    persist_off: AtomicBool,
 }
 
 impl Jobs {
+    /// 纯内存任务队列（自检等场景用，不读写磁盘）
     pub fn new(concurrency: usize, rescan: Arc<AtomicBool>) -> Arc<Self> {
+        Self::open(concurrency, rescan, None)
+    }
+
+    /// 带持久化的任务队列：启动时从 `path` 恢复上次会话的任务记录，之后状态变化自动落盘
+    pub fn with_store(concurrency: usize, rescan: Arc<AtomicBool>, path: PathBuf) -> Arc<Self> {
+        Self::open(concurrency, rescan, Some(path))
+    }
+
+    fn open(concurrency: usize, rescan: Arc<AtomicBool>, store: Option<PathBuf>) -> Arc<Self> {
         let jobs = Arc::new(Jobs {
             list: Mutex::new(Vec::new()),
             queue: Mutex::new(VecDeque::new()),
@@ -215,7 +328,13 @@ impl Jobs {
             next_id: AtomicU64::new(1),
             events: Mutex::new(VecDeque::new()),
             rescan,
+            store,
+            save_lock: Mutex::new(()),
+            persist_off: AtomicBool::new(false),
         });
+        if jobs.store.is_some() {
+            jobs.restore();
+        }
         for i in 0..8 {
             let j = jobs.clone();
             thread::Builder::new()
@@ -224,6 +343,119 @@ impl Jobs {
                 .ok();
         }
         jobs
+    }
+
+    /// 从持久化文件恢复任务记录：已完成 / 失败 / 已取消 / 已暂停的任务保持原状态与日志；
+    /// 上次退出时仍在排队或进行中的任务恢复为「已暂停」（保留下载进度，点「继续」从断点续传）
+    fn restore(&self) {
+        let Some(path) = self.store.clone() else { return };
+        let Ok(text) = std::fs::read_to_string(&path) else { return };
+        let file: StoreFile = match serde_json::from_str(&text) {
+            Ok(f) => f,
+            Err(_) => {
+                // 文件损坏：改名为 .bak 保留现场，不阻塞启动
+                let _ = std::fs::rename(&path, path.with_extension("json.bak"));
+                return;
+            }
+        };
+        let now = Instant::now();
+        let mut max_id = 0u64;
+        let mut restored: Vec<Arc<Job>> = Vec::with_capacity(file.jobs.len());
+        for rec in file.jobs {
+            let id = rec.id.max(1);
+            if restored.iter().any(|j| j.id == id) {
+                continue;
+            }
+            max_id = max_id.max(id);
+            let interrupted = matches!(rec.status, JobStatus::Queued | JobStatus::Running);
+            let (status, summary, finished) = if interrupted {
+                (
+                    JobStatus::Paused,
+                    "上次退出时未完成，点击「继续」恢复".to_string(),
+                    None,
+                )
+            } else {
+                (rec.status, rec.summary, rec.finished)
+            };
+            let progress = rec.progress.filter(|p| p.total > 0 || p.done > 0).map(|p| {
+                let pr = DlProgress::new();
+                let total = p.total.max(p.done);
+                pr.total.store(total, Ordering::Relaxed);
+                pr.done.store(p.done, Ordering::Relaxed);
+                pr
+            });
+            // 恢复用时：已结束任务的用时冻结在记录值，未结束的不显示用时
+            let (started, ended) = match rec.elapsed_ms {
+                Some(ms) if status.is_finished() => match now.checked_sub(Duration::from_millis(ms)) {
+                    Some(s) => (Some(s), Some(now)),
+                    None => (None, None),
+                },
+                _ => (None, None),
+            };
+            let job = Arc::new(Job {
+                id,
+                title: rec.title,
+                subtitle: rec.subtitle,
+                status: Mutex::new(status),
+                logs: Mutex::new(rec.logs.into_iter().collect()),
+                progress,
+                cancel: Arc::new(AtomicBool::new(false)),
+                paused: AtomicBool::new(false),
+                exec: AtomicBool::new(false),
+                payload: Mutex::new(rec.payload),
+                created: rec.created,
+                finished: Mutex::new(finished),
+                started: Mutex::new(started),
+                ended: Mutex::new(ended),
+                summary: Mutex::new(summary),
+                out_path: Mutex::new(rec.out_path.map(PathBuf::from)),
+            });
+            if interrupted {
+                job.log("上次退出时任务未完成，已暂停；点击「继续」恢复");
+            }
+            restored.push(job);
+        }
+        if let Ok(mut l) = self.list.lock() {
+            *l = restored;
+        }
+        if max_id > 0 {
+            self.next_id.store(max_id + 1, Ordering::Relaxed);
+        }
+    }
+
+    /// 把当前任务列表（状态、日志、进度、任务内容）落盘；状态变化时各操作会自动调用，
+    /// 运行中的任务由界面定时调用以刷新进度与日志
+    pub fn persist(&self) {
+        let Some(path) = self.store.clone() else { return };
+        if self.persist_off.load(Ordering::Relaxed) {
+            return;
+        }
+        let _guard = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let records = {
+            let list = self.list.lock().unwrap_or_else(|e| e.into_inner());
+            let finished = list.iter().filter(|j| j.status().is_finished()).count();
+            let mut skip = finished.saturating_sub(STORE_MAX_FINISHED);
+            let mut out = Vec::with_capacity(list.len().min(STORE_MAX_FINISHED + 16));
+            for j in list.iter() {
+                if j.status().is_finished() && skip > 0 {
+                    skip -= 1;
+                    continue;
+                }
+                out.push(snapshot_job(j));
+            }
+            out
+        };
+        let file = StoreFile {
+            version: STORE_VERSION,
+            jobs: records,
+        };
+        let Ok(json) = serde_json::to_string(&file) else { return };
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, json).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+            // 个别杀毒 / 索引服务短暂占用目标文件时退回直接覆盖
+            let _ = std::fs::copy(&tmp, &path);
+            let _ = std::fs::remove_file(&tmp);
+        }
     }
 
     pub fn submit(&self, title: impl Into<String>, subtitle: impl Into<String>, payload: Payload, progress: Option<Arc<DlProgress>>) -> Arc<Job> {
@@ -250,6 +482,7 @@ impl Jobs {
         self.list.lock().unwrap().push(job.clone());
         self.queue.lock().unwrap().push_back(job.clone());
         self.cv.notify_all();
+        self.persist();
         job
     }
 
@@ -275,6 +508,7 @@ impl Jobs {
         } else if st == JobStatus::Running {
             job.log("正在取消…");
         }
+        self.persist();
     }
 
     /// 暂停任务：排队中 → 直接移出队列记为已暂停；进行中 → 通知 worker 收尾（保留下载进度）
@@ -293,6 +527,7 @@ impl Jobs {
                 *job.status.lock().unwrap() = JobStatus::Paused;
                 job.log("已暂停（尚未开始，点击「开始」继续）");
                 self.push_event(job.id, JobOutcome::Paused);
+                self.persist();
                 true
             }
             JobStatus::Running => {
@@ -301,6 +536,7 @@ impl Jobs {
                 }
                 job.cancel.store(true, Ordering::SeqCst);
                 job.log(if job.is_download() { "正在暂停…（已下载部分会保留，可断点续传）" } else { "正在暂停…" });
+                self.persist();
                 true
             }
             _ => false,
@@ -338,6 +574,7 @@ impl Jobs {
         });
         self.queue.lock().unwrap().push_back(job.clone());
         self.cv.notify_all();
+        self.persist();
         true
     }
 
@@ -372,7 +609,12 @@ impl Jobs {
         let mut l = self.list.lock().unwrap();
         let before = l.len();
         l.retain(|j| j.id != job.id);
-        l.len() != before
+        let changed = l.len() != before;
+        drop(l);
+        if changed {
+            self.persist();
+        }
+        changed
     }
 
     fn push_event(&self, id: u64, outcome: JobOutcome) {
@@ -382,8 +624,11 @@ impl Jobs {
     }
 
     pub fn clear_finished(&self) {
-        let mut l = self.list.lock().unwrap();
-        l.retain(|j| !j.status().is_finished());
+        {
+            let mut l = self.list.lock().unwrap();
+            l.retain(|j| !j.status().is_finished());
+        }
+        self.persist();
     }
 
     pub fn active_count(&self) -> usize {
@@ -405,6 +650,8 @@ impl Jobs {
 
     /// 仅用于 `--demo-jobs` 截图验证：塞入几条不同状态的演示任务（不会真正执行、不联网）
     pub fn demo_seed(&self, done_file: PathBuf, partial_file: PathBuf) {
+        // 演示任务只存在于内存，不能覆盖用户真实的 jobs.json
+        self.persist_off.store(true, Ordering::Relaxed);
         let mk = |title: &str,
                   subtitle: &str,
                   st: JobStatus,
@@ -513,6 +760,93 @@ impl Jobs {
         ));
     }
 
+    /// 仅用于 `--demo-drive-upload` 截图验证：往任务队列塞入几条网盘上传演示任务（不执行、不联网、不落盘）
+    pub fn demo_upload_seed(&self) {
+        self.persist_off.store(true, Ordering::Relaxed);
+        let mk = |title: &str,
+                  status: JobStatus,
+                  summary: &str,
+                  done: u64,
+                  total: u64,
+                  logs: &[&str]|
+         -> Arc<Job> {
+            let prog = DlProgress::new();
+            prog.total.store(total, Ordering::Relaxed);
+            prog.done.store(done, Ordering::Relaxed);
+            let now = Instant::now();
+            let (started, ended) = match status {
+                JobStatus::Running => (Some(now.checked_sub(Duration::from_secs(37)).unwrap_or(now)), None),
+                JobStatus::Done | JobStatus::Failed | JobStatus::Cancelled => (
+                    Some(now.checked_sub(Duration::from_millis(3200)).unwrap_or(now)),
+                    Some(now),
+                ),
+                _ => (None, None),
+            };
+            let job = Arc::new(Job {
+                id: self.next_id.fetch_add(1, Ordering::Relaxed),
+                title: title.into(),
+                subtitle: "夸克网盘 · /工具安装包".into(),
+                status: Mutex::new(status),
+                logs: Mutex::new(VecDeque::new()),
+                progress: Some(prog),
+                cancel: Arc::new(AtomicBool::new(false)),
+                paused: AtomicBool::new(false),
+                exec: AtomicBool::new(false),
+                payload: Mutex::new(Some(Payload::DriveUpload {
+                    platform: crate::yunx::Platform::Quark,
+                    dir: "demo-dir".into(),
+                    dir_label: "/工具安装包".into(),
+                    path: String::new(),
+                    name: title.trim_start_matches("上传 ").to_string(),
+                    size: total,
+                })),
+                created: "10:00:00".into(),
+                finished: Mutex::new(if status.is_finished() { Some("10:01:00".into()) } else { None }),
+                started: Mutex::new(started),
+                ended: Mutex::new(ended),
+                summary: Mutex::new(summary.into()),
+                out_path: Mutex::new(None),
+            });
+            for l in logs {
+                job.log(*l);
+            }
+            job
+        };
+        let mut l = self.list.lock().unwrap();
+        l.push(mk(
+            "上传 PowerToysSetup-0.103.3551.0-x64.exe",
+            JobStatus::Running,
+            "",
+            118_000_000,
+            315_700_000,
+            &["上传到 夸克网盘 /工具安装包"],
+        ));
+        l.push(mk(
+            "上传 设计稿备份.zip",
+            JobStatus::Done,
+            "已上传到 夸克网盘 /工具安装包",
+            86_000_000,
+            86_000_000,
+            &["上传完成: 86.0 MB"],
+        ));
+        l.push(mk(
+            "上传 说明文档.pdf",
+            JobStatus::Queued,
+            "",
+            0,
+            2_400_000,
+            &["任务已创建：上传 说明文档.pdf"],
+        ));
+        l.push(mk(
+            "上传 旧版安装包.exe",
+            JobStatus::Failed,
+            "网络连接超时，请检查网络后重试",
+            0,
+            9_800_000,
+            &["上传失败：网络连接超时，请检查网络后重试"],
+        ));
+    }
+
     fn worker_loop(&self) {
         loop {
             let job = {
@@ -565,6 +899,7 @@ impl Jobs {
             *g = None;
         }
         job.log("开始执行");
+        self.persist();
         // 克隆而不是 take：保留任务内容，暂停 / 失败 / 取消后可再次「开始」
         let payload = job.payload.lock().unwrap().clone();
         let result: Result<String, String> = match payload {
@@ -602,6 +937,9 @@ impl Jobs {
             Some(Payload::HlsDownload { name, url, headers, opts }) => {
                 run_hls_download(job, &name, &url, &headers, &opts)
             }
+            Some(Payload::DriveUpload { platform, dir, dir_label, path, name, size }) => {
+                run_drive_upload(job, platform, &dir, &dir_label, &path, &name, size)
+            }
             None => Err("任务内容为空".into()),
         };
         let was_paused = job.paused.load(Ordering::SeqCst);
@@ -626,7 +964,8 @@ impl Jobs {
             }
         }
         job.log(format!("[{}] {}", st.label(), summ));
-        if st != JobStatus::Paused {
+        // 网盘上传是云端操作，完成后不需要重新扫描本机软件
+        if st != JobStatus::Paused && !job.is_upload() {
             self.rescan.store(true, Ordering::Relaxed);
         }
         let outcome = match st {
@@ -634,6 +973,7 @@ impl Jobs {
             JobStatus::Paused => JobOutcome::Paused,
             _ => JobOutcome::Failed,
         };
+        self.persist();
         self.push_event(job.id, outcome);
     }
 }
@@ -1011,4 +1351,208 @@ fn run_hls_download(
         fmt_speed(size as f64 / el)
     ));
     Ok(format!("下载完成: {}（{}）", fname, dest.display()))
+}
+
+/// 网盘上传：把本地文件上传到指定网盘目录，进度写入 DlProgress（任务队列卡片实时显示进度 / 速度）
+fn run_drive_upload(
+    job: &Arc<Job>,
+    platform: crate::yunx::Platform,
+    dir: &str,
+    dir_label: &str,
+    path: &str,
+    name: &str,
+    size: u64,
+) -> Result<String, String> {
+    let local = Path::new(path);
+    let total = std::fs::metadata(local).map(|m| m.len()).unwrap_or(size);
+    let prog = job.progress.clone().unwrap_or_else(DlProgress::new);
+    prog.reset();
+    prog.total.store(total, Ordering::Relaxed);
+    prog.set_msg("正在上传…");
+    job.log(format!(
+        "上传 {}（{}）到 {} {}",
+        name,
+        fmt_bytes(total),
+        platform.label(),
+        dir_label
+    ));
+    let r = crate::drive::drive_upload(
+        platform,
+        dir,
+        local,
+        name,
+        &mut |sent| {
+            if total > 0 {
+                prog.done.store(sent.min(total), Ordering::Relaxed);
+            } else {
+                prog.done.store(sent, Ordering::Relaxed);
+            }
+        },
+        &|| job.cancel.load(Ordering::Relaxed),
+    );
+    match r {
+        Ok(()) => {
+            if total > 0 {
+                prog.done.store(total, Ordering::Relaxed);
+            }
+            let el = prog.elapsed().as_secs_f64().max(0.001);
+            job.log(format!(
+                "上传完成: {} · 用时 {:.1}s · 平均 {}",
+                fmt_bytes(total),
+                el,
+                fmt_speed(total as f64 / el)
+            ));
+            Ok(format!("已上传到 {} {}", platform.label(), dir_label))
+        }
+        Err(e) => {
+            job.log(format!("上传失败: {}", e));
+            Err(e)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp_store(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("armory_jobs_test_{}_{}", std::process::id(), name));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        dir.join("jobs.json")
+    }
+
+    #[test]
+    fn jobs_persist_and_restore_finished_record() {
+        let path = tmp_store("roundtrip");
+        let rescan = Arc::new(AtomicBool::new(false));
+        let js = Jobs::with_store(1, rescan.clone(), path.clone());
+        let j = js.submit("测试任务", "cmd", Payload::Cmd { line: "echo hello-jobs".into() }, None);
+        let tw = Instant::now();
+        // run_job 先落盘再推送结束事件：等到结束事件到达，确保 Done 状态已写入 jobs.json
+        while tw.elapsed().as_secs() < 20 {
+            let finished = j.status() == JobStatus::Done
+                && js.events.lock().unwrap().iter().any(|e| e.id == j.id);
+            if finished {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(j.status(), JobStatus::Done);
+        assert!(path.exists(), "jobs.json should be written");
+        // 新实例（模拟重启）恢复记录
+        let js2 = Jobs::with_store(1, rescan, path.clone());
+        {
+            let list = js2.list.lock().unwrap();
+            assert_eq!(list.len(), 1);
+            let r = &list[0];
+            assert_eq!(r.title, "测试任务");
+            assert_eq!(r.status(), JobStatus::Done);
+            assert!(r.logs.lock().unwrap().iter().any(|l| l.contains("hello-jobs")));
+            assert!(r.elapsed().is_some(), "elapsed should survive restart");
+        }
+        let j2 = js2.submit("下一个", "cmd", Payload::Cmd { line: "echo next".into() }, None);
+        assert!(j2.id > j.id, "id should continue after restored max id");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn jobs_restore_turns_unfinished_into_paused() {
+        let path = tmp_store("interrupted");
+        let store = StoreFile {
+            version: STORE_VERSION,
+            jobs: vec![
+                JobRecord {
+                    id: 3,
+                    title: "YunX 下载 pack.zip".into(),
+                    subtitle: "分片".into(),
+                    status: JobStatus::Running,
+                    logs: vec!["10:00:00 开始下载".into()],
+                    created: "10:00:00".into(),
+                    summary: String::new(),
+                    payload: Some(Payload::YunxDownload {
+                        name: "pack.zip".into(),
+                        url: "https://example.invalid/pack.zip".into(),
+                        threads: 8,
+                        mirrors: vec![],
+                        auto_mirror: false,
+                        headers: vec![("Referer".into(), "https://pan.example".into())],
+                        auto_open: false,
+                        opts: DownloadOpts::default(),
+                    }),
+                    elapsed_ms: Some(1200),
+                    progress: Some(ProgressRecord { done: 40, total: 100 }),
+                    ..Default::default()
+                },
+                JobRecord {
+                    id: 7,
+                    title: "排队任务".into(),
+                    status: JobStatus::Queued,
+                    payload: Some(Payload::Cmd { line: "echo queued".into() }),
+                    ..Default::default()
+                },
+            ],
+        };
+        std::fs::write(&path, serde_json::to_string(&store).unwrap()).unwrap();
+        let rescan = Arc::new(AtomicBool::new(false));
+        let js = Jobs::with_store(1, rescan, path.clone());
+        {
+            let list = js.list.lock().unwrap();
+            assert_eq!(list.len(), 2);
+            for r in list.iter() {
+                assert_eq!(r.status(), JobStatus::Paused);
+                assert!(r.summary.lock().unwrap().contains("继续"));
+            }
+            let first = &list[0];
+            let p = first.progress.as_ref().expect("progress restored");
+            assert_eq!(p.done.load(Ordering::Relaxed), 40);
+            assert_eq!(p.total.load(Ordering::Relaxed), 100);
+            assert_eq!(first.subtitle, "分片");
+            assert_eq!(first.created, "10:00:00");
+            assert_eq!(first.out_path(), None);
+            // 恢复后的下载任务仍在内存里带着完整任务内容（继续下载不用重新解析）
+            assert!(first.payload.lock().unwrap().is_some());
+        }
+        let j = js.submit("新任务", "cmd", Payload::Cmd { line: "echo x".into() }, None);
+        assert_eq!(j.id, 8, "next id should follow max restored id");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn jobs_restore_drive_upload_record() {
+        let path = tmp_store("upload");
+        let store = StoreFile {
+            version: STORE_VERSION,
+            jobs: vec![JobRecord {
+                id: 5,
+                title: "上传 资料.zip".into(),
+                status: JobStatus::Running,
+                created: "10:00:00".into(),
+                payload: Some(Payload::DriveUpload {
+                    platform: crate::yunx::Platform::Quark,
+                    dir: "dir-1".into(),
+                    dir_label: "/工具安装包".into(),
+                    path: "C:\\tmp\\资料.zip".into(),
+                    name: "资料.zip".into(),
+                    size: 1000,
+                }),
+                elapsed_ms: Some(500),
+                progress: Some(ProgressRecord { done: 400, total: 1000 }),
+                ..Default::default()
+            }],
+        };
+        std::fs::write(&path, serde_json::to_string(&store).unwrap()).unwrap();
+        let rescan = Arc::new(AtomicBool::new(false));
+        let js = Jobs::with_store(1, rescan, path.clone());
+        let list = js.list.lock().unwrap();
+        assert_eq!(list.len(), 1);
+        let r = &list[0];
+        assert_eq!(r.status(), JobStatus::Paused);
+        assert!(r.is_upload());
+        assert_eq!(r.upload_target(), Some((crate::yunx::Platform::Quark, "dir-1".to_string())));
+        assert_eq!(r.title, "上传 资料.zip");
+        drop(list);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
 }

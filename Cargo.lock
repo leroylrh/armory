@@ -200,12 +200,13 @@ dependencies = [
 
 [[package]]
 name = "armory-android"
-version = "1.23.0"
+version = "1.23.1"
 dependencies = [
  "armory-core",
  "eframe",
  "jni 0.21.1",
  "regex",
+ "serde",
  "serde_json",
  "ureq",
  "winit",
@@ -213,7 +214,7 @@ dependencies = [
 
 [[package]]
 name = "armory-core"
-version = "1.23.0"
+version = "1.23.1"
 dependencies = [
  "aes",
  "base64 0.22.1",
@@ -225,6 +226,7 @@ dependencies = [
  "serde_json",
  "ureq",
  "windows 0.58.0",
+ "winreg",
 ]
 
 [[package]]
@@ -3410,7 +3412,7 @@ dependencies = [
 
 [[package]]
 name = "software-hub"
-version = "1.23.0"
+version = "1.23.1"
 dependencies = [
  "armory-core",
  "base64 0.22.1",

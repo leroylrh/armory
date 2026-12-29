@@ -15,7 +15,7 @@ use std::time::Duration;
 // ----------------------------------------------------------------------------
 // 链接识别
 // ----------------------------------------------------------------------------
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Platform {
     Direct,
     GitHub,

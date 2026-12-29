@@ -75,27 +75,46 @@ static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
 /// 之后每次高频重绘（快速移动鼠标触发 hover 重绘）都会闪。
 static FRAME_TICK: AtomicU32 = AtomicU32::new(0);
 static REVEALED: AtomicBool = AtomicBool::new(false);
+/// 开机自启（--autostart）启动时不显示主窗口，静默驻留托盘
+static START_HIDDEN: AtomicBool = AtomicBool::new(false);
 
 /// 每帧 update 开头调用：返回 true 表示需要立即再刷一帧；第 3 帧起放行显示
 pub fn startup_tick() -> bool {
     if REVEALED.load(Ordering::Acquire) {
         return false;
     }
-    match FRAME_TICK.fetch_add(1, Ordering::Relaxed) {
+    let tick = FRAME_TICK.fetch_add(1, Ordering::Relaxed);
+    match tick {
         // 第 1、2 帧：窗口保持隐藏，先让完整画面交换上屏，并立刻排下一帧
         0 | 1 => true,
         // 第 3 帧：前面提交的画面已在窗口表面里，此时再显示，出现的即是完整界面
         _ => {
             REVEALED.store(true, Ordering::Release);
-            MENU_OWNER.with(|m| {
-                if let Some(hwnd) = *m.borrow() {
-                    unsafe {
-                        const SW_SHOW: i32 = 5;
-                        ShowWindow(hwnd, SW_SHOW);
-                        SetForegroundWindow(hwnd);
-                    }
+            if START_HIDDEN.load(Ordering::Acquire) {
+                // 开机自启：保持隐藏，仅驻留系统托盘。除通知 winit 同步可见性外，
+                // 还需直接隐藏窗口——首帧渲染后 eframe 会调用一次 set_visible(true)，这里兜底压住。
+                if let Some(c) = CTX.get() {
+                    c.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(false));
                 }
-            });
+                MENU_OWNER.with(|m| {
+                    if let Some(hwnd) = *m.borrow() {
+                        unsafe {
+                            const SW_HIDE: i32 = 0;
+                            ShowWindow(hwnd, SW_HIDE);
+                        }
+                    }
+                });
+            } else {
+                MENU_OWNER.with(|m| {
+                    if let Some(hwnd) = *m.borrow() {
+                        unsafe {
+                            const SW_SHOW: i32 = 5;
+                            ShowWindow(hwnd, SW_SHOW);
+                            SetForegroundWindow(hwnd);
+                        }
+                    }
+                });
+            }
             false
         }
     }
@@ -226,7 +245,8 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 /// 在 App 创建后调用一次：安装系统菜单「退出」项并常驻托盘图标。
-pub fn init(hwnd: HWND, ctx: eframe::egui::Context) {
+pub fn init(hwnd: HWND, ctx: eframe::egui::Context, start_hidden: bool) {
+    START_HIDDEN.store(start_hidden, Ordering::Release);
     // 0) 关闭本窗口的 DWM 显示过渡动画：配合下方的启动显示闸门，窗口一出现就是最终画面
     unsafe {
         const DWMWA_TRANSITIONS_FORCEDISABLED: u32 = 3;
@@ -427,6 +447,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: usize, lparam: 
     if msg == WM_ERASEBKGND {
         return 1;
     }
+    // 启动显示闸门：首帧画面尚未提交到屏幕前，压住 eframe 提前发起的显示请求（见 startup_tick 注释）
     // 启动显示闸门：首帧画面尚未提交到屏幕前，压住 eframe 提前发起的显示请求（见 startup_tick 注释）
     if msg == WM_SHOWWINDOW && wparam != 0 && !REVEALED.load(Ordering::Acquire) {
         const SW_HIDE: i32 = 0;

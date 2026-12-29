@@ -115,7 +115,8 @@ fn d_retry() -> usize {
 }
 
 /// 单次下载的运行参数（由设置页配置，下载任务创建时快照）
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DownloadOpts {
     /// 分块失败后的额外重试次数（0 = 不重试）
     pub retry_count: u32,
@@ -186,6 +187,9 @@ pub struct Settings {
     /// 启动 / 窗口不在前台时检测剪贴板里的网盘与 GitHub 链接
     #[serde(default = "d_true")]
     pub clipboard_detect: bool,
+    /// 开机自启：登录 Windows 后自动在后台启动（最小化到托盘）
+    #[serde(default)]
+    pub auto_start: bool,
     /// 任务卸载：开启后由本应用用任务队列（winget / 备选卸载命令）执行卸载；
     /// 默认关闭，关闭时交给 Windows 系统卸载程序处理
     #[serde(default)]
@@ -233,6 +237,7 @@ impl Default for Settings {
             speed_limit_mbps: 0,
             keep_awake: false,
             clipboard_detect: true,
+            auto_start: false,
             task_uninstall: false,
             sync_kind: "folder".into(),
             sync_folder: String::new(),

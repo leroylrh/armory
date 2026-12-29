@@ -5,14 +5,15 @@
 //!
 //! 该模块不依赖 Android API，宿主机上可用 `cargo run -p armory-android --example preview` 预览。
 
-use armory_core::{download, komi, util, yunx};
+use armory_core::{download, drive, komi, util, video, yunx};
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, Layout, Align, Margin, RichText, Stroke, Vec2};
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// 内嵌中文字体（Noto Sans SC Regular，SIL OFL 1.1）
 const FONT_SC: &[u8] = include_bytes!("../assets/NotoSansSC-Regular.otf");
@@ -51,6 +52,129 @@ enum TaskResult {
         install: Option<Result<(), String>>,
     },
     Failed(String),
+    /// 上次退出时未完成、重启后恢复的任务；点击「继续」按 resume 重新发起
+    Paused(String),
+}
+
+impl TaskResult {
+    fn clone_state(&self) -> SavedState {
+        match self {
+            TaskResult::Running => SavedState::Running,
+            TaskResult::Done { saved, install } => SavedState::Done {
+                saved: saved.clone(),
+                install: install.clone(),
+            },
+            TaskResult::Failed(e) => SavedState::Failed(e.clone()),
+            TaskResult::Paused(msg) => SavedState::Paused(msg.clone()),
+        }
+    }
+}
+
+/// 仅反映任务状态变化的状态指纹（运行中的进度变化不触发立即落盘）
+fn tasks_status_sig(tasks: &[DownloadTask]) -> String {
+    tasks
+        .iter()
+        .map(|t| match &*t.result.lock().unwrap() {
+            TaskResult::Running => "r".to_string(),
+            TaskResult::Done { .. } => "d".to_string(),
+            TaskResult::Failed(_) => "f".to_string(),
+            TaskResult::Paused(_) => "p".to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// 网盘条目持久化结构（核心 `drive::Entry` 不直接带 serde）
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct StoredEntry {
+    pub id: String,
+    pub parent: String,
+    pub name: String,
+    pub size: u64,
+    pub is_dir: bool,
+    pub token: String,
+    pub mtime: i64,
+}
+
+impl StoredEntry {
+    pub fn from_entry(e: &drive::Entry) -> Self {
+        Self {
+            id: e.id.clone(),
+            parent: e.parent.clone(),
+            name: e.name.clone(),
+            size: e.size,
+            is_dir: e.is_dir,
+            token: e.token.clone(),
+            mtime: e.mtime,
+        }
+    }
+    pub fn to_entry(&self) -> drive::Entry {
+        drive::Entry {
+            id: self.id.clone(),
+            parent: self.parent.clone(),
+            name: self.name.clone(),
+            size: self.size,
+            is_dir: self.is_dir,
+            token: self.token.clone(),
+            mtime: self.mtime,
+        }
+    }
+}
+
+/// 可持久化 / 可重新发起的下载任务来源（用于重启后「继续」）
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) enum TaskResume {
+    Asset {
+        name: String,
+        url: String,
+        meta: Option<(String, String, String)>,
+    },
+    Update {
+        name: String,
+        url: String,
+    },
+    Direct {
+        url: String,
+        name: String,
+    },
+    Video {
+        url: String,
+        file_name: String,
+        quality: String,
+        headers: Vec<(String, String)>,
+        is_hls: bool,
+        title: String,
+    },
+    Drive {
+        platform: yunx::Platform,
+        entry: StoredEntry,
+    },
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+enum SavedState {
+    Running,
+    Done {
+        saved: Result<String, String>,
+        install: Option<Result<(), String>>,
+    },
+    Failed(String),
+    Paused(String),
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct TaskRecord {
+    label: String,
+    dest: String,
+    done: u64,
+    total: u64,
+    state: SavedState,
+    resume: Option<TaskResume>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct JobsFile {
+    jobs: Vec<TaskRecord>,
 }
 
 /// 顶部工作区页签：对应桌面端「本机软件 / Komi Store / YunX 下载」，另在底部追加「设置」
@@ -256,6 +380,7 @@ struct DownloadTask {
     prog: Arc<download::DlProgress>,
     cancel: Arc<AtomicBool>,
     result: Arc<Mutex<TaskResult>>,
+    resume: Option<TaskResume>,
 }
 
 impl DownloadTask {
@@ -314,6 +439,10 @@ pub struct ArmoryApp {
     notif_was_running: bool,
     /// 触摸滑动惯性（Android 帧率低时 egui 自带 kinetic 采样不到速度，这里自追踪速度并注入惯性滚动）
     fling: TouchFling,
+    /// 任务记录上次写入磁盘时的状态指纹
+    jobs_sig: String,
+    jobs_dirty: bool,
+    last_jobs_persist: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -328,6 +457,49 @@ struct TouchFling {
     samples: u32,
 }
 
+fn jobs_store_path() -> PathBuf {
+    util::appdata_dir().join("jobs.json")
+}
+
+/// 启动时恢复上次会话的任务记录：已完成 / 失败 / 取消 / 已暂停原样保留；
+/// 上次退出时仍在进行中的任务恢复为「已暂停」（保留可继续的来源，点击「继续」重新发起）
+fn load_restored_tasks() -> (Vec<DownloadTask>, u64) {
+    let Ok(text) = std::fs::read_to_string(jobs_store_path()) else {
+        return (Vec::new(), 1);
+    };
+    let Ok(file) = serde_json::from_str::<JobsFile>(&text) else {
+        return (Vec::new(), 1);
+    };
+    let mut tasks = Vec::new();
+    let mut next_id = 1u64;
+    for rec in file.jobs {
+        let id = next_id;
+        next_id += 1;
+        let (result, resume) = match rec.state {
+            SavedState::Running => {
+                if rec.resume.is_some() {
+                    (TaskResult::Paused("上次退出时未完成，点击「继续」恢复".into()), rec.resume)
+                } else {
+                    (TaskResult::Failed("上次退出时任务中断".into()), None)
+                }
+            }
+            SavedState::Done { saved, install } => (TaskResult::Done { saved, install }, None),
+            SavedState::Failed(e) => (TaskResult::Failed(e), None),
+            SavedState::Paused(msg) => (TaskResult::Paused(msg), rec.resume),
+        };
+        tasks.push(DownloadTask {
+            id,
+            label: rec.label,
+            dest: PathBuf::from(rec.dest),
+            prog: download::DlProgress::new(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            result: Arc::new(Mutex::new(result)),
+            resume,
+        });
+    }
+    (tasks, next_id)
+}
+
 impl ArmoryApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let ctx = &cc.egui_ctx;
@@ -339,10 +511,11 @@ impl ArmoryApp {
         // 跟随系统字体缩放（Android sp 层级，限制在 1.0–1.3 以保证窄屏仍可用）
         let font_scale = crate::system_font_scale().clamp(1.0, 1.3);
         ctx.set_zoom_factor(font_scale);
+        let (tasks, next_id) = load_restored_tasks();
         Self {
             yunx: crate::yunx::YunxUi::new(initial),
-            tasks: Vec::new(),
-            next_id: 1,
+            tasks,
+            next_id,
             pending_auto_parse,
             last_share_poll: None,
             tab: MainTab::Yunx,
@@ -368,7 +541,102 @@ impl ArmoryApp {
             notif_active: false,
             notif_was_running: false,
             fling: TouchFling::default(),
+            jobs_sig: String::new(),
+            jobs_dirty: false,
+            last_jobs_persist: None,
         }
+    }
+
+    /// 把当前任务队列写入 jobs.json（原子替换避免写一半损坏）
+    fn persist_tasks(&self) {
+        let mut records = Vec::with_capacity(self.tasks.len());
+        for t in &self.tasks {
+            let st = t.result.lock().unwrap().clone_state();
+            let (done, total) = (t.prog.done.load(Ordering::Relaxed), t.prog.total.load(Ordering::Relaxed));
+            records.push(TaskRecord {
+                label: t.label.clone(),
+                dest: t.dest.to_string_lossy().to_string(),
+                done,
+                total,
+                state: st,
+                resume: t.resume.clone(),
+            });
+        }
+        let dir = util::appdata_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("jobs.json");
+        let tmp = dir.join("jobs.json.tmp");
+        if let Ok(text) = serde_json::to_string(&JobsFile { jobs: records }) {
+            if std::fs::write(&tmp, text).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
+    }
+
+    /// 只在任务状态变化或运行中每 2 秒落盘，避免每帧写文件
+    fn persist_tasks_if_needed(&mut self) {
+        let sig = tasks_status_sig(&self.tasks);
+        let running = self.tasks.iter().any(|t| t.is_running());
+        let due = self
+            .last_jobs_persist
+            .map(|t| t.elapsed() >= Duration::from_secs(2))
+            .unwrap_or(true);
+        let empty_and_clean = self.tasks.is_empty() && sig == self.jobs_sig;
+        if sig != self.jobs_sig || self.jobs_dirty || (running && due) {
+            if !self.tasks.is_empty() {
+                self.persist_tasks();
+            }
+            if self.tasks.is_empty() && !empty_and_clean {
+                let _ = std::fs::remove_file(jobs_store_path());
+            }
+            self.jobs_sig = sig;
+            self.jobs_dirty = false;
+            self.last_jobs_persist = Some(Instant::now());
+        }
+    }
+
+    /// 按持久化的来源重新发起暂停任务
+    fn resume_task(&mut self, ctx: &egui::Context, resume: TaskResume) {
+        match resume {
+            TaskResume::Asset { name, url, meta } => self.start_asset_download(ctx, name, url, meta),
+            TaskResume::Update { name, url } => self.start_update_install(ctx, name, url),
+            TaskResume::Direct { url, name } => {
+                let job = self.yunx.direct_download(&url, &name);
+                self.submit_yunx_job(ctx, job);
+            }
+            TaskResume::Video {
+                url,
+                file_name,
+                quality,
+                headers,
+                is_hls,
+                title,
+            } => {
+                let media = video::VideoMedia {
+                    url,
+                    kind: video::MediaKind::Video,
+                    file_name,
+                    size: 0,
+                    quality,
+                    headers,
+                    is_hls,
+                };
+                let job = self.yunx.video_download(media, &title);
+                self.submit_yunx_job(ctx, job);
+            }
+            TaskResume::Drive { platform, entry } => {
+                let e = entry.to_entry();
+                let jobs = self.yunx.drive_entry_downloads(platform, &[e]);
+                if let Some(job) = jobs.into_iter().next() {
+                    self.submit_yunx_job(ctx, job);
+                }
+            }
+        }
+    }
+
+    fn submit_yunx_job(&mut self, ctx: &egui::Context, job: crate::yunx::YunxDownload) {
+        let crate::yunx::YunxDownload { label, dest, run, resume } = job;
+        self.spawn_download(ctx, label, dest, None, resume, run);
     }
 
     /// 追踪手指速度：抬起后若 egui 自身未采样到速度（帧率低/事件合并），注入平滑惯性滚动。
@@ -563,7 +831,11 @@ impl ArmoryApp {
         self.settings.notice = "已开始下载新版安装包，可在任务日志查看进度".into();
         // record 使用哨兵 full_name：下载完成后调起系统安装器，但不写入 Komi「已安装」
         let meta = Some(("__app_update__".to_string(), "藏器".to_string(), String::new()));
-        self.spawn_download(ctx, label, dest, meta, move |prog, cancel| {
+        let resume = Some(TaskResume::Update {
+            name: name.clone(),
+            url: url.clone(),
+        });
+        self.spawn_download(ctx, label, dest, meta, resume, move |prog, cancel| {
             let (opts, threads, mirrors) = crate::settings::download_profile();
             let agent = download::new_agent();
             let cands = download::candidates_for(&url, &mirrors);
@@ -633,6 +905,7 @@ impl ArmoryApp {
                 let has_final = self.tasks.iter().any(|t| match &*t.result.lock().unwrap() {
                     TaskResult::Done { .. } => true,
                     TaskResult::Failed(e) => !(e.contains("取消")),
+                    TaskResult::Paused(_) => true,
                     TaskResult::Running => false,
                 });
                 if !has_final {
@@ -681,6 +954,7 @@ impl ArmoryApp {
         label: String,
         dest: PathBuf,
         record: Option<(String, String, String)>,
+        resume: Option<TaskResume>,
         run: F,
     ) where
         F: FnOnce(&Arc<download::DlProgress>, &Arc<AtomicBool>) -> Result<(), String> + Send + 'static,
@@ -709,7 +983,9 @@ impl ArmoryApp {
             prog: prog.clone(),
             cancel: cancel.clone(),
             result: result.clone(),
+            resume,
         });
+        self.jobs_dirty = true;
         ctx.request_repaint();
         let keep_awake = crate::settings::active().keep_awake;
         std::thread::spawn(move || {
@@ -808,7 +1084,12 @@ impl ArmoryApp {
         let dest = dir.join(safe_file_name(&name));
         let label = format!("Komi · {}", name);
         let dest_t = dest.clone();
-        self.spawn_download(ctx, label, dest, meta, move |prog, cancel| {
+        let resume = Some(TaskResume::Asset {
+            name: name.clone(),
+            url: url.clone(),
+            meta: meta.clone(),
+        });
+        self.spawn_download(ctx, label, dest, meta, resume, move |prog, cancel| {
             let (opts, threads, mirrors) = crate::settings::download_profile();
             let agent = download::new_agent();
             let cands = download::candidates_for(&url, &mirrors);
@@ -1550,6 +1831,7 @@ impl eframe::App for ArmoryApp {
 
         let mut want_cancel: Option<u64> = None;
         let mut want_remove: Option<u64> = None;
+        let mut want_resume: Option<u64> = None;
         let mut want_tab: Option<MainTab> = None;
         let mut settings_ev = crate::settings::SettingsEvent::None;
         let mut store_actions: Vec<StoreAction> = Vec::new();
@@ -1715,6 +1997,7 @@ impl eframe::App for ArmoryApp {
                                     &mut self.jobs_open,
                                     &mut want_cancel,
                                     &mut want_remove,
+                                    &mut want_resume,
                                     (h - 28.0 - 40.0).max(80.0),
                                 );
                             });
@@ -1749,6 +2032,7 @@ impl eframe::App for ArmoryApp {
                             &mut self.jobs_open,
                             &mut want_cancel,
                             &mut want_remove,
+                            &mut want_resume,
                             (sheet_h - 22.0 - 36.0).max(60.0),
                         );
                     });
@@ -1878,8 +2162,7 @@ impl eframe::App for ArmoryApp {
         for act in yunx_actions {
             match act {
                 crate::yunx::YunxAction::Submit(job) => {
-                    let crate::yunx::YunxDownload { label, dest, run } = job;
-                    self.spawn_download(ctx, label, dest, None, run);
+                    self.submit_yunx_job(ctx, job);
                 }
                 crate::yunx::YunxAction::OpenUrl(u) => {
                     if let Err(e) = crate::open_url(&u) {
@@ -1891,11 +2174,23 @@ impl eframe::App for ArmoryApp {
         if let Some(id) = want_cancel {
             if let Some(t) = self.tasks.iter().find(|t| t.id == id) {
                 t.cancel.store(true, Ordering::Relaxed);
+                self.jobs_dirty = true;
             }
         }
         if let Some(id) = want_remove {
             self.tasks.retain(|t| t.id != id);
+            self.jobs_dirty = true;
         }
+        if let Some(id) = want_resume {
+            if let Some(pos) = self.tasks.iter().position(|t| t.id == id) {
+                if let Some(resume) = self.tasks[pos].resume.clone() {
+                    self.tasks.remove(pos);
+                    self.jobs_dirty = true;
+                    self.resume_task(ctx, resume);
+                }
+            }
+        }
+        self.persist_tasks_if_needed();
 
         // 有任务在跑、或 YunX 正在解析 / 登录 / 列目录时持续刷新
         let busy = self.yunx.is_busy() || self.tasks.iter().any(|t| t.is_running());
@@ -2330,6 +2625,7 @@ fn jobs_panel_ui(
     jobs_open: &mut bool,
     want_cancel: &mut Option<u64>,
     want_remove: &mut Option<u64>,
+    want_resume: &mut Option<u64>,
     max_scroll: f32,
 ) {
     let running = tasks
@@ -2360,7 +2656,7 @@ fn jobs_panel_ui(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            task_list_ui(ui, tasks, want_cancel, want_remove);
+            task_list_ui(ui, tasks, want_cancel, want_remove, want_resume);
         });
 }
 
@@ -2370,6 +2666,7 @@ fn task_list_ui(
     tasks: &[DownloadTask],
     want_cancel: &mut Option<u64>,
     want_remove: &mut Option<u64>,
+    want_resume: &mut Option<u64>,
 ) {
     ui.add_space(6.0);
     for t in tasks.iter() {
@@ -2390,6 +2687,31 @@ fn task_list_ui(
                                 .clicked()
                             {
                                 *want_cancel = Some(t.id);
+                            }
+                        }
+                        TaskResult::Paused(_) => {
+                            if t.resume.is_some()
+                                && ui
+                                    .add(
+                                        egui::Button::new(RichText::new("继续").size(12.0).color(TEXT()))
+                                            .fill(CARD())
+                                            .stroke(Stroke::new(1.0_f32, BORDER()))
+                                            .corner_radius(CornerRadius::same(8)),
+                                    )
+                                    .clicked()
+                            {
+                                *want_resume = Some(t.id);
+                            }
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new("移除").size(12.0).color(TEXT()))
+                                        .fill(CARD())
+                                        .stroke(Stroke::new(1.0_f32, BORDER()))
+                                        .corner_radius(CornerRadius::same(8)),
+                                )
+                                .clicked()
+                            {
+                                *want_remove = Some(t.id);
                             }
                         }
                         _ => {
@@ -2495,6 +2817,14 @@ fn task_list_ui(
                     ui.add(
                         egui::Label::new(
                             RichText::new(format!("失败：{}", shown)).size(12.0).color(MUTED()),
+                        )
+                        .wrap(),
+                    );
+                }
+                TaskResult::Paused(msg) => {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("已暂停 · {}", msg)).size(12.0).color(MUTED()),
                         )
                         .wrap(),
                     );

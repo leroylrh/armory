@@ -6,8 +6,8 @@
 
 use crate::ui::{
     btn_width, chip_flow_icons, flow_row, fmt_local_time, pill, progress_bar, shorten_chars, small_btn,
-    NavIcon, ACCENT, ACCENT_BG, ACCENT_TEXT, BODY, BORDER, CARD, MUTED, OK, OK_BG, SKY, SKY_BG, TEXT, TRACK,
-    WARN, WARN_BG,
+    NavIcon, StoredEntry, TaskResume, ACCENT, ACCENT_BG, ACCENT_TEXT, BODY, BORDER, CARD, MUTED, OK, OK_BG, SKY, SKY_BG,
+    TEXT, TRACK, WARN, WARN_BG,
 };
 use armory_core::{download, drive, model, util, video, weblogin, yunx};
 use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Margin, RichText, Stroke};
@@ -20,6 +20,71 @@ use std::time::{Duration, Instant};
 
 /// 与桌面端保持一致：手动 Cookie / 手动凭证入口暂时隐藏（代码保留，便于后续恢复）
 const SHOW_MANUAL_CRED_ENTRY: bool = false;
+
+/// 云盘 / 视频平台全彩 Logo（64×64 RGBA，与桌面端共用）
+const PAN_LOGO_QUARK: &[u8] = include_bytes!("../../../assets/pan_logo_quark.rgba");
+const PAN_LOGO_UC: &[u8] = include_bytes!("../../../assets/pan_logo_uc.rgba");
+const PAN_LOGO_BAIDU: &[u8] = include_bytes!("../../../assets/pan_logo_baidu.rgba");
+const PAN_LOGO_123: &[u8] = include_bytes!("../../../assets/pan_logo_123.rgba");
+const PAN_LOGO_115: &[u8] = include_bytes!("../../../assets/pan_logo_115.rgba");
+const PAN_LOGO_XUNLEI: &[u8] = include_bytes!("../../../assets/pan_logo_xunlei.rgba");
+const PAN_LOGO_139: &[u8] = include_bytes!("../../../assets/pan_logo_139.rgba");
+const PAN_LOGO_LANZOU: &[u8] = include_bytes!("../../../assets/pan_logo_lanzou.rgba");
+const PAN_LOGO_GUANGYA: &[u8] = include_bytes!("../../../assets/pan_logo_guangya.rgba");
+const PAN_LOGO_ALIYUN: &[u8] = include_bytes!("../../../assets/pan_logo_aliyun.rgba");
+const PAN_LOGO_TIANYI: &[u8] = include_bytes!("../../../assets/pan_logo_tianyi.rgba");
+const PAN_LOGO_CHENGTONG: &[u8] = include_bytes!("../../../assets/pan_logo_chengtong.rgba");
+const PAN_LOGO_WEBDAV: &[u8] = include_bytes!("../../../assets/pan_logo_webdav.rgba");
+const VIDEO_LOGO_BILIBILI: &[u8] = include_bytes!("../../../assets/video_logo_bilibili.rgba");
+const VIDEO_LOGO_XHS: &[u8] = include_bytes!("../../../assets/video_logo_xhs.rgba");
+const VIDEO_LOGO_PIXIV: &[u8] = include_bytes!("../../../assets/video_logo_pixiv.rgba");
+
+fn platform_logo_bytes(key: &str) -> Option<&'static [u8]> {
+    Some(match key {
+        "quark" => PAN_LOGO_QUARK,
+        "uc" => PAN_LOGO_UC,
+        "baidu" => PAN_LOGO_BAIDU,
+        "123" => PAN_LOGO_123,
+        "115" => PAN_LOGO_115,
+        "xunlei" => PAN_LOGO_XUNLEI,
+        "139" => PAN_LOGO_139,
+        "lanzou" => PAN_LOGO_LANZOU,
+        "guangya" => PAN_LOGO_GUANGYA,
+        "aliyun" => PAN_LOGO_ALIYUN,
+        "tianyi" => PAN_LOGO_TIANYI,
+        "chengtong" => PAN_LOGO_CHENGTONG,
+        "webdav" => PAN_LOGO_WEBDAV,
+        "bilibili" => VIDEO_LOGO_BILIBILI,
+        "xhs" => VIDEO_LOGO_XHS,
+        "pixiv" => VIDEO_LOGO_PIXIV,
+        _ => return None,
+    })
+}
+
+/// 平台图标：全彩 Logo（64×64）；无资源时回退文字徽标
+fn platform_logo(ui: &mut egui::Ui, key: &str, label: &str, size: f32) {
+    let Some(raw) = platform_logo_bytes(key) else {
+        crate::ui::letter_chip(ui, label, size);
+        return;
+    };
+    let tex_id = egui::Id::new(("armory_plat_logo", key));
+    let tex = ui.ctx().data(|d| d.get_temp::<egui::TextureHandle>(tex_id));
+    let tex = tex.unwrap_or_else(|| {
+        let img = egui::ColorImage::from_rgba_unmultiplied([64, 64], raw);
+        let t = ui
+            .ctx()
+            .load_texture(format!("plat_logo_{}", key), img, egui::TextureOptions::LINEAR);
+        ui.ctx().data_mut(|d| d.insert_temp(tex_id, t.clone()));
+        t
+    });
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::hover());
+    ui.painter().image(
+        tex.id(),
+        rect,
+        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        Color32::WHITE,
+    );
+}
 
 /// Unix 秒 → 「YYYY-MM-DD HH:MM」（UTC+8）；<=0 显示旧版本迁移文案（与桌面端一致）
 fn fmt_pan_time(ts: i64) -> String {
@@ -67,6 +132,8 @@ pub(crate) struct YunxDownload {
     pub label: String,
     pub dest: PathBuf,
     pub run: Box<dyn FnOnce(&Arc<download::DlProgress>, &Arc<AtomicBool>) -> Result<(), String> + Send>,
+    /// 可持久化 / 可重启后继续的来源（无法重建的分享临时令牌为 None）
+    pub resume: Option<TaskResume>,
 }
 
 pub(crate) enum YunxAction {
@@ -928,7 +995,19 @@ impl YunxUi {
         std::thread::spawn(move || {
             let mut out = Vec::new();
             for (key, id, pl, cred) in targets {
-                let info = drive::account_info(pl, &cred);
+                let mut info = drive::account_info(pl, &cred);
+                // 首次登录成功但容量暂缺时短退避重试（对齐主线 v1.23.1）
+                if info.valid == Some(true) && info.total.unwrap_or(0) == 0 && drive::supports_quota_info(pl) {
+                    std::thread::sleep(Duration::from_millis(1200));
+                    let again = drive::account_info(pl, &cred);
+                    if again.used.is_some() || again.total.unwrap_or(0) > 0 {
+                        info = drive::AccountInfo {
+                            nickname: if again.nickname.is_empty() { info.nickname } else { again.nickname },
+                            account: if again.account.is_empty() { info.account } else { again.account },
+                            ..again
+                        };
+                    }
+                }
                 out.push((key, id, info));
             }
             let _ = tx.send(Bg::PanInfo(out));
@@ -1468,10 +1547,7 @@ impl YunxUi {
                     progress_bar(ui, frac, bw);
                     let _ = bar_color;
                 }
-                if !active && self.up_queue.is_empty() {
-                    ui.label(RichText::new("提示：可直接将本地文件拖入窗口，上传到当前文件夹").size(11.0).color(MUTED()));
-                }
-            });
+                });
         if cancel {
             if let Some(c) = &self.up_cancel {
                 c.store(true, Ordering::Relaxed);
@@ -1642,11 +1718,13 @@ impl YunxUi {
     fn spec_download(
         dest: PathBuf,
         label: String,
+        resume: Option<TaskResume>,
         fetch: impl FnOnce() -> Result<drive::DlSpec, String> + Send + 'static,
     ) -> YunxDownload {
         YunxDownload {
             label,
             dest: dest.clone(),
+            resume,
             run: Box::new(move |prog, cancel| {
                 let spec = fetch()?;
                 let (opts, threads, mirrors) = crate::settings::download_profile();
@@ -1657,7 +1735,7 @@ impl YunxUi {
         }
     }
 
-    fn direct_download(&self, url: &str, name: &str) -> YunxDownload {
+    pub(crate) fn direct_download(&self, url: &str, name: &str) -> YunxDownload {
         let name = if name.trim().is_empty() {
             let raw = url
                 .split(&['?', '#'][..])
@@ -1676,9 +1754,14 @@ impl YunxUi {
         let dest = dir.join(crate::ui::safe_file_name(&name));
         let label = name.clone();
         let url = url.to_string();
+        let resume = Some(TaskResume::Direct {
+            url: url.clone(),
+            name: name.clone(),
+        });
         YunxDownload {
             label,
             dest: dest.clone(),
+            resume,
             run: Box::new(move |prog, cancel| {
                 let (opts, threads, mirrors) = crate::settings::download_profile();
                 let agent = download::new_agent();
@@ -1688,7 +1771,7 @@ impl YunxUi {
         }
     }
 
-    fn video_download(&self, media: video::VideoMedia, title: &str) -> YunxDownload {
+    pub(crate) fn video_download(&self, media: video::VideoMedia, title: &str) -> YunxDownload {
         let dir = util::download_root().join("Video");
         let _ = std::fs::create_dir_all(&dir);
         let dest = dir.join(crate::ui::safe_file_name(&media.file_name));
@@ -1697,9 +1780,18 @@ impl YunxUi {
         } else {
             format!("{} · {}", title, media.quality)
         };
+        let resume = Some(TaskResume::Video {
+            url: media.url.clone(),
+            file_name: media.file_name.clone(),
+            quality: media.quality.clone(),
+            headers: media.headers.clone(),
+            is_hls: media.is_hls,
+            title: title.to_string(),
+        });
         YunxDownload {
             label,
             dest: dest.clone(),
+            resume,
             run: Box::new(move |prog, cancel| {
                 let (opts, threads, mirrors) = crate::settings::download_profile();
                 if media.is_hls {
@@ -1720,7 +1812,7 @@ impl YunxUi {
     }
 
     /// 网盘条目下载：文件取直链；文件夹递归遍历后逐个下载（保留相对目录名）
-    fn drive_entry_downloads(&self, platform: yunx::Platform, entries: &[drive::Entry]) -> Vec<YunxDownload> {
+    pub(crate) fn drive_entry_downloads(&self, platform: yunx::Platform, entries: &[drive::Entry]) -> Vec<YunxDownload> {
         let mut out = Vec::new();
         for e in entries {
             if e.is_dir {
@@ -1732,13 +1824,31 @@ impl YunxUi {
                     let dest = Self::cloud_dest(&flat);
                     let label = format!("{} · {}", f.name, util::fmt_bytes(f.size));
                     let f2 = f.clone();
-                    out.push(Self::spec_download(dest, label, move || drive::drive_download(platform, &f2)));
+                    let stored = StoredEntry::from_entry(&f2);
+                    out.push(Self::spec_download(
+                        dest,
+                        label,
+                        Some(TaskResume::Drive {
+                            platform,
+                            entry: stored,
+                        }),
+                        move || drive::drive_download(platform, &f2),
+                    ));
                 }
             } else {
                 let dest = Self::cloud_dest(&e.name);
                 let label = format!("{} · {}", e.name, util::fmt_bytes(e.size));
                 let f = e.clone();
-                out.push(Self::spec_download(dest, label, move || drive::drive_download(platform, &f)));
+                let stored = StoredEntry::from_entry(&f);
+                out.push(Self::spec_download(
+                    dest,
+                    label,
+                    Some(TaskResume::Drive {
+                        platform,
+                        entry: stored,
+                    }),
+                    move || drive::drive_download(platform, &f),
+                ));
             }
         }
         out
@@ -1764,7 +1874,7 @@ impl YunxUi {
                             let label = format!("{} · {}", f.name, util::fmt_bytes(f.size));
                             let c2 = cx.clone();
                             let f2 = f.clone();
-                            out.push(Self::spec_download(dest, label, move || drive::share_download(&c2, &f2)));
+                            out.push(Self::spec_download(dest, label, None, move || drive::share_download(&c2, &f2)));
                         }
                     }
                 }
@@ -1773,7 +1883,7 @@ impl YunxUi {
                 let label = format!("{} · {}", e.name, util::fmt_bytes(e.size));
                 let c = shctx.clone();
                 let f = e.clone();
-                out.push(Self::spec_download(dest, label, move || drive::share_download(&c, &f)));
+                out.push(Self::spec_download(dest, label, None, move || drive::share_download(&c, &f)));
             }
         }
         out
@@ -2496,7 +2606,8 @@ impl YunxUi {
         let mut cancel = false;
 
         let active_key: Option<&'static str> = self.pan_web.as_ref().map(|w| w.key);
-        let plats = self.plats.clone();
+        let mut plats = self.plats.clone();
+        plats.sort_by_key(|p| if self.login.logged_in(p.key) { 0 } else { 1 });
         let video_plats = yunx::video_account_platforms();
         let video_logged_n = self.login.logged_count(&video_plats);
         let video_total = video_plats.len();
@@ -2538,7 +2649,7 @@ impl YunxUi {
                     let ainvalid = ainfo.as_ref().and_then(|i| i.valid) == Some(false);
                     card_stroke(ui, ainvalid, false, |ui| {
                         ui.horizontal_wrapped(|ui| {
-                            crate::ui::letter_chip(ui, p.label, 34.0);
+                            platform_logo(ui, key, p.label, 34.0);
                             ui.label(RichText::new(p.label).size(14.0).strong().color(TEXT()));
                             pill(ui, "已登录", OK_BG(), OK());
                             if is_primary {
@@ -2621,7 +2732,7 @@ impl YunxUi {
             }
             card_stroke(ui, invalid, editing || web_active, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    crate::ui::letter_chip(ui, p.label, 34.0);
+                    platform_logo(ui, key, p.label, 34.0);
                     ui.label(RichText::new(p.label).size(14.0).strong().color(TEXT()));
                     if logged && accounts.len() > 1 {
                         pill(ui, &format!("{} 个账号", accounts.len()), ACCENT_BG(), ACCENT());
