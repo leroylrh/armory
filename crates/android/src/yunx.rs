@@ -5,8 +5,9 @@
 //! 只把桌面端的横向排布改为竖屏自适应（按钮行自动换行，弹窗宽度随屏宽收窄）。
 
 use crate::ui::{
-    btn_width, chip_flow, flow_row, fmt_local_time, pill, progress_bar, shorten_chars, small_btn, ACCENT,
-    ACCENT_BG, ACCENT_TEXT, BODY, BORDER, CARD, MUTED, OK, OK_BG, SKY, SKY_BG, TEXT, TRACK, WARN, WARN_BG,
+    btn_width, chip_flow, chip_flow_icons, flow_row, fmt_local_time, pill, progress_bar, shorten_chars, sidebar_item_icon,
+    small_btn, NavIcon, ACCENT, ACCENT_BG, ACCENT_TEXT, BODY, BORDER, CARD, MUTED, OK, OK_BG, SKY, SKY_BG, TEXT, TRACK,
+    WARN, WARN_BG,
 };
 use armory_core::{download, drive, model, util, video, weblogin, yunx};
 use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Margin, RichText, Stroke};
@@ -1784,10 +1785,10 @@ impl YunxUi {
                                     self.login.logged_count(&self.plats),
                                     self.plats.len()
                                 );
-                                if crate::ui::sidebar_item(ui, "解析下载", self.tab == 0) {
+                                if crate::ui::sidebar_item_icon(ui, NavIcon::Download, "解析下载", self.tab == 0) {
                                     new_tab = Some(0);
                                 }
-                                if crate::ui::sidebar_item(ui, &acc_label, self.tab == 1) {
+                                if crate::ui::sidebar_item_icon(ui, NavIcon::Account, &acc_label, self.tab == 1) {
                                     new_tab = Some(1);
                                 }
                             });
@@ -1805,10 +1806,10 @@ impl YunxUi {
             });
         } else {
             let items = vec![
-                (format!("解析下载 · 收藏 {}", self.favs.len()), self.tab == 0),
-                (format!("账号 · {}", login_pill), self.tab == 1),
+                (format!("解析下载 · 收藏 {}", self.favs.len()), NavIcon::Download, self.tab == 0),
+                (format!("账号 · {}", login_pill), NavIcon::Account, self.tab == 1),
             ];
-            if let Some(i) = chip_flow(ui, &items, avail) {
+            if let Some(i) = chip_flow_icons(ui, &items, avail) {
                 let t = i as u8;
                 if t == 0 && matches!(self.stage, Stage::Drive(_)) {
                     self.yunx_leave_drive();
