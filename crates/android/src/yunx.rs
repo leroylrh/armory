@@ -2738,25 +2738,34 @@ impl YunxUi {
                 continue;
             }
             card_stroke(ui, invalid, editing || web_active, |ui| {
-                // 未登录卡片两行：第一行图标 + 平台 + 右侧「去登录」，第二行说明文字
+                // 未登录卡片两行：第一行图标 + 平台名 + 说明，第二行「去登录」
+                let desc = if *is_video {
+                    "自动获取登录 Cookie"
+                } else if pwd_supported && web_supported {
+                    "支持账号密码或网页登录"
+                } else if web_supported {
+                    "登录后自动获取登录态"
+                } else if key == "webdav" {
+                    "填写地址与账号密码"
+                } else if pwd_supported {
+                    "使用官方账号密码登录"
+                } else if key == "chengtong" {
+                    "使用官方账号密码登录"
+                } else if key == "guangya" {
+                    "使用官方账号登录"
+                } else {
+                    "暂不支持网页登录"
+                };
                 ui.horizontal(|ui| {
                     platform_logo(ui, key, p.label, 34.0);
                     ui.label(RichText::new(p.label).size(14.0).strong().color(TEXT()));
                     if logged && accounts.len() > 1 {
                         pill(ui, &format!("{} 个账号", accounts.len()), ACCENT_BG(), ACCENT());
-                    }
-                    if !logged {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if !web_active && (web_supported || pwd_supported) {
-                                if small_btn(ui, "去登录", 1) {
-                                    web_start = Some(if other_web_active {
-                                        "__busy__".into()
-                                    } else {
-                                        key.to_string()
-                                    });
-                                }
-                            }
-                        });
+                    } else if !logged {
+                        ui.add(
+                            egui::Label::new(RichText::new(desc).size(11.5).color(MUTED()))
+                                .truncate(),
+                        );
                     }
                 });
                 if logged {
@@ -2815,30 +2824,6 @@ impl YunxUi {
                             });
                         }
                     }
-                } else {
-                    let desc = if *is_video {
-                        "点「去登录」自动获取登录 Cookie"
-                    } else if pwd_supported && web_supported {
-                        "点「去登录」：支持账号密码登录或网页登录"
-                    } else if web_supported {
-                        "点「去登录」打开官方登录页，登录后自动获取登录态"
-                    } else if key == "webdav" {
-                        "点「去登录」填写服务器地址、用户名和密码并连接保存"
-                    } else if pwd_supported {
-                        "点「去登录」使用官方账号密码登录"
-                    } else if key == "chengtong" {
-                        "点「去登录」使用官方账号密码登录"
-                    } else if key == "guangya" {
-                        "点「去登录」使用官方账号登录"
-                    } else if p.embed {
-                        "该平台暂不支持网页登录"
-                    } else {
-                        "该平台暂不支持网页登录"
-                    };
-                    ui.add(egui::Label::new(RichText::new(desc).size(11.5).color(MUTED())).wrap());
-                    if editing && self.pan_add_new {
-                        pill(ui, "将保存为「添加账号」的新账号（不影响主账号）", ACCENT_BG(), ACCENT());
-                    }
                 }
                 // 操作按钮
                 if web_active {
@@ -2860,6 +2845,14 @@ impl YunxUi {
                         }
                     }
                 } else {
+                    if editing && self.pan_add_new {
+                        pill(ui, "将保存为「添加账号」的新账号（不影响主账号）", ACCENT_BG(), ACCENT());
+                    }
+                    if web_supported || pwd_supported {
+                        if small_btn(ui, "去登录", 1) {
+                            web_start = Some(if other_web_active { "__busy__".into() } else { key.to_string() });
+                        }
+                    }
                     let mlbl = if editing {
                         "收起"
                     } else if matches!(key, "chengtong" | "guangya" | "webdav") {
