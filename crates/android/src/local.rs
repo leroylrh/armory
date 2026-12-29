@@ -585,15 +585,15 @@ impl LocalUi {
                 let _ = crate::copy_text(&e.package);
                 act = Some("copy");
             }
-            // 操作区：按钮等宽铺满整行（与桌面端卡片按钮铺满风格一致）
+            // 操作区：同行按钮统一为同一种描边样式、等宽铺满整行，避免主色/描边/纯文字混用造成割裂
             ui.add_space(2.0);
             let mut buttons: Vec<(&'static str, u8, &'static str)> = Vec::new();
             if e.installed {
-                buttons.push(("打开", 1, "打开"));
+                buttons.push(("打开", 0, "打开"));
                 buttons.push(("应用信息", 0, "应用信息"));
             }
-            buttons.push(("主页 ↗", 2, "主页 ↗"));
-            buttons.push(("GitHub ↗", 2, "GitHub ↗"));
+            buttons.push(("主页 ↗", 0, "主页 ↗"));
+            buttons.push(("GitHub ↗", 0, "GitHub ↗"));
             ui.horizontal(|ui| {
                 let gap = 4.0;
                 ui.spacing_mut().item_spacing.x = gap;
