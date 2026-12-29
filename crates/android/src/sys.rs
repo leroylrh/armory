@@ -194,6 +194,97 @@ pub fn publish_preview_uri(src: &Path, display_name: &str) -> Result<(String, St
     res.map_err(|e| format!("保存预览文件失败: {}", e))
 }
 
+/// 用系统文件管理器打开公共「下载/Armory」目录（不存在时回退到「下载」）
+pub fn open_downloads_dir() -> Result<(), String> {
+    let (vm_ptr, act) = share::target().ok_or_else(|| "未初始化 Android 环境".to_string())?;
+    let vm = unsafe { JavaVM::from_raw(vm_ptr as *mut RawJavaVM) }.map_err(|e| format!("JavaVM: {}", e))?;
+    let mut env = vm.attach_current_thread().map_err(|e| format!("attach: {}", e))?;
+    let activity = unsafe { JObject::from_raw(act as jobject) };
+    let uris = [
+        "content://com.android.externalstorage.documents/document/primary%3ADownload%2FArmory",
+        "content://com.android.externalstorage.documents/document/primary%3ADownload",
+    ];
+    let comps: [Option<(&str, &str)>; 3] = [
+        None,
+        Some(("com.google.android.documentsui", "com.android.documentsui.files.FilesActivity")),
+        Some(("com.android.documentsui", "com.android.documentsui.files.FilesActivity")),
+    ];
+    for uri in uris {
+        for comp in comps {
+            let res = open_folder_inner(&mut env, &activity, uri, comp);
+            if res.is_ok() {
+                return Ok(());
+            }
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+        }
+    }
+    Err("未找到可打开下载目录的文件管理器".into())
+}
+
+fn open_folder_inner(
+    env: &mut jni::JNIEnv<'_>,
+    activity: &JObject<'_>,
+    uri: &str,
+    component: Option<(&str, &str)>,
+) -> jni::errors::Result<()> {
+    let uri_str = env.new_string(uri)?;
+    let parsed = env
+        .call_static_method(
+            "android/net/Uri",
+            "parse",
+            "(Ljava/lang/String;)Landroid/net/Uri;",
+            &[(&uri_str).into()],
+        )?
+        .l()?;
+    let _ = env.delete_local_ref(uri_str);
+    let action = env.new_string("android.intent.action.VIEW")?;
+    let mime = env.new_string("resource/folder")?;
+    let intent = env.new_object("android/content/Intent", "()V", &[])?;
+    env.call_method(
+        &intent,
+        "setAction",
+        "(Ljava/lang/String;)Landroid/content/Intent;",
+        &[(&action).into()],
+    )?;
+    env.call_method(
+        &intent,
+        "setDataAndType",
+        "(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;",
+        &[(&parsed).into(), (&mime).into()],
+    )?;
+    env.call_method(
+        &intent,
+        "addFlags",
+        "(I)Landroid/content/Intent;",
+        &[JValue::Int(1 | 0x1000_0000)],
+    )?;
+    if let Some((pkg, cls)) = component {
+        let p = env.new_string(pkg)?;
+        let c = env.new_string(cls)?;
+        env.call_method(
+            &intent,
+            "setClassName",
+            "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
+            &[(&p).into(), (&c).into()],
+        )?;
+        let _ = env.delete_local_ref(p);
+        let _ = env.delete_local_ref(c);
+    }
+    env.call_method(
+        activity,
+        "startActivity",
+        "(Landroid/content/Intent;)V",
+        &[(&intent).into()],
+    )?;
+    let _ = env.delete_local_ref(parsed);
+    let _ = env.delete_local_ref(action);
+    let _ = env.delete_local_ref(mime);
+    let _ = env.delete_local_ref(intent);
+    Ok(())
+}
+
 /// 用系统默认程序打开 content:// URI（预览图片 / 视频 / 文档等）
 pub fn open_file_uri(uri: &str, mime: &str) -> Result<(), String> {
     let (vm_ptr, act) = share::target().ok_or_else(|| "未初始化 Android 环境".to_string())?;

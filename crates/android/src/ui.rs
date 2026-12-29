@@ -44,14 +44,21 @@ pub(crate) use crate::theme::{
 };
 
 /// 解析结果
+#[derive(Clone)]
 enum TaskResult {
     Running,
     Done {
         saved: Result<String, String>,
         /// APK 下载后调起系统安装器的结果（只有「下载并安装」的任务才有）
         install: Option<Result<(), String>>,
+        /// 完成时冻结的文件大小与平均下载速度（完成后不再变化）
+        size: u64,
+        avg_speed: f64,
+        /// 发布到系统「下载」后的 content:// URI（用于「打开」按钮）
+        uri: Option<String>,
     },
     Failed(String),
+    Cancelled,
     /// 上次退出时未完成、重启后恢复的任务；点击「继续」按 resume 重新发起
     Paused(String),
 }
@@ -60,11 +67,15 @@ impl TaskResult {
     fn clone_state(&self) -> SavedState {
         match self {
             TaskResult::Running => SavedState::Running,
-            TaskResult::Done { saved, install } => SavedState::Done {
+            TaskResult::Done { saved, install, size, avg_speed, uri } => SavedState::Done {
                 saved: saved.clone(),
                 install: install.clone(),
+                size: *size,
+                avg_speed: *avg_speed,
+                uri: uri.clone(),
             },
             TaskResult::Failed(e) => SavedState::Failed(e.clone()),
+            TaskResult::Cancelled => SavedState::Cancelled,
             TaskResult::Paused(msg) => SavedState::Paused(msg.clone()),
         }
     }
@@ -78,6 +89,7 @@ fn tasks_status_sig(tasks: &[DownloadTask]) -> String {
             TaskResult::Running => "r".to_string(),
             TaskResult::Done { .. } => "d".to_string(),
             TaskResult::Failed(_) => "f".to_string(),
+            TaskResult::Cancelled => "c".to_string(),
             TaskResult::Paused(_) => "p".to_string(),
         })
         .collect::<Vec<_>>()
@@ -157,8 +169,15 @@ enum SavedState {
     Done {
         saved: Result<String, String>,
         install: Option<Result<(), String>>,
+        #[serde(default)]
+        size: u64,
+        #[serde(default)]
+        avg_speed: f64,
+        #[serde(default)]
+        uri: Option<String>,
     },
     Failed(String),
+    Cancelled,
     Paused(String),
 }
 
@@ -485,6 +504,8 @@ struct DownloadTask {
     dest: PathBuf,
     prog: Arc<download::DlProgress>,
     cancel: Arc<AtomicBool>,
+    /// 用户点击「暂停」时为 true：下载线程收尾后把任务落到「已暂停」而不是「已取消」
+    pause: Arc<AtomicBool>,
     result: Arc<Mutex<TaskResult>>,
     resume: Option<TaskResume>,
 }
@@ -493,6 +514,21 @@ impl DownloadTask {
     fn is_running(&self) -> bool {
         matches!(*self.result.lock().unwrap(), TaskResult::Running)
     }
+}
+
+/// 任务队列面板操作用户点击收集（每帧统一在面板外执行，避免 UI 里直接改任务状态）
+#[derive(Default)]
+struct JobsActions {
+    pause: Option<u64>,
+    cancel: Option<u64>,
+    remove: Option<u64>,
+    resume: Option<u64>,
+    open: Option<u64>,
+    open_dir_task: Option<u64>,
+    open_downloads_dir: bool,
+    pause_all: bool,
+    resume_all: bool,
+    clear_done: bool,
 }
 
 pub struct ArmoryApp {
@@ -583,6 +619,9 @@ fn load_restored_tasks() -> (Vec<DownloadTask>, u64) {
     for rec in file.jobs {
         let id = next_id;
         next_id += 1;
+        let prog = download::DlProgress::new();
+        prog.done.store(rec.done, Ordering::Relaxed);
+        prog.total.store(rec.total, Ordering::Relaxed);
         let (result, resume) = match rec.state {
             SavedState::Running => {
                 if rec.resume.is_some() {
@@ -591,16 +630,21 @@ fn load_restored_tasks() -> (Vec<DownloadTask>, u64) {
                     (TaskResult::Failed("上次退出时任务中断".into()), None)
                 }
             }
-            SavedState::Done { saved, install } => (TaskResult::Done { saved, install }, None),
-            SavedState::Failed(e) => (TaskResult::Failed(e), None),
+            SavedState::Done { saved, install, size, avg_speed, uri } => {
+                let size = if size > 0 { size } else { rec.done.min(rec.total.max(rec.done)) };
+                (TaskResult::Done { saved, install, size, avg_speed, uri }, None)
+            }
+            SavedState::Failed(e) => (TaskResult::Failed(e), rec.resume),
+            SavedState::Cancelled => (TaskResult::Cancelled, rec.resume),
             SavedState::Paused(msg) => (TaskResult::Paused(msg), rec.resume),
         };
         tasks.push(DownloadTask {
             id,
             label: rec.label,
             dest: PathBuf::from(rec.dest),
-            prog: download::DlProgress::new(),
+            prog,
             cancel: Arc::new(AtomicBool::new(false)),
+            pause: Arc::new(AtomicBool::new(false)),
             result: Arc::new(Mutex::new(result)),
             resume,
         });
@@ -1014,6 +1058,7 @@ impl ArmoryApp {
                 let has_final = self.tasks.iter().any(|t| match &*t.result.lock().unwrap() {
                     TaskResult::Done { .. } => true,
                     TaskResult::Failed(e) => !(e.contains("取消")),
+                    TaskResult::Cancelled => false,
                     TaskResult::Paused(_) => true,
                     TaskResult::Running => false,
                 });
@@ -1082,6 +1127,7 @@ impl ArmoryApp {
         self.jobs_open = true;
         let prog = download::DlProgress::new();
         let cancel = Arc::new(AtomicBool::new(false));
+        let pause = Arc::new(AtomicBool::new(false));
         let result = Arc::new(Mutex::new(TaskResult::Running));
         let id = self.next_id;
         self.next_id += 1;
@@ -1091,6 +1137,7 @@ impl ArmoryApp {
             dest: dest.clone(),
             prog: prog.clone(),
             cancel: cancel.clone(),
+            pause: pause.clone(),
             result: result.clone(),
             resume,
         });
@@ -1102,54 +1149,70 @@ impl ArmoryApp {
                 crate::wakelock_acquire();
             }
             let res = run(&prog, &cancel);
-            let outcome = match res {
-                Ok(()) => {
-                    let name = dest
-                        .file_name()
-                        .map(|s| s.to_string_lossy().to_string())
-                        .unwrap_or_else(|| "download.bin".into());
-                    let published = crate::publish_to_downloads_uri(&dest, &name);
-                    let install = match (&record, &published) {
-                        (Some(_), Ok((_, uri))) => Some(crate::install_apk(uri, &name)),
-                        (Some(_), Err(_)) => None,
-                        (None, _) => None,
-                    };
-                    if published.is_ok() {
-                        let _ = std::fs::remove_file(&dest);
-                        let _ = std::fs::remove_file(format!("{}.shxmeta", dest.display()));
-                    }
-                    // 调起系统安装器成功后记入「已安装」列表（与桌面端安装记录一致）；自身更新用哨兵不写 Komi
-                    if let (Some((full, repo_name, version)), Some(Ok(()))) = (&record, &install) {
-                        if full != "__app_update__" {
-                            let mut f = komi::load();
-                            f.installed.retain(|i| !i.full_name.eq_ignore_ascii_case(full));
-                            f.installed.insert(
-                                0,
-                                komi::InstalledItem {
-                                    full_name: full.clone(),
-                                    name: repo_name.clone(),
-                                    version: version.clone(),
-                                    asset: name.clone(),
-                                    path: format!("/sdcard/Download/Armory/{}", name),
-                                    time: fmt_local_time(komi::unix_now()),
-                                },
-                            );
-                            komi::save(&f);
+            let was_paused = pause.load(Ordering::Relaxed);
+            let was_cancelled = cancel.load(Ordering::Relaxed) && !was_paused;
+            let outcome = if was_paused {
+                // 暂停保留当前来源与断点文件，点「继续」从断点续传
+                TaskResult::Paused("已暂停".into())
+            } else if was_cancelled {
+                TaskResult::Cancelled
+            } else {
+                match res {
+                    Ok(()) => {
+                        let name = dest
+                            .file_name()
+                            .map(|s| s.to_string_lossy().to_string())
+                            .unwrap_or_else(|| "download.bin".into());
+                        let size = prog.done.load(Ordering::Relaxed).max(0);
+                        let elapsed = prog.elapsed().as_secs_f64().max(0.05);
+                        let avg_speed = size as f64 / elapsed;
+                        let published = crate::publish_to_downloads_uri(&dest, &name);
+                        let uri = published.as_ref().ok().map(|(_, u)| u.clone());
+                        let install = match (&record, &uri) {
+                            (Some(_), Some(u)) => Some(crate::install_apk(u, &name)),
+                            (Some(_), None) => None,
+                            (None, _) => None,
+                        };
+                        if uri.is_some() {
+                            let _ = std::fs::remove_file(&dest);
+                            let _ = std::fs::remove_file(format!("{}.shxmeta", dest.display()));
+                        }
+                        // 调起系统安装器成功后记入「已安装」列表（与桌面端安装记录一致）；自身更新用哨兵不写 Komi
+                        if let (Some((full, repo_name, version)), Some(Ok(()))) = (&record, &install) {
+                            if full != "__app_update__" {
+                                let mut f = komi::load();
+                                f.installed.retain(|i| !i.full_name.eq_ignore_ascii_case(full));
+                                f.installed.insert(
+                                    0,
+                                    komi::InstalledItem {
+                                        full_name: full.clone(),
+                                        name: repo_name.clone(),
+                                        version: version.clone(),
+                                        asset: name.clone(),
+                                        path: format!("/sdcard/Download/Armory/{}", name),
+                                        time: fmt_local_time(komi::unix_now()),
+                                    },
+                                );
+                                komi::save(&f);
+                            }
+                        }
+                        TaskResult::Done {
+                            saved: published.map(|(label, _)| label),
+                            install,
+                            size,
+                            avg_speed,
+                            uri,
                         }
                     }
-                    TaskResult::Done {
-                        saved: published.map(|(label, _)| label),
-                        install,
-                    }
+                    Err(e) => TaskResult::Failed(e),
                 }
-                Err(e) => TaskResult::Failed(e),
             };
             if keep_awake {
                 crate::wakelock_release();
             }
             // 完成 / 失败通知：由下载线程直接发出，应用退到后台也能收到
             match &outcome {
-                TaskResult::Done { saved, install } => {
+                TaskResult::Done { saved, install, .. } => {
                     let text = match saved {
                         Ok(label) => match install {
                             Some(Err(e)) => format!("{} · 安装未完成：{}", label, shorten_chars(e, 40)),
@@ -1951,9 +2014,7 @@ impl eframe::App for ArmoryApp {
             self.handle_back(ctx);
         }
 
-        let mut want_cancel: Option<u64> = None;
-        let mut want_remove: Option<u64> = None;
-        let mut want_resume: Option<u64> = None;
+        let mut job_actions = JobsActions::default();
         let mut want_tab: Option<MainTab> = None;
         let mut settings_ev = crate::settings::SettingsEvent::None;
         let mut store_actions: Vec<StoreAction> = Vec::new();
@@ -2126,10 +2187,10 @@ impl eframe::App for ArmoryApp {
                                 jobs_panel_ui(
                                     ui,
                                     &self.tasks,
+                                    self.settings.settings.concurrency,
+                                    self.settings.settings.threads,
                                     &mut self.jobs_open,
-                                    &mut want_cancel,
-                                    &mut want_remove,
-                                    &mut want_resume,
+                                    &mut job_actions,
                                     (h - 28.0 - 40.0).max(80.0),
                                 );
                             });
@@ -2137,11 +2198,11 @@ impl eframe::App for ArmoryApp {
             } else {
                 // 窄屏底部抽屉：按任务数量给足高度（避免滚动区把任务卡片截断），上限约半屏
                 let sheet_h = if self.tasks.is_empty() {
-                    118.0
+                    172.0
                 } else {
-                    (54.0 + self.tasks.len() as f32 * 122.0)
-                        .min(430.0)
-                        .min((ctx.screen_rect().height() - top_h - 108.0).max(150.0))
+                    (162.0 + self.tasks.len() as f32 * 124.0)
+                        .min(520.0)
+                        .min((ctx.screen_rect().height() - top_h - 108.0).max(190.0))
                 };
                 egui::TopBottomPanel::bottom("jobs_panel")
                     .exact_height(sheet_h)
@@ -2161,10 +2222,10 @@ impl eframe::App for ArmoryApp {
                         jobs_panel_ui(
                             ui,
                             &self.tasks,
+                            self.settings.settings.concurrency,
+                            self.settings.settings.threads,
                             &mut self.jobs_open,
-                            &mut want_cancel,
-                            &mut want_remove,
-                            &mut want_resume,
+                            &mut job_actions,
                             (sheet_h - 22.0 - 36.0).max(60.0),
                         );
                     });
@@ -2303,17 +2364,63 @@ impl eframe::App for ArmoryApp {
                 }
             }
         }
-        if let Some(id) = want_cancel {
-            if let Some(t) = self.tasks.iter().find(|t| t.id == id) {
-                t.cancel.store(true, Ordering::Relaxed);
-                self.jobs_dirty = true;
+        if job_actions.open_downloads_dir {
+            if let Err(e) = crate::open_downloads_dir() {
+                crate::back_toast(&e);
             }
         }
-        if let Some(id) = want_remove {
+        if let Some(id) = job_actions.pause {
+            if let Some(t) = self.tasks.iter().find(|t| t.id == id) {
+                if t.is_running() {
+                    t.pause.store(true, Ordering::Relaxed);
+                    t.cancel.store(true, Ordering::Relaxed);
+                    self.jobs_dirty = true;
+                }
+            }
+        }
+        if let Some(id) = job_actions.cancel {
+            if let Some(t) = self.tasks.iter().find(|t| t.id == id) {
+                if t.is_running() {
+                    t.pause.store(false, Ordering::Relaxed);
+                    t.cancel.store(true, Ordering::Relaxed);
+                    self.jobs_dirty = true;
+                }
+            }
+        }
+        if let Some(id) = job_actions.remove {
             self.tasks.retain(|t| t.id != id);
             self.jobs_dirty = true;
         }
-        if let Some(id) = want_resume {
+        if let Some(id) = job_actions.open {
+            let target = self.tasks.iter().find(|t| t.id == id).and_then(|t| {
+                let st = t.result.lock().unwrap().clone();
+                let name = t
+                    .dest
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| t.label.clone());
+                match st {
+                    TaskResult::Done { uri, .. } => Some((uri, t.dest.clone(), name)),
+                    _ => None,
+                }
+            });
+            if let Some((uri, dest, name)) = target {
+                let res = match uri {
+                    Some(u) if !u.is_empty() => crate::open_downloaded_uri(&u, &name),
+                    _ if dest.is_file() => crate::open_preview_file(&dest, &name),
+                    _ => Err("文件已不在设备上".into()),
+                };
+                if let Err(e) = res {
+                    crate::back_toast(&e);
+                }
+            }
+        }
+        if job_actions.open_dir_task.is_some() {
+            if let Err(e) = crate::open_downloads_dir() {
+                crate::back_toast(&e);
+            }
+        }
+        if let Some(id) = job_actions.resume {
             if let Some(pos) = self.tasks.iter().position(|t| t.id == id) {
                 if let Some(resume) = self.tasks[pos].resume.clone() {
                     self.tasks.remove(pos);
@@ -2321,6 +2428,48 @@ impl eframe::App for ArmoryApp {
                     self.resume_task(ctx, resume);
                 }
             }
+        }
+        if job_actions.pause_all {
+            let mut n = 0;
+            for t in &self.tasks {
+                if t.is_running() {
+                    t.pause.store(true, Ordering::Relaxed);
+                    t.cancel.store(true, Ordering::Relaxed);
+                    n += 1;
+                }
+            }
+            if n > 0 {
+                self.jobs_dirty = true;
+                crate::back_toast(&format!("正在暂停 {} 个任务", n));
+            }
+        }
+        if job_actions.resume_all {
+            let mut ids = Vec::new();
+            let mut resumes = Vec::new();
+            for t in &self.tasks {
+                if matches!(*t.result.lock().unwrap(), TaskResult::Paused(_)) {
+                    if let Some(r) = t.resume.clone() {
+                        ids.push(t.id);
+                        resumes.push(r);
+                    }
+                }
+            }
+            if !resumes.is_empty() {
+                self.tasks.retain(|t| !ids.contains(&t.id));
+                self.jobs_dirty = true;
+                for r in resumes {
+                    self.resume_task(ctx, r);
+                }
+            }
+        }
+        if job_actions.clear_done {
+            self.tasks.retain(|t| {
+                matches!(
+                    *t.result.lock().unwrap(),
+                    TaskResult::Running | TaskResult::Paused(_)
+                )
+            });
+            self.jobs_dirty = true;
         }
         self.persist_tasks_if_needed();
 
@@ -2761,6 +2910,10 @@ pub(crate) fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
 }
 
 pub(crate) fn progress_bar(ui: &mut egui::Ui, frac: f32, width: f32) {
+    progress_bar_colored(ui, frac, width, ACCENT());
+}
+
+pub(crate) fn progress_bar_colored(ui: &mut egui::Ui, frac: f32, width: f32, color: Color32) {
     let h = 6.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, h), egui::Sense::hover());
     let painter = ui.painter();
@@ -2768,23 +2921,44 @@ pub(crate) fn progress_bar(ui: &mut egui::Ui, frac: f32, width: f32) {
     let w = rect.width() * frac.clamp(0.0, 1.0);
     if w > 0.5 {
         let r = egui::Rect::from_min_size(rect.min, Vec2::new(w, rect.height()));
-        painter.rect_filled(r, CornerRadius::same(3), ACCENT());
+        painter.rect_filled(r, CornerRadius::same(3), color);
     }
 }
 
-/// 任务队列面板内容（桌面端右侧抽屉 / 窄屏底部抽屉共用）：标题、进行中徽标、收起与空状态
+fn fmt_eta(sec: u64) -> String {
+    if sec >= 3600 {
+        format!("{}:{:02}:{:02}", sec / 3600, (sec % 3600) / 60, sec % 60)
+    } else {
+        format!("{}:{:02}", sec / 60, sec % 60)
+    }
+}
+
+/// 任务队列面板内容（桌面端右侧抽屉 / 窄屏底部抽屉共用）：标题、状态徽标、全局操作与任务列表
 fn jobs_panel_ui(
     ui: &mut egui::Ui,
     tasks: &[DownloadTask],
+    concurrency: usize,
+    threads: usize,
     jobs_open: &mut bool,
-    want_cancel: &mut Option<u64>,
-    want_remove: &mut Option<u64>,
-    want_resume: &mut Option<u64>,
+    acts: &mut JobsActions,
     max_scroll: f32,
 ) {
     let running = tasks
         .iter()
         .filter(|t| matches!(*t.result.lock().unwrap(), TaskResult::Running))
+        .count();
+    let paused = tasks
+        .iter()
+        .filter(|t| matches!(*t.result.lock().unwrap(), TaskResult::Paused(_)))
+        .count();
+    let finished = tasks
+        .iter()
+        .filter(|t| {
+            matches!(
+                *t.result.lock().unwrap(),
+                TaskResult::Done { .. } | TaskResult::Failed(_) | TaskResult::Cancelled
+            )
+        })
         .count();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
@@ -2792,200 +2966,294 @@ fn jobs_panel_ui(
         if running > 0 {
             pill(ui, &format!("{} 进行中", running), ACCENT_BG(), ACCENT());
         }
+        if paused > 0 {
+            pill(ui, &format!("{} 已暂停", paused), WARN_BG(), WARN());
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if small_btn(ui, "收起", 2) {
                 *jobs_open = false;
             }
         });
     });
-    ui.add_space(2.0);
+    ui.add_space(1.0);
+    ui.label(
+        RichText::new(format!("并发上限 {} · 下载线程 {}", concurrency, threads))
+            .size(11.0)
+            .color(MUTED()),
+    );
+    ui.add_space(4.0);
+
+    // 全局操作：打开下载目录 / 全部暂停 / 全部开始 / 清空已完成（窄屏 2×2 铺满，宽屏同排等分）
+    let avail = ui.available_width();
+    let gap = 6.0;
+    let single_row = avail >= 332.0;
+    let per_row = if single_row { 4.0 } else { 2.0 };
+    let bw = ((avail - gap * (per_row - 1.0)) / per_row).floor().max(56.0);
+    let mut draw_global = |ui: &mut egui::Ui, label: &str, enabled: bool, slot: u8| {
+        ui.add_enabled_ui(enabled, |ui| {
+            if small_btn_w(ui, label, 0, bw) {
+                match slot {
+                    0 => acts.open_downloads_dir = true,
+                    1 => acts.pause_all = true,
+                    2 => acts.resume_all = true,
+                    3 => acts.clear_done = true,
+                    _ => {}
+                }
+            }
+        });
+    };
+    if single_row {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            draw_global(ui, "打开下载目录", true, 0);
+            draw_global(ui, "全部暂停", running > 0, 1);
+            draw_global(ui, "全部开始", paused > 0, 2);
+            draw_global(ui, "清空已完成", finished > 0, 3);
+        });
+    } else {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            draw_global(ui, "打开下载目录", true, 0);
+            draw_global(ui, "清空已完成", finished > 0, 3);
+        });
+        ui.add_space(5.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            draw_global(ui, "全部暂停", running > 0, 1);
+            draw_global(ui, "全部开始", paused > 0, 2);
+        });
+    }
+    ui.add_space(6.0);
+
     if tasks.is_empty() {
-        ui.add_space(18.0);
+        ui.add_space(14.0);
         ui.label(RichText::new("暂无任务").size(12.5).color(MUTED()));
         return;
     }
+    let old_sp = ui.spacing().item_spacing;
+    ui.spacing_mut().item_spacing.y = 6.0;
     egui::ScrollArea::vertical()
         .id_salt("jobs_scroll")
-        .max_height(max_scroll)
+        .max_height(max_scroll.min(ui.available_height()).max(60.0))
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            task_list_ui(ui, tasks, want_cancel, want_remove, want_resume);
+            task_list_ui(ui, tasks, acts);
         });
+    ui.spacing_mut().item_spacing = old_sp;
 }
 
-/// 任务日志列表（底部/侧边抽屉）：显示每个下载任务的进度 / 完成状态与取消、移除按钮
-fn task_list_ui(
-    ui: &mut egui::Ui,
-    tasks: &[DownloadTask],
-    want_cancel: &mut Option<u64>,
-    want_remove: &mut Option<u64>,
-    want_resume: &mut Option<u64>,
-) {
-    ui.add_space(6.0);
+/// 任务日志列表（底部/侧边抽屉）：固定结构——① 标题 + 右上角状态 ② 进度 / 结果信息 ③ 等宽按钮撑满整行
+fn task_list_ui(ui: &mut egui::Ui, tasks: &[DownloadTask], acts: &mut JobsActions) {
     for t in tasks.iter() {
-        card(ui, |ui| {
-            let st = t.result.lock().unwrap();
+        let st = t.result.lock().unwrap().clone();
+        let (dot, badge, badge_col) = match &st {
+            TaskResult::Running => {
+                let total = t.prog.total.load(Ordering::Relaxed);
+                let pausing = t.pause.load(Ordering::Relaxed);
+                let text = if pausing {
+                    "暂停中…".to_string()
+                } else if total > 0 {
+                    format!("下载中 {}%", t.prog.percent())
+                } else {
+                    "进行中".to_string()
+                };
+                (ACCENT(), text, ACCENT())
+            }
+            TaskResult::Paused(_) => {
+                let total = t.prog.total.load(Ordering::Relaxed);
+                let text = if total > 0 {
+                    format!("已暂停 {}%", t.prog.percent())
+                } else {
+                    "已暂停".to_string()
+                };
+                (WARN(), text, WARN())
+            }
+            TaskResult::Done { .. } => (OK(), "已完成".to_string(), OK()),
+            TaskResult::Failed(_) => (DANGER(), "失败".to_string(), DANGER()),
+            TaskResult::Cancelled => (MUTED(), "已取消".to_string(), MUTED()),
+        };
+        let frame = egui::Frame::new()
+            .fill(CARD())
+            .stroke(Stroke::new(1.0_f32, BORDER()))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::symmetric(11, 9));
+        frame.show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 2.0;
+            // 第一行：状态圆点 + 标题 + 右上角状态
             ui.horizontal(|ui| {
-                // 先放右侧按钮，再让标题占用剩余宽度并在过长时省略，避免长文件名把按钮挤出屏幕
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(9.0), egui::Sense::hover());
+                ui.painter().circle_filled(r.center(), 4.0, dot);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    match &*st {
-                        TaskResult::Running => {
-                            if ui
-                                .add(
-                                    egui::Button::new(RichText::new("取消").size(12.0).color(TEXT()))
-                                        .fill(CARD())
-                                        .stroke(Stroke::new(1.0_f32, BORDER()))
-                                        .corner_radius(CornerRadius::same(8)),
-                                )
-                                .clicked()
-                            {
-                                *want_cancel = Some(t.id);
-                            }
-                        }
-                        TaskResult::Paused(_) => {
-                            if t.resume.is_some()
-                                && ui
-                                    .add(
-                                        egui::Button::new(RichText::new("继续").size(12.0).color(TEXT()))
-                                            .fill(CARD())
-                                            .stroke(Stroke::new(1.0_f32, BORDER()))
-                                            .corner_radius(CornerRadius::same(8)),
-                                    )
-                                    .clicked()
-                            {
-                                *want_resume = Some(t.id);
-                            }
-                            if ui
-                                .add(
-                                    egui::Button::new(RichText::new("移除").size(12.0).color(TEXT()))
-                                        .fill(CARD())
-                                        .stroke(Stroke::new(1.0_f32, BORDER()))
-                                        .corner_radius(CornerRadius::same(8)),
-                                )
-                                .clicked()
-                            {
-                                *want_remove = Some(t.id);
-                            }
-                        }
-                        _ => {
-                            if ui
-                                .add(
-                                    egui::Button::new(RichText::new("移除").size(12.0).color(TEXT()))
-                                        .fill(CARD())
-                                        .stroke(Stroke::new(1.0_f32, BORDER()))
-                                        .corner_radius(CornerRadius::same(8)),
-                                )
-                                .clicked()
-                            {
-                                *want_remove = Some(t.id);
-                            }
-                        }
-                    }
+                    ui.label(RichText::new(&badge).size(12.0).strong().color(badge_col));
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.add(
-                            egui::Label::new(RichText::new(&t.label).size(13.0).strong().color(TEXT()))
+                            egui::Label::new(RichText::new(&t.label).size(13.5).strong().color(TEXT()))
                                 .truncate(),
                         );
                     });
                 });
             });
-            ui.add_space(4.0);
-            match &*st {
+            // 第二行区域：进度条与进度/结果信息（完成态不显示进度条）
+            ui.add_space(3.0);
+            match &st {
                 TaskResult::Running => {
-                    let frac = t.prog.fraction();
-                    progress_bar(ui, frac, ui.available_width());
-                    let speed = util::fmt_speed(t.prog.speed());
-                    let line = format!(
-                        "{}% · {} · {}",
-                        t.prog.percent(),
-                        speed,
-                        util::fmt_bytes(t.prog.done.load(Ordering::Relaxed))
-                    );
+                    let total = t.prog.total.load(Ordering::Relaxed);
+                    let done = t.prog.done.load(Ordering::Relaxed);
+                    progress_bar_colored(ui, t.prog.fraction(), ui.available_width(), ACCENT());
                     ui.add_space(3.0);
-                    ui.label(RichText::new(line).size(11.0).color(MUTED()));
-                }
-                TaskResult::Done { saved, install } => {
-                    match saved {
-                        Ok(_) => {
-                            let name = t
-                                .dest
-                                .file_name()
-                                .map(|s| s.to_string_lossy().to_string())
-                                .unwrap_or_default();
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(format!(
-                                        "已完成 · 已保存到 系统「下载」/Armory/{}",
-                                        name
-                                    ))
-                                    .size(12.0)
-                                    .color(ACCENT()),
-                                )
-                                .wrap(),
-                            );
-                        }
-                        Err(e) => {
-                            let sz = std::fs::metadata(&t.dest).map(|m| m.len()).unwrap_or(0);
-                            ui.label(
-                                RichText::new(format!(
-                                    "已完成 · {}（保留在应用目录）",
-                                    util::fmt_bytes(sz)
-                                ))
-                                .size(12.0)
-                                .color(ACCENT()),
-                            );
-                            ui.add_space(2.0);
-                            ui.add(
-                                egui::Label::new(RichText::new(e.as_str()).size(11.0).color(MUTED()))
-                                    .wrap(),
-                            );
+                    let mut parts = Vec::new();
+                    if total > 0 {
+                        parts.push(format!(
+                            "{} / {}",
+                            util::fmt_bytes(done.min(total)),
+                            util::fmt_bytes(total)
+                        ));
+                    } else if done > 0 {
+                        parts.push(util::fmt_bytes(done));
+                    }
+                    let sp = t.prog.speed();
+                    if sp >= 1.0 {
+                        parts.push(util::fmt_speed(sp));
+                    }
+                    if let Some(sec) = t.prog.eta_secs() {
+                        if sec > 0 {
+                            parts.push(format!("剩余 {}", fmt_eta(sec)));
                         }
                     }
-                    if let Some(ins) = install {
-                        ui.add_space(3.0);
-                        match ins {
-                            Ok(()) => {
-                                ui.label(
-                                    RichText::new("已调起系统安装器，请在系统弹窗中确认安装")
-                                        .size(11.0)
-                                        .color(ACCENT()),
-                                );
-                            }
-                            Err(e) => {
-                                ui.add(
-                                    egui::Label::new(RichText::new(e.as_str()).size(11.0).color(MUTED()))
-                                        .wrap(),
-                                );
-                            }
-                        }
+                    if parts.is_empty() {
+                        let m = t.prog.msg();
+                        parts.push(if m.is_empty() { "准备下载…".into() } else { m });
                     }
-                }
-                TaskResult::Failed(e) => {
-                    let shown: String = e.chars().take(180).collect();
-                    let shown = if e.chars().count() > 180 {
-                        format!("{}…", shown)
-                    } else {
-                        shown
-                    };
                     ui.add(
-                        egui::Label::new(
-                            RichText::new(format!("失败：{}", shown)).size(12.0).color(MUTED()),
-                        )
-                        .wrap(),
+                        egui::Label::new(RichText::new(parts.join(" · ")).size(10.5).color(BODY()))
+                            .truncate(),
                     );
                 }
                 TaskResult::Paused(msg) => {
+                    let total = t.prog.total.load(Ordering::Relaxed);
+                    let done = t.prog.done.load(Ordering::Relaxed);
+                    if total > 0 {
+                        progress_bar_colored(ui, t.prog.fraction(), ui.available_width(), WARN());
+                        ui.add_space(3.0);
+                        let detail = format!(
+                            "{} / {}",
+                            util::fmt_bytes(done.min(total)),
+                            util::fmt_bytes(total)
+                        );
+                        ui.add(egui::Label::new(RichText::new(detail).size(10.5).color(BODY())).truncate());
+                    } else {
+                        let detail = if msg.is_empty() || msg == "已暂停" {
+                            "点击「继续」从断点恢复".to_string()
+                        } else {
+                            msg.clone()
+                        };
+                        ui.add(
+                            egui::Label::new(RichText::new(detail).size(10.5).color(BODY())).truncate(),
+                        );
+                    }
+                }
+                TaskResult::Done { saved, size, avg_speed, .. } => {
+                    let line = match saved {
+                        Ok(_) => {
+                            if *size > 0 {
+                                format!(
+                                    "{} · 平均 {}",
+                                    util::fmt_bytes(*size),
+                                    util::fmt_speed(*avg_speed)
+                                )
+                            } else {
+                                String::new()
+                            }
+                        }
+                        Err(e) => format!("保存失败：{}", e),
+                    };
+                    if line.is_empty() {
+                        ui.allocate_space(Vec2::new(ui.available_width(), 16.0));
+                    } else {
+                        let col = if saved.is_ok() { BODY() } else { DANGER() };
+                        ui.add(egui::Label::new(RichText::new(line).size(10.5).color(col)).truncate());
+                    }
+                }
+                TaskResult::Failed(e) => {
                     ui.add(
-                        egui::Label::new(
-                            RichText::new(format!("已暂停 · {}", msg)).size(12.0).color(MUTED()),
-                        )
-                        .wrap(),
+                        egui::Label::new(RichText::new(format!("失败：{}", e)).size(10.5).color(DANGER()))
+                            .truncate(),
                     );
                 }
+                TaskResult::Cancelled => {
+                    let total = t.prog.total.load(Ordering::Relaxed);
+                    let done = t.prog.done.load(Ordering::Relaxed);
+                    if total > 0 {
+                        progress_bar_colored(ui, t.prog.fraction(), ui.available_width(), MUTED());
+                        ui.add_space(3.0);
+                        let detail = format!(
+                            "{} / {}",
+                            util::fmt_bytes(done.min(total)),
+                            util::fmt_bytes(total)
+                        );
+                        ui.add(egui::Label::new(RichText::new(detail).size(10.5).color(BODY())).truncate());
+                    } else {
+                        ui.allocate_space(Vec2::new(ui.available_width(), 16.0));
+                    }
+                }
+            }
+            // 第三行：仅操作按钮，等宽撑满整行（统一白底描边样式）
+            ui.add_space(7.0);
+            let mut btns: Vec<(&str, u8)> = Vec::new();
+            match &st {
+                TaskResult::Running => {
+                    let pausing = t.pause.load(Ordering::Relaxed);
+                    btns.push((if pausing { "暂停中…" } else { "暂停" }, 1));
+                    btns.push(("取消", 2));
+                }
+                TaskResult::Paused(_) => {
+                    if t.resume.is_some() {
+                        btns.push(("继续", 4));
+                    }
+                    btns.push(("删除", 3));
+                }
+                TaskResult::Done { uri, .. } => {
+                    let can_open = uri.as_deref().map(|u| !u.is_empty()).unwrap_or(false) || t.dest.is_file();
+                    if can_open {
+                        btns.push(("打开", 6));
+                    }
+                    btns.push(("目录", 5));
+                    btns.push(("删除", 3));
+                }
+                TaskResult::Failed(_) | TaskResult::Cancelled => {
+                    if t.resume.is_some() {
+                        btns.push(("重试", 4));
+                    }
+                    btns.push(("删除", 3));
+                }
+            }
+            if !btns.is_empty() {
+                let n = btns.len() as f32;
+                let gap = 6.0;
+                let bw = ((ui.available_width() - gap * (n - 1.0)) / n).floor().max(40.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for (label, code) in btns {
+                        let enabled = !(code == 1 && t.pause.load(Ordering::Relaxed));
+                        ui.add_enabled_ui(enabled, |ui| {
+                            if small_btn_w(ui, label, 0, bw) {
+                                match code {
+                                    1 => acts.pause = Some(t.id),
+                                    2 => acts.cancel = Some(t.id),
+                                    3 => acts.remove = Some(t.id),
+                                    4 => acts.resume = Some(t.id),
+                                    5 => acts.open_dir_task = Some(t.id),
+                                    6 => acts.open = Some(t.id),
+                                    _ => {}
+                                }
+                            }
+                        });
+                    }
+                });
             }
         });
-        ui.add_space(6.0);
     }
 }
 

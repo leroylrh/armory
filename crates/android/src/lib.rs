@@ -40,7 +40,7 @@ pub use share::{init as init_share, poll_shared_text, store_shared_text, take_sh
 pub use sys::{
     app_icon_rgba, back_toast, clipboard_text, cancel_download_notification, copy_text, exit_app, has_all_files_permission, has_install_permission,
     has_notification_permission, ime_bottom_px, install_apk, is_ignoring_battery_optimizations, list_installed_apps_json,
-    notification_permission_applicable, notify_download, open_app, open_app_info, open_file_uri, open_url,
+    notification_permission_applicable, notify_download, open_app, open_app_info, open_downloads_dir, open_file_uri, open_url,
     pick_files_open, pick_files_running, pick_files_take, publish_preview_uri, publish_to_downloads,
     publish_to_downloads_uri, request_all_files_permission, request_ignore_battery_optimizations, request_install_permission,
     request_notification_permission, set_light_status_bar, system_font_scale, system_insets_px, system_is_dark,
@@ -164,6 +164,12 @@ pub fn open_preview_file(path: &std::path::Path, name: &str) -> Result<(), Strin
     open_file_uri(&uri, crate::sys::mime_of_public(name))
 }
 
+/// 打开已发布到系统「下载」的文件（使用任务完成时保存的 MediaStore URI）
+#[cfg(target_os = "android")]
+pub fn open_downloaded_uri(uri: &str, name: &str) -> Result<(), String> {
+    open_file_uri(uri, crate::sys::mime_of_public(name))
+}
+
 /// 桌面预览等非 Android 目标：没有系统分享 Intent
 #[cfg(not(target_os = "android"))]
 pub fn take_shared_text() -> Option<String> {
@@ -259,6 +265,16 @@ pub fn pick_files_take() -> Result<Vec<String>, String> {
 #[cfg(not(target_os = "android"))]
 pub fn open_preview_file(_path: &std::path::Path, _name: &str) -> Result<(), String> {
     Err("仅 Android 支持系统默认程序预览".into())
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn open_downloaded_uri(_uri: &str, _name: &str) -> Result<(), String> {
+    Err("仅 Android 支持打开文件".into())
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn open_downloads_dir() -> Result<(), String> {
+    Err("仅 Android 支持打开下载目录".into())
 }
 
 #[cfg(not(target_os = "android"))]
