@@ -560,7 +560,9 @@ pub struct App {
     pan_add_new: bool,
     /// 账号资料 / 容量缓存：账号行 id -> 校验结果
     pan_infos: std::collections::HashMap<String, drive::AccountInfo>,
-    pan_info_rx: Option<Receiver<Vec<(String, String, drive::AccountInfo)>>>,
+    pan_info_tx: Sender<Vec<(String, String, drive::AccountInfo)>>,
+    pan_info_rx: Receiver<Vec<(String, String, drive::AccountInfo)>>,
+    pan_info_inflight: usize,
     pan_info_busy: bool,
     pan_info_loaded: bool,
     /// 账号详情弹窗（平台 key；空 = 未打开）
@@ -1179,6 +1181,7 @@ impl App {
             }
         }
 
+        let (pan_info_tx, pan_info_rx) = channel();
         let mut app = App {
             base,
             custom,
@@ -1305,7 +1308,9 @@ impl App {
             pan_cookie_edit: String::new(),
             pan_add_new: false,
             pan_infos: std::collections::HashMap::new(),
-            pan_info_rx: None,
+            pan_info_tx,
+            pan_info_rx,
+            pan_info_inflight: 0,
             pan_info_busy: false,
             pan_info_loaded: false,
             pan_modal: String::new(),
@@ -10560,14 +10565,29 @@ impl App {
         if targets.is_empty() {
             return;
         }
-        let (tx, rx) = channel();
-        self.pan_info_rx = Some(rx);
+        let tx = self.pan_info_tx.clone();
+        self.pan_info_inflight += 1;
         self.pan_info_busy = true;
         let ui_c = ctx.clone();
         std::thread::spawn(move || {
             let mut out = Vec::new();
             for (key, id, pl, cred) in targets {
-                let info = drive::account_info(pl, &cred);
+                let mut info = drive::account_info(pl, &cred);
+                // 首次登录后配额接口偶尔晚于登录态生效：校验有效但还没拿到容量时短退避重试一次
+                if info.valid == Some(true)
+                    && info.total.unwrap_or(0) == 0
+                    && drive::supports_quota_info(pl)
+                {
+                    std::thread::sleep(Duration::from_millis(1200));
+                    let again = drive::account_info(pl, &cred);
+                    if again.used.is_some() || again.total.unwrap_or(0) > 0 {
+                        info = drive::AccountInfo {
+                            nickname: if again.nickname.is_empty() { info.nickname } else { again.nickname },
+                            account: if again.account.is_empty() { info.account } else { again.account },
+                            ..again
+                        };
+                    }
+                }
                 out.push((key, id, info));
             }
             let _ = tx.send(out);
@@ -13219,50 +13239,54 @@ impl eframe::App for App {
         self.pan_account_modal_ui(ctx);
         self.pan_pwd_modal_ui(ctx);
         // 云盘账号信息刷新结果（昵称 / 登录账号 / 空间容量 / 失效判定）
-        let pinfo = self.pan_info_rx.as_ref().and_then(|rx| match rx.try_recv() {
-            Ok(v) => Some(Some(v)),
-            Err(std::sync::mpsc::TryRecvError::Empty) => None,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(None),
-        });
-        if let Some(res) = pinfo {
-            self.pan_info_rx = None;
-            self.pan_info_busy = false;
-            if let Some(list) = res {
-                let mut changed = false;
-                let mut bad: Vec<String> = Vec::new();
-                for (key, id, info) in list {
-                    self.pan_infos.insert(id.clone(), info.clone());
-                    match info.valid {
-                        Some(true) => {
-                            if !info.nickname.trim().is_empty() || !info.account.trim().is_empty() {
-                                // WebDAV 的 account 字段保存服务器地址作为连接身份，刷新只更新昵称，不用用户名覆盖
-                                let acct_field = if key == "webdav" { "" } else { info.account.as_str() };
-                                self.pan_login.update_meta(&key, &id, &info.nickname, acct_field);
-                                changed = true;
-                            }
-                        }
-                        Some(false) => {
-                            let label = yunx::account_platforms()
-                                .iter()
-                                .find(|p| p.key == key)
-                                .map(|p| p.label)
-                                .unwrap_or("云盘");
-                            if !bad.iter().any(|b| b == label) {
-                                bad.push(label.to_string());
-                            }
-                        }
-                        None => {}
+        // 可能同时有多个刷新任务在跑（进页面全量刷新 + 登录成功后的单账号刷新），逐条消费不互相覆盖
+        while let Ok(list) = self.pan_info_rx.try_recv() {
+            self.pan_info_inflight = self.pan_info_inflight.saturating_sub(1);
+            if self.pan_info_inflight == 0 {
+                self.pan_info_busy = false;
+            }
+            let mut changed = false;
+            let mut bad: Vec<String> = Vec::new();
+            for (key, id, info) in list {
+                // 旧的全量刷新晚于单账号刷新返回时，不要用旧结果覆盖更新过的同一账号
+                if let Some(old) = self.pan_infos.get(&id) {
+                    let old_has_quota = old.used.is_some() && old.total.unwrap_or(0) > 0;
+                    let new_has_quota = info.used.is_some() && info.total.unwrap_or(0) > 0;
+                    if old.valid == Some(true) && info.valid == Some(true) && old_has_quota && !new_has_quota {
+                        continue;
                     }
                 }
-                if changed {
-                    yunx::save_login(&self.pan_login);
+                self.pan_infos.insert(id.clone(), info.clone());
+                match info.valid {
+                    Some(true) => {
+                        if !info.nickname.trim().is_empty() || !info.account.trim().is_empty() {
+                            // WebDAV 的 account 字段保存服务器地址作为连接身份，刷新只更新昵称，不用用户名覆盖
+                            let acct_field = if key == "webdav" { "" } else { info.account.as_str() };
+                            self.pan_login.update_meta(&key, &id, &info.nickname, acct_field);
+                            changed = true;
+                        }
+                    }
+                    Some(false) => {
+                        let label = yunx::account_platforms()
+                            .iter()
+                            .find(|p| p.key == key)
+                            .map(|p| p.label)
+                            .unwrap_or("云盘");
+                        if !bad.iter().any(|b| b == label) {
+                            bad.push(label.to_string());
+                        }
+                    }
+                    None => {}
                 }
-                if !bad.is_empty() {
-                    self.toast(
-                        format!("{} 登录态已失效，请在账号「更多」里重新登录或退出", bad.join("、")),
-                        ToastKind::Warn,
-                    );
-                }
+            }
+            if changed {
+                yunx::save_login(&self.pan_login);
+            }
+            if !bad.is_empty() {
+                self.toast(
+                    format!("{} 登录态已失效，请在账号「更多」里重新登录或退出", bad.join("、")),
+                    ToastKind::Warn,
+                );
             }
         }
         // 账号密码登录结果

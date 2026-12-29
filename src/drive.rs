@@ -8172,6 +8172,24 @@ fn lz_account_info(agent: &ureq::Agent, cred: &str) -> AccountInfo {
     info
 }
 
+/// 该平台支持查询空间容量（用于校验成功但容量暂缺时的短退避重试）
+pub fn supports_quota_info(p: Platform) -> bool {
+    matches!(
+        p,
+        Platform::Quark
+            | Platform::Uc
+            | Platform::Pan123
+            | Platform::Baidu
+            | Platform::Pan115
+            | Platform::Pan139
+            | Platform::Xunlei
+            | Platform::Tianyi
+            | Platform::Chengtong
+            | Platform::Guangya
+            | Platform::Webdav
+    )
+}
+
 /// 校验某平台凭证是否有效，并拉取昵称 / 登录账号 / 空间容量（可能耗时，调用方放后台线程）
 pub fn account_info(p: Platform, cred: &str) -> AccountInfo {
     if cred.trim().is_empty() {
