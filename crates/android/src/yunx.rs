@@ -2662,6 +2662,8 @@ impl YunxUi {
             .chain(video_plats.iter().map(|p| (p.clone(), true)))
             .collect();
         let mut video_header_shown = false;
+        let old_item_spacing = ui.spacing().item_spacing;
+        ui.spacing_mut().item_spacing.y = 6.0;
         for (p, is_video) in &all_plats {
             let p = p;
             if *is_video && !video_header_shown {
@@ -2771,7 +2773,6 @@ impl YunxUi {
                             }
                         }
                     });
-                    ui.add_space(6.0);
                 }
                 continue;
             }
@@ -3002,8 +3003,8 @@ impl YunxUi {
                     }
                 }
             });
-            ui.add_space(6.0);
         }
+        ui.spacing_mut().item_spacing = old_item_spacing;
 
         if let Some((k, id)) = enter_account {
             if self.login.primary_id(&k) != id && self.login.set_primary(&k, &id) {
