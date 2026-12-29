@@ -8,7 +8,7 @@
 use armory_core::{download, drive, komi, util, video, yunx};
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, Layout, Align, Margin, RichText, Stroke, Vec2};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -302,6 +302,12 @@ struct StoreState {
     translating: HashSet<String>,
     /// 本次运行中翻译失败的条目（自动翻译不再重复重试，手动点击会清除）
     tr_failed: HashSet<String>,
+    /// Komi 卡片 / 详情头像：owner -> 纹理；本地缓存 appdata/icons/<owner>.png
+    komi_icons: HashMap<String, egui::TextureHandle>,
+    komi_icons_pending: HashSet<String>,
+    komi_icons_failed: HashSet<String>,
+    komi_icon_tx: Sender<(String, Result<Vec<u8>, String>)>,
+    komi_icon_rx: Receiver<(String, Result<Vec<u8>, String>)>,
 }
 
 const GITHUB_TOKEN_FILE: &str = "github_token.txt";
@@ -316,6 +322,7 @@ impl StoreState {
             let saved = crate::settings::active().github_token.trim().to_string();
             if saved.is_empty() { legacy } else { saved }
         };
+        let (komi_icon_tx, komi_icon_rx) = channel();
         Self {
             tab: StoreTab::Discover,
             query: String::new(),
@@ -345,8 +352,107 @@ impl StoreState {
             token_visible: false,
             translating: HashSet::new(),
             tr_failed: HashSet::new(),
+            komi_icons: HashMap::new(),
+            komi_icons_pending: HashSet::new(),
+            komi_icons_failed: HashSet::new(),
+            komi_icon_tx,
+            komi_icon_rx,
         }
     }
+
+    /// 拉取已经返回的 owner 头像并转成纹理（PNG 解码失败则保留文字徽标）
+    fn poll_komi_icons(&mut self, ctx: &egui::Context) {
+        while let Ok((owner, res)) = self.komi_icon_rx.try_recv() {
+            self.komi_icons_pending.remove(&owner);
+            match res {
+                Ok(bytes) => match png_texture(ctx, &format!("komi-icon-{}", owner), &bytes, 64) {
+                    Some(tex) => {
+                        self.komi_icons.insert(owner, tex);
+                    }
+                    None => {
+                        self.komi_icons_failed.insert(owner);
+                    }
+                },
+                Err(_) => {
+                    self.komi_icons_failed.insert(owner);
+                }
+            }
+        }
+    }
+
+    /// 确保仓库 owner 的 GitHub 头像已请求：内存 → 本地缓存 → 后台下载（与桌面端一致）
+    fn ensure_komi_icon(&mut self, ctx: &egui::Context, full_name: &str) {
+        let owner = full_name
+            .split('/')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if owner.is_empty()
+            || self.komi_icons.contains_key(&owner)
+            || self.komi_icons_pending.contains(&owner)
+            || self.komi_icons_failed.contains(&owner)
+        {
+            return;
+        }
+        let dir = util::appdata_dir().join("icons");
+        let path = dir.join(format!("{}.png", owner));
+        if let Ok(bytes) = std::fs::read(&path) {
+            if let Some(tex) = png_texture(ctx, &format!("komi-icon-{}", owner), &bytes, 64) {
+                self.komi_icons.insert(owner, tex);
+                return;
+            }
+        }
+        self.komi_icons_pending.insert(owner.clone());
+        let tx = self.komi_icon_tx.clone();
+        let save_path = path.clone();
+        let repaint_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let res = fetch_owner_avatar(&owner);
+            if let Ok(bytes) = &res {
+                if let Some(parent) = save_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(&save_path, bytes);
+            }
+            let _ = tx.send((owner, res));
+            repaint_ctx.request_repaint();
+        });
+    }
+}
+
+/// PNG 字节 → size×size 纹理（Komi 卡片应用图标，对齐桌面端）
+fn png_texture(ctx: &egui::Context, name: &str, bytes: &[u8], size: u32) -> Option<egui::TextureHandle> {
+    let img = image::load_from_memory(bytes).ok()?;
+    let rgba = img
+        .resize_exact(size, size, image::imageops::FilterType::CatmullRom)
+        .to_rgba8();
+    let ci = egui::ColorImage::from_rgba_unmultiplied(
+        [size as usize, size as usize],
+        rgba.as_raw(),
+    );
+    Some(ctx.load_texture(name.to_string(), ci, egui::TextureOptions::LINEAR))
+}
+
+/// 从 GitHub 拉取 owner 头像字节（与桌面端一致）
+fn fetch_owner_avatar(owner: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(8))
+        .timeout_read(Duration::from_secs(15))
+        .user_agent("SoftwareHub/1.23.1 (Android)")
+        .build();
+    let url = format!("https://avatars.githubusercontent.com/{}?s=64", owner);
+    let resp = agent.get(&url).call().map_err(|e| e.to_string())?;
+    let mut buf = Vec::new();
+    resp.into_reader()
+        .take(2 * 1024 * 1024)
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    if buf.is_empty() {
+        return Err("empty avatar".into());
+    }
+    Ok(buf)
 }
 
 /// 商店页一次渲染收集到的用户操作
@@ -443,6 +549,8 @@ pub struct ArmoryApp {
     jobs_sig: String,
     jobs_dirty: bool,
     last_jobs_persist: Option<Instant>,
+    /// 前台剪贴板检测节流（每 1 秒读取一次）
+    last_clip_poll: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -544,6 +652,7 @@ impl ArmoryApp {
             jobs_sig: String::new(),
             jobs_dirty: false,
             last_jobs_persist: None,
+            last_clip_poll: None,
         }
     }
 
@@ -1723,6 +1832,19 @@ impl eframe::App for ArmoryApp {
                 self.yunx.start_parse(ctx);
             }
         }
+        // 前台剪贴板检测：每 1 秒轮询一次（Android 10+ 不支持后台读剪贴板，仅应用前台时检测）
+        let clip_enabled = crate::settings::active().clipboard_detect;
+        if self.last_clip_poll.map_or(true, |t| now.duration_since(t) >= Duration::from_millis(1000)) {
+            self.last_clip_poll = Some(now);
+            self.yunx.check_clipboard();
+        }
+        if !clip_enabled {
+            if self.yunx.has_clip_hint() {
+                self.yunx.clear_clip_hint();
+            }
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(1000));
+        }
         // 系统安全区（状态栏 / 导航栏 / 刘海 / 输入法）每 400ms 刷新；适配三键导航、手势导航与横屏刘海
         if self.last_insets_poll.map_or(true, |t| now.duration_since(t) >= Duration::from_millis(400)) {
             self.last_insets_poll = Some(now);
@@ -1861,6 +1983,7 @@ impl eframe::App for ArmoryApp {
             (MainTab::Yunx, NavIcon::Yunx, "YunX 下载"),
             (MainTab::Settings, NavIcon::Settings, "设置"),
         ];
+        let newer_ver = newer_update_version(&self.settings);
 
         // ---------- 顶栏：固定标题栏；宽屏在同一行放桌面端样式的工作区页签（本机软件 / Komi Store / YunX 下载 / 设置） ----------
         let status_top = if cfg!(target_os = "android") { safe_t + 4.0 } else { 10.0 };
@@ -1893,7 +2016,15 @@ impl eframe::App for ArmoryApp {
                         ui.add_space(if screen_w < 700.0 { 10.0 } else { 18.0 });
                         ui.spacing_mut().item_spacing.x = 4.0;
                         for (tab, icon, label) in nav_items {
-                            if workspace_tab_btn(ui, icon, label, cur_tab == tab) && cur_tab != tab {
+                            let shown = if tab == MainTab::Settings {
+                                match &newer_ver {
+                                    Some(v) => format!("设置 · 新版 v{}", v),
+                                    None => label.to_string(),
+                                }
+                            } else {
+                                label.to_string()
+                            };
+                            if workspace_tab_btn(ui, icon, &shown, cur_tab == tab) && cur_tab != tab {
                                 want_tab = Some(tab);
                             }
                         }
@@ -1951,7 +2082,8 @@ impl eframe::App for ArmoryApp {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = gap;
                         for (tab, icon, label) in nav_items {
-                            if bottom_nav_btn(ui, icon, label, cur_tab == tab, w) && cur_tab != tab {
+                            let dot = tab == MainTab::Settings && newer_ver.is_some();
+                            if bottom_nav_btn(ui, icon, label, cur_tab == tab, w, dot) && cur_tab != tab {
                                 want_tab = Some(tab);
                             }
                         }
@@ -2373,8 +2505,25 @@ pub(crate) fn draw_nav_icon(ui: &egui::Ui, icon: NavIcon, center: egui::Pos2, si
     }
 }
 
+/// 自动 / 手动检查到新版本且高于当前版本时返回新版本号（设置页签显示角标）
+fn newer_update_version(settings: &crate::settings::SettingsUi) -> Option<String> {
+    match &settings.update_result {
+        Some(Ok(info)) if crate::selfupdate::is_newer(&info.version, crate::VERSION) => {
+            Some(info.version.clone())
+        }
+        _ => None,
+    }
+}
+
 /// 底部大页签项：整宽可点，图标 + 文字，选中项加粗 + 短下划线
-fn bottom_nav_btn(ui: &mut egui::Ui, icon: NavIcon, title: &str, selected: bool, width: f32) -> bool {
+fn bottom_nav_btn(
+    ui: &mut egui::Ui,
+    icon: NavIcon,
+    title: &str,
+    selected: bool,
+    width: f32,
+    dot: bool,
+) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 48.0), egui::Sense::click());
     let p = ui.painter();
     if selected {
@@ -2406,6 +2555,11 @@ fn bottom_nav_btn(ui: &mut egui::Ui, icon: NavIcon, title: &str, selected: bool,
     let x0 = rect.center().x - total_w / 2.0;
     let cy = rect.center().y - 2.0;
     draw_nav_icon(ui, icon, egui::pos2(x0 + icon_sz / 2.0, cy), icon_sz, color);
+    if dot {
+        let c = egui::pos2(x0 + icon_sz + 1.0, cy - icon_sz / 2.0 - 1.0);
+        p.circle_filled(c, 3.2, WARN());
+        p.circle_stroke(c, 3.2, Stroke::new(1.0_f32, SIDEBAR()));
+    }
     p.text(
         egui::pos2(x0 + icon_sz + icon_gap, cy),
         egui::Align2::LEFT_CENTER,
@@ -3224,6 +3378,7 @@ fn asset_buttons(
 fn store_card(
     ui: &mut egui::Ui,
     r: &komi::Repo,
+    icon: Option<&egui::TextureHandle>,
     installed: Option<&str>,
     faved: bool,
     translated: Option<&str>,
@@ -3244,7 +3399,14 @@ fn store_card(
             ui.spacing_mut().item_spacing.y = 4.0;
             let row_w = ui.available_width();
             ui.horizontal(|ui| {
-                letter_chip(ui, &r.name, 30.0);
+                if let Some(tex) = icon {
+                    ui.add(
+                        egui::Image::new(egui::load::SizedTexture::new(tex.id(), Vec2::splat(30.0)))
+                            .corner_radius(CornerRadius::same(7)),
+                    );
+                } else {
+                    letter_chip(ui, &r.name, 30.0);
+                }
                 let tw = (row_w - 30.0 - 8.0 - 104.0).max(60.0);
                 ui.allocate_ui_with_layout(Vec2::new(tw, 0.0), Layout::top_down(Align::Min), |ui| {
                     ui.set_width(tw);
@@ -3345,6 +3507,7 @@ fn store_cards(
     komi_file: &komi::KomiFile,
     translating: &HashSet<String>,
     repos: &[komi::Repo],
+    icons: &HashMap<String, egui::TextureHandle>,
     all_faved: bool,
     actions: &mut Vec<StoreAction>,
 ) {
@@ -3353,6 +3516,7 @@ fn store_cards(
         komi_file: &komi::KomiFile,
         translating: &HashSet<String>,
         r: &komi::Repo,
+        icons: &HashMap<String, egui::TextureHandle>,
         all_faved: bool,
         actions: &mut Vec<StoreAction>,
     ) -> egui::Rect {
@@ -3368,9 +3532,12 @@ fn store_cards(
                 .any(|f| f.full_name.eq_ignore_ascii_case(&r.full_name));
         let translated = komi_file.translations.get(&r.full_name).map(|s| s.as_str());
         let tr_busy = translating.contains(&format!("desc:{}", r.full_name));
+        let owner = r.full_name.split('/').next().unwrap_or("").trim().to_ascii_lowercase();
+        let icon = icons.get(&owner);
         let (open, do_tr, rect) = store_card(
             ui,
             r,
+            icon,
             installed_ver.as_deref(),
             faved,
             translated,
@@ -3397,7 +3564,7 @@ fn store_cards(
     };
     if cols <= 1 {
         for r in repos {
-            draw_one(ui, komi_file, translating, r, all_faved, actions);
+            draw_one(ui, komi_file, translating, r, icons, all_faved, actions);
             ui.add_space(8.0);
         }
         return;
@@ -3415,7 +3582,7 @@ fn store_cards(
                         Layout::top_down(Align::Min),
                         |ui| {
                             ui.set_width(col_w);
-                            draw_one(ui, komi_file, translating, r, all_faved, actions)
+                            draw_one(ui, komi_file, translating, r, icons, all_faved, actions)
                         },
                     )
                     .inner;
@@ -3498,6 +3665,15 @@ fn store_page(ui: &mut egui::Ui, st: &mut StoreState, actions: &mut Vec<StoreAct
         st.started = true;
         st.komi_file = komi::load();
         actions.push(StoreAction::Reload);
+    }
+    // Komi 卡片 / 详情应用图标：GitHub owner 头像（连接收结果、本地缓存与后台拉取）
+    st.poll_komi_icons(ui.ctx());
+    let mut icon_owners: Vec<String> = st.repos.iter().map(|r| r.full_name.clone()).collect();
+    if let Some(d) = st.detail.as_ref() {
+        icon_owners.push(d.repo.full_name.clone());
+    }
+    for full in icon_owners {
+        st.ensure_komi_icon(ui.ctx(), &full);
     }
     if let Some(mut d) = st.detail.take() {
         let back = store_detail_page(ui, st, &mut d, actions);
@@ -3914,7 +4090,7 @@ fn store_main(
                 });
                 return;
             }
-            store_cards(ui, &komi_file, &st.translating, &st.repos, false, actions);
+            store_cards(ui, &komi_file, &st.translating, &st.repos, &st.komi_icons, false, actions);
             if st.more_loading {
                 ui.horizontal_wrapped(|ui| {
                     pill(ui, "加载中", SKY_BG(), SKY());
@@ -4006,7 +4182,7 @@ fn store_main(
                 pill(ui, "暂无收藏", TRACK(), MUTED());
                 return;
             }
-            store_cards(ui, &komi_file, &st.translating, &komi_file.favorites, true, actions);
+            store_cards(ui, &komi_file, &st.translating, &komi_file.favorites, &st.komi_icons, true, actions);
         }
         StoreTab::Starred | StoreTab::Repos => {
             let is_starred = st.tab == StoreTab::Starred;
@@ -4107,7 +4283,7 @@ fn store_main(
                     MUTED(),
                 );
             } else {
-                store_cards(ui, &komi_file, &st.translating, &st.repos, false, actions);
+                store_cards(ui, &komi_file, &st.translating, &st.repos, &st.komi_icons, false, actions);
             }
             if st.has_more {
                 ui.add_space(4.0);
@@ -4228,6 +4404,8 @@ fn store_detail_page(
 
     // 仓库头部卡片
     let repo = d.repo.clone();
+    let repo_owner = repo.full_name.split('/').next().unwrap_or("").trim().to_ascii_lowercase();
+    let repo_icon = st.komi_icons.get(&repo_owner).cloned();
     let desc_showing_now = desc_has_tr && !d.desc_show_orig;
     let desc_translated = if desc_showing_now {
         st.komi_file.translations.get(&full_name).cloned()
@@ -4246,7 +4424,14 @@ fn store_detail_page(
             ui.set_width(ui.available_width());
             let row_w = ui.available_width();
             ui.horizontal(|ui| {
-                letter_chip(ui, &repo.name, 46.0);
+                if let Some(tex) = &repo_icon {
+                    ui.add(
+                        egui::Image::new(egui::load::SizedTexture::new(tex.id(), Vec2::splat(46.0)))
+                            .corner_radius(CornerRadius::same(10)),
+                    );
+                } else {
+                    letter_chip(ui, &repo.name, 46.0);
+                }
                 let tw = (row_w - 46.0 - 8.0).max(120.0);
                 ui.allocate_ui_with_layout(Vec2::new(tw, 0.0), Layout::top_down(Align::Min), |ui| {
                     ui.set_width(tw);

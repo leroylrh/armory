@@ -401,9 +401,14 @@ impl YunxUi {
         self.input = text.into();
     }
 
-    /// 前台回到应用 / 切到解析页时读取剪贴板：若像是分享链接且与当前输入不同，给出建议条
+    /// 读取剪贴板：若识别为受支持的网盘 / 视频分享链接且与当前输入不同，给出「剪贴板链接」建议条。
+    /// 前台每 1 秒轮询调用；设置里关闭检测后立即清除已有建议条。
     pub(crate) fn check_clipboard(&mut self) {
         if !cfg!(target_os = "android") {
+            return;
+        }
+        if !crate::settings::active().clipboard_detect {
+            self.clip_hint = None;
             return;
         }
         let text = crate::clipboard_text();
@@ -411,15 +416,9 @@ impl YunxUi {
         if t.len() < 8 || t.len() > 800 || t == self.clip_seen {
             return;
         }
-        let low = t.to_lowercase();
-        let looks_link = low.contains("http://")
-            || low.contains("https://")
-            || low.contains("pan.quark.cn")
-            || low.contains("pan.baidu.com")
-            || low.contains("bilibili.com")
-            || low.contains("douyin.com")
-            || low.contains("v.douyin.com");
-        if !looks_link {
+        let supported =
+            yunx::clipboard_candidate(t).is_some() || armory_core::video::detect_link(t).is_some();
+        if !supported {
             return;
         }
         self.clip_seen = t.to_string();
@@ -427,6 +426,14 @@ impl YunxUi {
             return;
         }
         self.clip_hint = Some(t.to_string());
+    }
+
+    pub(crate) fn clear_clip_hint(&mut self) {
+        self.clip_hint = None;
+    }
+
+    pub(crate) fn has_clip_hint(&self) -> bool {
+        self.clip_hint.is_some()
     }
 
     /// 系统返回：弹窗 → 网盘/分享子目录 → 解析结果 → 顶部分页逐层返回

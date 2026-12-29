@@ -639,6 +639,19 @@ impl SettingsUi {
             }
         });
 
+        section_title(ui, pal, "剪贴板");
+        settings_card(ui, pal, |ui| {
+            if setting_row(
+                ui,
+                pal,
+                "剪贴板分享链接检测",
+                "应用在前台时检测剪贴板，发现网盘 / 视频分享链接在解析页上方提示",
+                |ui| toggle_switch(ui, pal, &mut self.settings.clipboard_detect),
+            ) {
+                self.settings.dirty = true;
+            }
+        });
+
         section_title(ui, pal, "GitHub 镜像加速");
         settings_card(ui, pal, |ui| {
             if setting_row(ui, pal, "启用镜像加速", "仅 github.com，其他域名直连", |ui| {
@@ -707,7 +720,7 @@ impl SettingsUi {
             ui.add_space(6.0);
             pill(ui, "MyMemory", pal.sky_bg, pal.sky);
             ui.label(
-                RichText::new("使用 MyMemory 免费翻译接口（无需密钥）：每日免费额度有限；打开仓库详情时自动翻译简介、RELEASE 与 README。")
+                RichText::new("使用 MyMemory 免费翻译接口（无需密钥）；译文按原文本地缓存，相同内容不重复调用接口，额度用完暂停期间已缓存译文仍可用。")
                     .size(11.5)
                     .color(pal.muted),
             );
