@@ -2312,6 +2312,8 @@ impl YunxUi {
             let mut remove_idx: Option<usize> = None;
             let mut reparse: Option<String> = None;
             let mut open_u: Option<String> = None;
+            let old_item_spacing = ui.spacing().item_spacing;
+            ui.spacing_mut().item_spacing.y = 6.0;
             for (i, f) in favs.iter().enumerate() {
                 crate::ui::card(ui, |ui| {
                     ui.add(egui::Label::new(RichText::new(format!("★ {}", f.title)).size(13.0).strong().color(TEXT())).truncate());
@@ -2340,8 +2342,8 @@ impl YunxUi {
                     ui.add(egui::Label::new(RichText::new(shorten_chars(&f.url, 88)).size(11.0).color(MUTED())).truncate());
                     ui.label(RichText::new(format!("收藏于 {}", f.time)).size(11.0).color(MUTED()));
                 });
-                ui.add_space(4.0);
             }
+            ui.spacing_mut().item_spacing = old_item_spacing;
             if let Some(i) = remove_idx {
                 if i < self.favs.len() {
                     self.favs.remove(i);

@@ -3654,14 +3654,16 @@ fn store_cards(
     } else {
         1
     };
+    let old_item_spacing = ui.spacing().item_spacing;
+    ui.spacing_mut().item_spacing.y = 6.0;
     if cols <= 1 {
         for r in repos {
             draw_one(ui, komi_file, translating, r, icons, all_faved, actions);
-            ui.add_space(8.0);
         }
+        ui.spacing_mut().item_spacing = old_item_spacing;
         return;
     }
-    let gap = 10.0;
+    let gap = 6.0;
     let col_w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(160.0);
     for chunk in repos.chunks(cols) {
         let mut rects: Vec<egui::Rect> = Vec::with_capacity(chunk.len());
@@ -3726,8 +3728,8 @@ fn store_cards(
                 }
             }
         }
-        ui.add_space(gap);
     }
+    ui.spacing_mut().item_spacing = old_item_spacing;
 }
 
 /// 商店主页面（列表 / 详情 / 侧栏分组），操作写入 `actions`

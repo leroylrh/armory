@@ -13,7 +13,7 @@ use crate::ui::{
 
 /// 本机软件卡片固定高度（单行操作按钮）；列表按此高度虚拟滚动，只渲染可见的几张卡片
 const LOCAL_CARD_H: f32 = 116.0;
-const LOCAL_CARD_GAP: f32 = 8.0;
+const LOCAL_CARD_GAP: f32 = 6.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LocalTab {
@@ -506,6 +506,8 @@ impl LocalUi {
             let col_w = ((avail - col_gap * (cols as f32 - 1.0)) / cols as f32).floor().max(120.0);
             let row_h = LOCAL_CARD_H + LOCAL_CARD_GAP;
             let rows = (list.len() + cols - 1) / cols;
+            let old_item_spacing = ui.spacing().item_spacing;
+            ui.spacing_mut().item_spacing.y = LOCAL_CARD_GAP;
             egui::ScrollArea::vertical()
                 .id_salt("local_apps_scroll")
                 .auto_shrink([false, false])
@@ -529,9 +531,9 @@ impl LocalUi {
                                 );
                             }
                         });
-                        ui.add_space(LOCAL_CARD_GAP);
                     }
                 });
+            ui.spacing_mut().item_spacing = old_item_spacing;
         }
     }
 

@@ -429,7 +429,7 @@ impl SettingsUi {
                         ui.set_width(ui.available_width());
                         ui.vertical(|ui| {
                             ui.set_width(ui.available_width());
-                            ui.spacing_mut().item_spacing.y = 7.0;
+                            ui.spacing_mut().item_spacing.y = 6.0;
                             match self.tab {
                                 SettingsTab::Appearance => self.tab_appearance(ctx, ui, &pal),
                                 SettingsTab::Download => self.tab_download(ui, &pal),
@@ -471,8 +471,8 @@ impl SettingsUi {
     fn tab_appearance(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, pal: &Palette) {
         section_title(ui, pal, "主题外观");
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let w = ((ui.available_width() - 16.0) / 3.0).max(92.0);
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let w = ((ui.available_width() - 12.0) / 3.0).max(92.0);
             let modes: [(&str, &str, &str, Option<Palette>); 3] = [
                 ("light", "简洁白", "浅色黑白灰阶", Some(crate::theme::light())),
                 ("dark", "简洁黑", "深色黑白灰阶", Some(crate::theme::dark())),
