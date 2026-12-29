@@ -1395,7 +1395,17 @@ impl eframe::App for ArmoryApp {
 
         // ---------- 顶栏：固定标题栏；宽屏在同一行放桌面端样式的工作区页签（本机软件 / Komi Store / YunX 下载 / 设置） ----------
         let status_top = if cfg!(target_os = "android") { safe_t + 4.0 } else { 10.0 };
-        egui::TopBottomPanel::top("armory_top")
+        let running_jobs = self
+            .tasks
+            .iter()
+            .filter(|t| matches!(*t.result.lock().unwrap(), TaskResult::Running))
+            .count();
+        let jobs_label = if running_jobs > 0 {
+            format!("任务 {} 进行中", running_jobs)
+        } else {
+            "任务日志".to_string()
+        };
+        let top_bar = egui::TopBottomPanel::top("armory_top")
             .frame(egui::Frame::new().fill(SIDEBAR()).inner_margin(Margin {
                 left: margin_i8(page_margin_l),
                 right: margin_i8(page_margin_r),
@@ -1419,11 +1429,9 @@ impl eframe::App for ArmoryApp {
                         ui.add_space(8.0);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if !self.tasks.is_empty() {
-                            let label = format!("任务日志 {}", self.tasks.len());
-                            if small_btn(ui, &label, if self.jobs_open { 1 } else { 0 }) {
-                                self.jobs_open = !self.jobs_open;
-                            }
+                        // 与 Windows 桌面端一致：任务日志入口始终显示，进行中显示「任务 N 进行中」
+                        if small_btn(ui, &jobs_label, if self.jobs_open { 1 } else { 0 }) {
+                            self.jobs_open = !self.jobs_open;
                         }
                     });
                 });
@@ -1436,6 +1444,7 @@ impl eframe::App for ArmoryApp {
                     Stroke::new(1.0_f32, BORDER()),
                 );
             });
+        let top_h = top_bar.response.rect.max.y;
 
         // 输入法弹出（边到边窗口下由界面自行预留键盘区域）：底部占位并把页面/内容整体抬到键盘上方，隐藏底部大页签
         if ime_open {
@@ -1480,42 +1489,81 @@ impl eframe::App for ArmoryApp {
             }
         }
 
-        // 任务日志底部面板（对应桌面端顶栏「任务日志」抽屉，固定在内容区底部）
-        if self.jobs_open && !self.tasks.is_empty() {
-            let jobs_bottom = if wide && cfg!(target_os = "android") { safe_b + 4.0 } else { 0.0 };
-            egui::TopBottomPanel::bottom("jobs_panel")
-                .frame(
-                    egui::Frame::new()
-                        .fill(SIDEBAR())
-                        .stroke(Stroke::new(1.0_f32, BORDER()))
-                        .inner_margin(Margin {
-                            left: 16,
-                            right: 16,
-                            top: 10,
-                            bottom: margin_i8(10.0 + jobs_bottom),
-                        }),
-                )
-                .show(ctx, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("任务日志（{}）", self.tasks.len())).size(13.5).strong().color(TEXT()));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if small_btn(ui, "收起", 2) {
-                                self.jobs_open = false;
-                            }
-                        });
+        // 任务日志面板：对应桌面端右侧「任务队列」抽屉（宽屏从右侧展开，不挤压/遮挡顶部页签；窄屏保持底部抽屉）
+        if self.jobs_open {
+            if wide {
+                let sr = ctx.screen_rect();
+                let drawer_w = (sr.width() * 0.42).clamp(320.0, 420.0);
+                let y = top_h + 6.0;
+                let h = (sr.max.y - y - safe_b - 6.0).max(120.0);
+                let x = (sr.max.x - safe_r - drawer_w - 8.0).max(8.0);
+                egui::Area::new(egui::Id::new("jobs_panel_side"))
+                    .order(egui::Order::Middle)
+                    .fixed_pos(egui::pos2(x, y))
+                    .show(ctx, |ui| {
+                        egui::Frame::new()
+                            .fill(SIDEBAR())
+                            .stroke(Stroke::new(1.0_f32, BORDER()))
+                            .corner_radius(CornerRadius::same(12))
+                            .inner_margin(Margin::same(14))
+                            .show(ui, |ui| {
+                                ui.set_width(drawer_w - 28.0);
+                                ui.set_min_height(h - 28.0);
+                                ui.set_max_height(h - 28.0);
+                                // 拦截面板背景点击/拖动，避免操作穿透到底层页面
+                                let bg_rect = egui::Rect::from_min_size(
+                                    ui.cursor().min,
+                                    Vec2::new(drawer_w - 28.0, h - 28.0),
+                                );
+                                let _ = ui.interact(
+                                    bg_rect,
+                                    ui.id().with("jobs_panel_block"),
+                                    egui::Sense::click_and_drag(),
+                                );
+                                jobs_panel_ui(
+                                    ui,
+                                    &self.tasks,
+                                    &mut self.jobs_open,
+                                    &mut want_cancel,
+                                    &mut want_remove,
+                                    (h - 28.0 - 40.0).max(80.0),
+                                );
+                            });
                     });
-                    egui::ScrollArea::vertical()
-                        .id_salt("jobs_scroll")
-                        .max_height(360.0)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            task_list_ui(ui, &self.tasks, &mut want_cancel, &mut want_remove);
-                        });
-                    if cfg!(target_os = "android") && !wide {
-                        ui.add_space(4.0);
-                    }
-                });
+            } else {
+                // 窄屏底部抽屉：按任务数量给足高度（避免滚动区把任务卡片截断），上限约半屏
+                let sheet_h = if self.tasks.is_empty() {
+                    118.0
+                } else {
+                    (54.0 + self.tasks.len() as f32 * 122.0)
+                        .min(430.0)
+                        .min((ctx.screen_rect().height() - top_h - 108.0).max(150.0))
+                };
+                egui::TopBottomPanel::bottom("jobs_panel")
+                    .exact_height(sheet_h)
+                    .frame(
+                        egui::Frame::new()
+                            .fill(SIDEBAR())
+                            .stroke(Stroke::new(1.0_f32, BORDER()))
+                            .inner_margin(Margin {
+                                left: 16,
+                                right: 16,
+                                top: 10,
+                                bottom: 10,
+                            }),
+                    )
+                    .show(ctx, |ui| {
+                        ui.set_width(ui.available_width());
+                        jobs_panel_ui(
+                            ui,
+                            &self.tasks,
+                            &mut self.jobs_open,
+                            &mut want_cancel,
+                            &mut want_remove,
+                            (sheet_h - 22.0 - 36.0).max(60.0),
+                        );
+                    });
+            }
         }
 
         let bottom_pad = if wide && cfg!(target_os = "android") { safe_b + 4.0 } else { 0.0 };
@@ -1897,16 +1945,55 @@ pub(crate) fn progress_bar(ui: &mut egui::Ui, frac: f32, width: f32) {
     }
 }
 
-/// 任务日志列表（底部面板）：显示每个下载任务的进度 / 完成状态与取消、移除按钮
+/// 任务队列面板内容（桌面端右侧抽屉 / 窄屏底部抽屉共用）：标题、进行中徽标、收起与空状态
+fn jobs_panel_ui(
+    ui: &mut egui::Ui,
+    tasks: &[DownloadTask],
+    jobs_open: &mut bool,
+    want_cancel: &mut Option<u64>,
+    want_remove: &mut Option<u64>,
+    max_scroll: f32,
+) {
+    let running = tasks
+        .iter()
+        .filter(|t| matches!(*t.result.lock().unwrap(), TaskResult::Running))
+        .count();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.label(RichText::new("任务队列").size(15.0).strong().color(TEXT()));
+        if running > 0 {
+            pill(ui, &format!("{} 进行中", running), ACCENT_BG(), ACCENT());
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if small_btn(ui, "收起", 2) {
+                *jobs_open = false;
+            }
+        });
+    });
+    ui.add_space(2.0);
+    if tasks.is_empty() {
+        ui.add_space(18.0);
+        ui.label(RichText::new("暂无任务").size(12.5).color(MUTED()));
+        return;
+    }
+    egui::ScrollArea::vertical()
+        .id_salt("jobs_scroll")
+        .max_height(max_scroll)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            task_list_ui(ui, tasks, want_cancel, want_remove);
+        });
+}
+
+/// 任务日志列表（底部/侧边抽屉）：显示每个下载任务的进度 / 完成状态与取消、移除按钮
 fn task_list_ui(
     ui: &mut egui::Ui,
     tasks: &[DownloadTask],
     want_cancel: &mut Option<u64>,
     want_remove: &mut Option<u64>,
 ) {
-    ui.add_space(8.0);
-    ui.label(RichText::new(format!("下载任务（{}）", tasks.len())).size(13.0).strong().color(MUTED()));
-    ui.add_space(4.0);
+    ui.add_space(6.0);
     for t in tasks.iter() {
         card(ui, |ui| {
             let st = t.result.lock().unwrap();
