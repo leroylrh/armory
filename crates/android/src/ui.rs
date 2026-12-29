@@ -2712,7 +2712,7 @@ fn asset_buttons(
 }
 
 /// 仓库卡片（komi_card 的竖屏版）：整卡可点进入详情
-/// 返回 (点击打开详情, 点击了「译」按钮)
+/// 返回 (点击打开详情, 点击了「译」按钮, 卡片外框矩形)
 fn store_card(
     ui: &mut egui::Ui,
     r: &komi::Repo,
@@ -2720,7 +2720,7 @@ fn store_card(
     faved: bool,
     translated: Option<&str>,
     tr_busy: bool,
-) -> (bool, bool) {
+) -> (bool, bool, egui::Rect) {
     let mut tr_rect: Option<egui::Rect> = None;
     let can_tr = translated.is_none()
         && !tr_busy
@@ -2808,9 +2808,10 @@ fn store_card(
                 }
             });
         });
+    let rect = resp.response.rect;
     let click = ui
         .interact(
-            resp.response.rect,
+            rect,
             ui.id().with(("komi_card", &r.full_name)),
             egui::Sense::click(),
         )
@@ -2821,12 +2822,12 @@ fn store_card(
             .map(|(rc, p)| rc.contains(p))
             .unwrap_or(false);
         if on_tr {
-            (false, true)
+            (false, true, rect)
         } else {
-            (true, false)
+            (true, false, rect)
         }
     } else {
-        (false, false)
+        (false, false, rect)
     }
 }
 
@@ -2846,7 +2847,7 @@ fn store_cards(
         r: &komi::Repo,
         all_faved: bool,
         actions: &mut Vec<StoreAction>,
-    ) {
+    ) -> egui::Rect {
         let installed_ver = komi_file
             .installed
             .iter()
@@ -2859,7 +2860,7 @@ fn store_cards(
                 .any(|f| f.full_name.eq_ignore_ascii_case(&r.full_name));
         let translated = komi_file.translations.get(&r.full_name).map(|s| s.as_str());
         let tr_busy = translating.contains(&format!("desc:{}", r.full_name));
-        let (open, do_tr) = store_card(
+        let (open, do_tr, rect) = store_card(
             ui,
             r,
             installed_ver.as_deref(),
@@ -2876,6 +2877,7 @@ fn store_cards(
         } else if open {
             actions.push(StoreAction::Open(r.clone()));
         }
+        rect
     }
     let avail = ui.available_width();
     let cols: usize = if avail >= 1020.0 {
@@ -2895,19 +2897,68 @@ fn store_cards(
     let gap = 10.0;
     let col_w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(160.0);
     for chunk in repos.chunks(cols) {
+        let mut rects: Vec<egui::Rect> = Vec::with_capacity(chunk.len());
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             for r in chunk {
-                ui.allocate_ui_with_layout(
-                    Vec2::new(col_w, 0.0),
-                    Layout::top_down(Align::Min),
-                    |ui| {
-                        ui.set_width(col_w);
-                        draw_one(ui, komi_file, translating, r, all_faved, actions);
-                    },
-                );
+                let rect = ui
+                    .allocate_ui_with_layout(
+                        Vec2::new(col_w, 0.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_width(col_w);
+                            draw_one(ui, komi_file, translating, r, all_faved, actions)
+                        },
+                    )
+                    .inner;
+                rects.push(rect);
             }
         });
+        // 同一行卡片拉齐到最高卡片的底部，保持网格高度统一
+        let max_bottom = rects.iter().map(|r| r.bottom()).fold(0.0_f32, f32::max);
+        for (r, rect) in chunk.iter().zip(rects.iter()) {
+            if max_bottom - rect.bottom() > 1.0 {
+                let full = egui::Rect::from_min_max(
+                    rect.min,
+                    egui::pos2(rect.right(), max_bottom),
+                );
+                // 先覆盖原卡片底部 10px（内边距内，无内容）的圆角/描边，再画加高后的整卡描边
+                let ext = egui::Rect::from_min_max(
+                    egui::pos2(rect.left(), rect.bottom() - 10.0),
+                    full.max,
+                );
+                ui.painter().rect_filled(
+                    ext,
+                    CornerRadius {
+                        nw: 0,
+                        ne: 0,
+                        sw: 10,
+                        se: 10,
+                    },
+                    CARD(),
+                );
+                ui.painter().rect_stroke(
+                    full,
+                    CornerRadius::same(10),
+                    Stroke::new(1.0_f32, BORDER()),
+                    egui::StrokeKind::Inside,
+                );
+                let ext_hit = egui::Rect::from_min_max(
+                    egui::pos2(full.left(), rect.bottom() - 1.0),
+                    full.max,
+                );
+                let resp = ui
+                    .interact(
+                        ext_hit,
+                        ui.id().with(("komi_card_ext", &r.full_name)),
+                        egui::Sense::click(),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if resp.clicked() {
+                    actions.push(StoreAction::Open(r.clone()));
+                }
+            }
+        }
         ui.add_space(gap);
     }
 }

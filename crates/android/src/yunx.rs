@@ -5,8 +5,8 @@
 //! 只把桌面端的横向排布改为竖屏自适应（按钮行自动换行，弹窗宽度随屏宽收窄）。
 
 use crate::ui::{
-    btn_width, chip_flow, chip_flow_icons, flow_row, fmt_local_time, pill, progress_bar, shorten_chars, sidebar_item_icon,
-    small_btn, NavIcon, ACCENT, ACCENT_BG, ACCENT_TEXT, BODY, BORDER, CARD, MUTED, OK, OK_BG, SKY, SKY_BG, TEXT, TRACK,
+    btn_width, chip_flow_icons, flow_row, fmt_local_time, pill, progress_bar, shorten_chars, small_btn,
+    NavIcon, ACCENT, ACCENT_BG, ACCENT_TEXT, BODY, BORDER, CARD, MUTED, OK, OK_BG, SKY, SKY_BG, TEXT, TRACK,
     WARN, WARN_BG,
 };
 use armory_core::{download, drive, model, util, video, weblogin, yunx};
