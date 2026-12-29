@@ -2738,11 +2738,25 @@ impl YunxUi {
                 continue;
             }
             card_stroke(ui, invalid, editing || web_active, |ui| {
-                ui.horizontal_wrapped(|ui| {
+                // 未登录卡片两行：第一行图标 + 平台 + 右侧「去登录」，第二行说明文字
+                ui.horizontal(|ui| {
                     platform_logo(ui, key, p.label, 34.0);
                     ui.label(RichText::new(p.label).size(14.0).strong().color(TEXT()));
                     if logged && accounts.len() > 1 {
                         pill(ui, &format!("{} 个账号", accounts.len()), ACCENT_BG(), ACCENT());
+                    }
+                    if !logged {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if !web_active && (web_supported || pwd_supported) {
+                                if small_btn(ui, "去登录", 1) {
+                                    web_start = Some(if other_web_active {
+                                        "__busy__".into()
+                                    } else {
+                                        key.to_string()
+                                    });
+                                }
+                            }
+                        });
                     }
                 });
                 if logged {
@@ -2846,11 +2860,6 @@ impl YunxUi {
                         }
                     }
                 } else {
-                    if web_supported || pwd_supported {
-                        if small_btn(ui, "去登录", 1) {
-                            web_start = Some(if other_web_active { "__busy__".into() } else { key.to_string() });
-                        }
-                    }
                     let mlbl = if editing {
                         "收起"
                     } else if matches!(key, "chengtong" | "guangya" | "webdav") {
