@@ -2775,7 +2775,7 @@ impl YunxUi {
                 }
                 continue;
             }
-            card_stroke(ui, invalid, editing || web_active, |ui| {
+            card_stroke_pad(ui, invalid, editing || web_active, 14.0, 7.0, |ui| {
                 // 对齐桌面端：左侧图标 + 中间两行文本（平台名/说明或账号），右侧按钮垂直居中
                 let desc = if *is_video {
                     "自动获取登录 Cookie"
@@ -2813,14 +2813,14 @@ impl YunxUi {
                         - if n_btn > 0 { gap * (n_btn as f32 + 1.0) + reserve } else { 0.0 })
                         .max(90.0);
                     let text_col = ui.allocate_ui_with_layout(
-                        Vec2::new(text_w, 44.0),
+                        Vec2::new(text_w, 32.0),
                         Layout::top_down(Align::Min),
                         |ui| {
                             ui.set_width(text_w);
-                            ui.set_min_height(44.0);
-                            ui.spacing_mut().item_spacing.y = 3.0;
+                            ui.set_min_height(32.0);
+                            ui.spacing_mut().item_spacing.y = 1.0;
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new(p.label).size(14.0).strong().color(TEXT()));
+                                ui.label(RichText::new(p.label).size(13.5).strong().color(TEXT()));
                                 if logged && accounts.len() > 1 {
                                     pill(ui, &format!("{} 个账号", accounts.len()), ACCENT_BG(), ACCENT());
                                 }
@@ -2884,7 +2884,7 @@ impl YunxUi {
                                 }
                             } else {
                                 ui.add(
-                                    egui::Label::new(RichText::new(desc).size(11.5).color(MUTED()))
+                                    egui::Label::new(RichText::new(desc).size(11.0).color(MUTED()))
                                         .truncate(),
                                 );
                                 if editing && self.pan_add_new {
@@ -4571,6 +4571,17 @@ fn modals(&mut self, _ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut Vec<
 
 /// 带描边的卡片（对应桌面端账号卡片：失效用 warn 色、编辑 / 等待登录用 accent 色）
 fn card_stroke(ui: &mut egui::Ui, warn: bool, accent: bool, add: impl FnOnce(&mut egui::Ui)) {
+    card_stroke_pad(ui, warn, accent, 14.0, 14.0, add);
+}
+
+fn card_stroke_pad(
+    ui: &mut egui::Ui,
+    warn: bool,
+    accent: bool,
+    pad_x: f32,
+    pad_y: f32,
+    add: impl FnOnce(&mut egui::Ui),
+) {
     let (w, color) = if accent {
         (1.5_f32, ACCENT())
     } else if warn {
@@ -4582,7 +4593,7 @@ fn card_stroke(ui: &mut egui::Ui, warn: bool, accent: bool, add: impl FnOnce(&mu
         .fill(CARD())
         .stroke(Stroke::new(w, color))
         .corner_radius(CornerRadius::same(14))
-        .inner_margin(Margin::same(14))
+        .inner_margin(Margin::symmetric(pad_x.round() as i8, pad_y.round() as i8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add(ui);
