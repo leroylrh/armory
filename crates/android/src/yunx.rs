@@ -2479,14 +2479,6 @@ impl YunxUi {
                 }
             });
         });
-        ui.add(
-            egui::Label::new(
-                RichText::new("每个平台可登录多个账号；主账号用于列目录 / 转存 / 下载 / 解析；多账号可在「更多」里开启并列展开")
-                    .size(11.5)
-                    .color(MUTED()),
-            )
-            .wrap(),
-        );
         if refresh_click {
             self.pan_infos.clear();
             self.start_pan_refresh(ctx, None);
