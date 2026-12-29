@@ -1777,17 +1777,26 @@ impl YunxUi {
         }
         ui.add_space(4.0);
 
-        if self.tab == 1 {
-            if matches!(self.stage, Stage::Drive(_)) {
-                if let Stage::Drive(d) = std::mem::replace(&mut self.stage, Stage::Idle) {
-                    self.drive_view(ui, ctx, actions, d);
+        // 顶部「解析下载 / 账号」入口固定，仅下方内容独立滚动（标题栏不随内容滚走）
+        let scroll_id = if self.tab == 1 { "yunx_accounts_scroll" } else { "yunx_parse_scroll" };
+        egui::ScrollArea::vertical()
+            .id_salt(scroll_id)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                if self.tab == 1 {
+                    if matches!(self.stage, Stage::Drive(_)) {
+                        if let Stage::Drive(d) = std::mem::replace(&mut self.stage, Stage::Idle) {
+                            self.drive_view(ui, ctx, actions, d);
+                        }
+                    } else {
+                        self.accounts_view(ui, ctx, actions);
+                    }
+                } else {
+                    self.parse_view(ui, ctx, actions);
                 }
-            } else {
-                self.accounts_view(ui, ctx, actions);
-            }
-        } else {
-            self.parse_view(ui, ctx, actions);
-        }
+                ui.add_space(14.0);
+            });
         let w = modal_width(self.last_w.max(200.0));
         self.modals(ui, ctx, actions, w);
     }

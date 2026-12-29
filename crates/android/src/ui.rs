@@ -281,6 +281,20 @@ pub struct ArmoryApp {
     last_notif_poll: Option<std::time::Instant>,
     notif_active: bool,
     notif_was_running: bool,
+    /// 触摸滑动惯性（Android 帧率低时 egui 自带 kinetic 采样不到速度，这里自追踪速度并注入惯性滚动）
+    fling: TouchFling,
+}
+
+#[derive(Default)]
+struct TouchFling {
+    down: bool,
+    pos: Option<egui::Pos2>,
+    time: f64,
+    vel: Vec2,
+    fling: Vec2,
+    start_pos: Option<egui::Pos2>,
+    start_time: f64,
+    samples: u32,
 }
 
 impl ArmoryApp {
@@ -318,6 +332,92 @@ impl ArmoryApp {
             last_notif_poll: None,
             notif_active: false,
             notif_was_running: false,
+            fling: TouchFling::default(),
+        }
+    }
+
+    /// 追踪手指速度：抬起后若 egui 自身未采样到速度（帧率低/事件合并），注入平滑惯性滚动。
+    fn pump_fling(&mut self, ctx: &egui::Context) {
+        let (down, pos, time, dt) = ctx.input(|i| {
+            (
+                i.pointer.primary_down(),
+                i.pointer.latest_pos(),
+                i.time,
+                i.stable_dt.clamp(0.001, 0.05),
+            )
+        });
+        let t = &mut self.fling;
+        if down {
+            // 手指按下时停止残留惯性
+            t.fling = Vec2::ZERO;
+            if !t.down {
+                t.down = true;
+                t.samples = 0;
+                t.pos = None;
+                t.vel = Vec2::ZERO;
+                t.start_pos = None;
+            }
+            if let Some(p) = pos {
+                if t.start_pos.is_none() {
+                    // 第一帧就记录起点，低帧率下滑动只跨 1~2 帧时也能用平均速度估算
+                    let delta = ctx.input(|i| i.pointer.delta());
+                    t.start_pos = Some(p - delta);
+                    t.start_time = time - dt as f64;
+                    t.pos = Some(p);
+                    t.time = time;
+                } else if let Some(last) = t.pos {
+                    let d = p - last;
+                    let dts = (time - t.time).max(0.001) as f32;
+                    let inst = Vec2::new(
+                        (d.x / dts).clamp(-14000.0, 14000.0),
+                        (d.y / dts).clamp(-14000.0, 14000.0),
+                    );
+                    t.vel = t.vel * 0.2 + inst * 0.8;
+                    t.samples = t.samples.saturating_add(1);
+                    t.pos = Some(p);
+                    t.time = time;
+                }
+            }
+        } else if t.down {
+            t.down = false;
+            let release_pos = pos.or(t.pos);
+            let tracked = std::mem::take(&mut t.vel);
+            let avg = match (release_pos, t.start_pos) {
+                (Some(p), Some(s)) if time - t.start_time > 0.02 && (p - s).length() > 16.0 => {
+                    let secs = (time - t.start_time).max(0.02) as f32;
+                    (p - s) / secs
+                }
+                _ => Vec2::ZERO,
+            };
+            let v = if t.samples == 0 { avg } else { tracked };
+            t.pos = None;
+            t.start_pos = None;
+            let ev = ctx.input(|i| i.pointer.velocity());
+            // 若 egui 已经拿到速度，说明内置 kinetic 会生效，避免叠加；否则使用自追踪速度
+            let v = if ev.length() > 100.0 { Vec2::ZERO } else { v };
+            let (ax, ay) = (v.x.abs(), v.y.abs());
+            if ay > ax * 1.1 && ay > 220.0 {
+                t.fling = Vec2::new(0.0, v.y.clamp(-9000.0, 9000.0));
+            } else if ax > ay * 1.1 && ax > 220.0 {
+                t.fling = Vec2::new(v.x.clamp(-9000.0, 9000.0), 0.0);
+            } else {
+                t.fling = Vec2::ZERO;
+            }
+        }
+        if t.fling.length() > 20.0 {
+            // 指数衰减：初速度越大滑得越远，手感接近 Android OverScroller 的 friction
+            let decay = (-3.2 * dt).exp();
+            t.fling *= decay;
+            if t.fling.length() < 20.0 {
+                t.fling = Vec2::ZERO;
+            } else {
+                let d = t.fling * dt;
+                // 交给本帧首个 ScrollArea 消费（不依赖指针仍悬停在列表上，触摸抬起后依然生效）
+                ctx.data_mut(|data| {
+                    data.insert_temp(egui::Id::new("armory_fling_delta"), d);
+                });
+                ctx.request_repaint();
+            }
         }
     }
 
@@ -1199,6 +1299,7 @@ impl ArmoryApp {
 
 impl eframe::App for ArmoryApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.pump_fling(ctx);
         if self.pending_auto_parse {
             self.pending_auto_parse = false;
             self.yunx.start_parse(ctx);
@@ -1434,8 +1535,6 @@ impl eframe::App for ArmoryApp {
                 });
         }
 
-        let jump_top = self.store.scroll_top;
-        self.store.scroll_top = false;
         let bottom_pad = if wide && cfg!(target_os = "android") { safe_b + 4.0 } else { 0.0 };
         let central_margin = if cur_tab == MainTab::Settings {
             Margin {
@@ -1474,25 +1573,22 @@ impl eframe::App for ArmoryApp {
                     self.local.page(ui, ctx);
                     return;
                 }
-                let mut sa = egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .id_salt("main_scroll");
-                if jump_top {
-                    sa = sa.vertical_scroll_offset(0.0);
+                // Komi / YunX 各自维护「固定头部 + 独立滚动列表」，避免标题栏与筛选区跟随内容滚走
+                ui.set_min_width(page_w);
+                ui.set_max_width(page_w);
+                ui.set_width(page_w);
+                ui.add_space(10.0);
+                if let Some(d) = ctx.data_mut(|data| {
+                    data.remove_temp::<Vec2>(egui::Id::new("armory_fling_delta"))
+                }) {
+                    ui.scroll_with_delta_animation(d, egui::style::ScrollAnimation::none());
                 }
-                sa.show(ui, |ui| {
-                    ui.set_min_width(page_w);
-                    ui.set_max_width(page_w);
-                    ui.set_width(page_w);
-                    ui.add_space(10.0);
-                    match cur_tab {
-                        MainTab::Yunx => self.yunx.page(ui, ctx, &mut yunx_actions),
-                        MainTab::Local => self.local.page(ui, ctx),
-                        MainTab::Komi => store_page(ui, &mut self.store, &mut store_actions),
-                        MainTab::Settings => {}
-                    }
-                    ui.add_space(14.0);
-                });
+                match cur_tab {
+                    MainTab::Yunx => self.yunx.page(ui, ctx, &mut yunx_actions),
+                    MainTab::Local => self.local.page(ui, ctx),
+                    MainTab::Komi => store_page(ui, &mut self.store, &mut store_actions),
+                    MainTab::Settings => {}
+                }
             });
 
         // ---------- 设置页事件 ----------
@@ -1683,24 +1779,13 @@ fn nav_rail_btn(ui: &mut egui::Ui, title: &str, selected: bool) -> bool {
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
-/// 横向可滚动 chip 行（参考原版 Android FilterChip 横滑）：返回被点击项索引
+/// 筛选 chip 行：自动换行排布，避免横向滚动在屏幕右缘把文字截成半个字
 pub(crate) fn chip_scroll_row(ui: &mut egui::Ui, items: &[(String, bool)], id: &str) -> Option<usize> {
-    let mut clicked = None;
-    egui::ScrollArea::horizontal()
-        .id_salt(id)
-        .auto_shrink([false, true])
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                for (i, (title, selected)) in items.iter().enumerate() {
-                    if chip_btn(ui, title, *selected) {
-                        clicked = Some(i);
-                    }
-                }
-            });
-        });
-    clicked
+    ui.push_id(id, |ui| {
+        let avail = ui.available_width();
+        chip_flow(ui, items, avail)
+    })
+    .inner
 }
 
 /// 模态弹窗半透明遮罩：拦截背景点击并压暗，返回遮罩本身是否被点击（点击空白关闭）
@@ -1927,9 +2012,9 @@ pub(crate) fn pill(ui: &mut egui::Ui, text: &str, bg: Color32, fg: Color32) {
 /// 侧栏筛选项 → 竖屏横向小按钮
 fn chip_btn(ui: &mut egui::Ui, label: &str, selected: bool) -> bool {
     ui.scope(|ui| {
-        ui.spacing_mut().button_padding = Vec2::new(10.0, 5.0);
+        ui.spacing_mut().button_padding = Vec2::new(6.0, 6.0);
         let b = egui::Button::new(
-            RichText::new(label).size(12.5).color(if selected { ACCENT_TEXT() } else { BODY() }),
+            RichText::new(label).size(11.5).color(if selected { ACCENT_TEXT() } else { BODY() }),
         )
         .wrap_mode(egui::TextWrapMode::Extend)
         .fill(if selected { ACCENT() } else { CARD() })
@@ -1938,7 +2023,7 @@ fn chip_btn(ui: &mut egui::Ui, label: &str, selected: bool) -> bool {
         } else {
             Stroke::new(1.0_f32, BORDER())
         })
-        .corner_radius(CornerRadius::same(7));
+        .corner_radius(CornerRadius::same(6));
         ui.add(b).clicked()
     })
     .inner
@@ -2064,10 +2149,10 @@ pub(crate) fn flow_row(
 pub(crate) fn chip_flow(ui: &mut egui::Ui, items: &[(String, bool)], avail: f32) -> Option<usize> {
     let widths: Vec<f32> = items
         .iter()
-        .map(|(t, _)| measure_text(ui, t, 12.5) + 26.0)
+        .map(|(t, _)| measure_text(ui, t, 11.5) + 16.0)
         .collect();
     let mut clicked = None;
-    flow_row(ui, avail, &widths, 8.0, |ui, i| {
+    flow_row(ui, avail, &widths, 5.0, |ui, i| {
         let (t, sel) = &items[i];
         if chip_btn(ui, t, *sel) {
             clicked = Some(i);
@@ -2276,15 +2361,15 @@ fn store_card(
                     ui.set_width(tw);
                     ui.set_max_width(tw);
                     ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.add(egui::Label::new(RichText::new(&r.name).size(14.0).strong().color(TEXT())).truncate());
+                    ui.add(egui::Label::new(RichText::new(&r.name).size(14.0).strong().color(TEXT())).wrap());
                     ui.add(
                         egui::Label::new(
-                            RichText::new(shorten_chars(&r.full_name, 30))
+                            RichText::new(&r.full_name)
                                 .size(11.0)
                                 .monospace()
                                 .color(MUTED()),
                         )
-                        .truncate(),
+                        .wrap(),
                     );
                 });
                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
@@ -2310,7 +2395,7 @@ fn store_card(
             let desc = if desc_empty {
                 "（没有描述）".to_string()
             } else {
-                shorten_chars(desc_src.trim(), 84)
+                desc_src.trim().to_string()
             };
             ui.add(
                 egui::Label::new(
@@ -2331,8 +2416,11 @@ fn store_card(
                 if !r.language.is_empty() {
                     pill(ui, &r.language, TRACK(), MUTED());
                 }
-                for t in r.topics.iter().take(2) {
-                    pill(ui, &shorten_chars(t, 14), TRACK(), MUTED());
+                for t in r.topics.iter().take(3) {
+                    pill(ui, t, TRACK(), MUTED());
+                }
+                if r.topics.len() > 3 {
+                    pill(ui, &format!("+{}", r.topics.len() - 3), TRACK(), MUTED());
                 }
                 if let Some(v) = installed {
                     pill(ui, &format!("已装 v{}", v), OK_BG(), OK());
@@ -2505,8 +2593,7 @@ fn store_page(ui: &mut egui::Ui, st: &mut StoreState, actions: &mut Vec<StoreAct
     ui.label(RichText::new(title).size(14.0).strong().color(TEXT()));
     ui.add_space(3.0);
 
-    // 紧凑筛选区（参考原版 Android FilterChip 横滑）：
-    // 页签 + 我的合并为一行；平台 / 分类各一行横滑，去掉重复的分组标题与折行
+    // 紧凑筛选区：页签 + 平台 + 分类全部自动换行排布（不横向滚动、不截断文字）
     let avail = ui.available_width();
     let _ = avail;
     {
@@ -2586,6 +2673,16 @@ fn store_page(ui: &mut egui::Ui, st: &mut StoreState, actions: &mut Vec<StoreAct
     }
     ui.add_space(4.0);
 
+    let top_reset = st.scroll_top;
+    st.scroll_top = false;
+    let mut sa = egui::ScrollArea::vertical()
+        .id_salt("store_list_scroll")
+        .auto_shrink([false, false]);
+    if top_reset {
+        sa = sa.vertical_scroll_offset(0.0);
+    }
+    sa.show(ui, |ui| {
+    ui.set_min_width(ui.available_width());
     let komi_file = st.komi_file.clone();
     match st.tab {
         StoreTab::Discover | StoreTab::Rank => {
@@ -2664,12 +2761,12 @@ fn store_page(ui: &mut egui::Ui, st: &mut StoreState, actions: &mut Vec<StoreAct
                                 });
                                 ui.add(
                                     egui::Label::new(
-                                        RichText::new(shorten_chars(&it.full_name, 46))
+                                        RichText::new(&it.full_name)
                                             .size(11.5)
                                             .monospace()
                                             .color(MUTED()),
                                     )
-                                    .truncate(),
+                                    .wrap(),
                                 );
                             });
                         });
@@ -2832,6 +2929,8 @@ fn store_page(ui: &mut egui::Ui, st: &mut StoreState, actions: &mut Vec<StoreAct
             }
         }
     }
+    ui.add_space(14.0);
+    });
 }
 
 /// 仓库详情页（对应桌面端 komi_detail_toolbar + komi_detail_page）；返回 true 表示点了「← 返回列表」
@@ -2850,6 +2949,12 @@ fn store_detail_page(
         ui.label(RichText::new("Komi Store / 仓库详情").size(12.0).color(MUTED()));
     });
     ui.add_space(4.0);
+    // 「← 返回列表」工具栏固定，仅下方详情内容独立滚动
+    egui::ScrollArea::vertical()
+        .id_salt("store_detail_body_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
     let full_name = d.repo.full_name.clone();
     let desc_has_tr = st.komi_file.translations.contains_key(&full_name);
     let desc_busy = st.translating.contains(&format!("desc:{}", full_name));
@@ -3010,8 +3115,8 @@ fn store_detail_page(
             if !repo.topics.is_empty() {
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
-                    for t in repo.topics.iter().take(8) {
-                        pill(ui, &format!("#{}", shorten_chars(t, 16)), TRACK(), MUTED());
+                    for t in &repo.topics {
+                        pill(ui, &format!("#{}", t), TRACK(), MUTED());
                     }
                 });
             }
@@ -3144,7 +3249,7 @@ fn store_detail_page(
                         pill(ui, "★ 推荐", CARD(), ACCENT());
                         ui.add(
                             egui::Label::new(
-                                RichText::new(shorten_chars(&a.name, 52)).size(12.0).color(TEXT()),
+                                RichText::new(&a.name).size(12.0).color(TEXT()),
                             )
                             .wrap(),
                         );
@@ -3188,7 +3293,7 @@ fn store_detail_page(
                         pill(ui, ap, TRACK(), MUTED());
                         ui.add(
                             egui::Label::new(
-                                RichText::new(shorten_chars(&a.name, 56)).size(12.0).color(TEXT()),
+                                RichText::new(&a.name).size(12.0).color(TEXT()),
                             )
                             .wrap(),
                         );
@@ -3388,7 +3493,8 @@ fn store_detail_page(
         ui.label(RichText::new("（该仓库没有可读取的 README）").size(12.0).color(MUTED()));
     }
     ui.add_space(8.0);
-
+        });
+    ui.add_space(12.0);
     back
 }
 

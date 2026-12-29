@@ -334,7 +334,7 @@ impl LocalUi {
                 );
             });
 
-        // 单行横滑筛选（状态 + 分类合并，参考 Android FilterChip 横滑，减少纵向占用）
+        // 筛选 chip（状态 + 分类，自动换行，不截断文字）
         ui.add_space(4.0);
         let user_n = self.file.entries.iter().filter(|e| !e.system).count();
         let sys_n = self.file.entries.iter().filter(|e| e.system).count();
