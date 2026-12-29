@@ -252,6 +252,66 @@ pub fn copy_text(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// 读取系统剪贴板文本（仅前台窗口可读；无内容或系统限制时返回空串）
+pub fn clipboard_text() -> String {
+    let Some((vm_ptr, act)) = share::target() else {
+        return String::new();
+    };
+    let Ok(vm) = (unsafe { JavaVM::from_raw(vm_ptr as *mut RawJavaVM) }) else {
+        return String::new();
+    };
+    let Ok(mut env) = vm.attach_current_thread() else {
+        return String::new();
+    };
+    let activity = unsafe { JObject::from_raw(act as jobject) };
+    let res: jni::errors::Result<String> = (|| {
+        let svc_name = env.new_string("clipboard")?;
+        let cm = env
+            .call_method(
+                activity,
+                "getSystemService",
+                "(Ljava/lang/String;)Ljava/lang/Object;",
+                &[(&svc_name).into()],
+            )?
+            .l()?;
+        let _ = env.delete_local_ref(svc_name);
+        if cm.is_null() {
+            return Ok(String::new());
+        }
+        let clip = env.call_method(&cm, "getPrimaryClip", "()Landroid/content/ClipData;", &[])?.l()?;
+        if clip.is_null() {
+            let _ = env.delete_local_ref(cm);
+            return Ok(String::new());
+        }
+        let item = env.call_method(&clip, "getItemAt", "(I)Landroid/content/ClipData$Item;", &[0i32.into()])?.l()?;
+        if item.is_null() {
+            let _ = env.delete_local_ref(clip);
+            let _ = env.delete_local_ref(cm);
+            return Ok(String::new());
+        }
+        let text_obj = env.call_method(&item, "getText", "()Ljava/lang/CharSequence;", &[])?.l()?;
+        let mut out = String::new();
+        if !text_obj.is_null() {
+            let text = env.call_method(&text_obj, "toString", "()Ljava/lang/String;", &[])?.l()?;
+            if !text.is_null() {
+                let js = unsafe { JString::from_raw(text.into_raw()) };
+                out = env.get_string(&js).map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+                let _ = env.delete_local_ref(js);
+            }
+            let _ = env.delete_local_ref(text_obj);
+        }
+        let _ = env.delete_local_ref(item);
+        let _ = env.delete_local_ref(clip);
+        let _ = env.delete_local_ref(cm);
+        Ok(out)
+    })();
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+        return String::new();
+    }
+    res.unwrap_or_default()
+}
+
 // ---------------------------------------------------------------------------
 // 本机软件：调用 MainActivity 上的 PackageManager 方法
 // ---------------------------------------------------------------------------
@@ -741,7 +801,9 @@ fn mime_of(name: &str) -> &'static str {
         "pdf" => "application/pdf",
         "zip" => "application/zip",
         "apk" => "application/vnd.android.package-archive",
-        "txt" | "md" | "json" | "log" | "csv" => "text/plain",
+        "json" => "application/json",
+        "csv" => "text/csv",
+        "txt" | "md" | "log" => "text/plain",
         _ => "application/octet-stream",
     }
 }
@@ -1159,6 +1221,16 @@ pub fn has_notification_permission() -> bool {
 /// 申请 Android 13+ 通知权限
 pub fn request_notification_permission() {
     call_activity_void("requestNotificationPermission");
+}
+
+/// 是否已获得「所有文件访问权限」（文件夹同步读写公共目录需要）
+pub fn has_all_files_permission() -> bool {
+    call_activity_bool("hasAllFilesPermission", false)
+}
+
+/// 跳转系统「所有文件访问权限」授权页
+pub fn request_all_files_permission() {
+    call_activity_void("requestAllFilesPermission");
 }
 
 /// 是否已忽略电池优化（后台下载更稳定）

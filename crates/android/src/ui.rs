@@ -172,6 +172,8 @@ struct StoreState {
     notice_since: f64,
     /// 展开 GitHub 令牌输入框
     show_token: bool,
+    /// 令牌输入框是否明文显示
+    token_visible: bool,
     /// 正在翻译的条目：`desc:<full>` / `readme:<full>` / `release:<full@tag>`
     translating: HashSet<String>,
     /// 本次运行中翻译失败的条目（自动翻译不再重复重试，手动点击会清除）
@@ -216,6 +218,7 @@ impl StoreState {
             notice_last: String::new(),
             notice_since: 0.0,
             show_token: false,
+            token_visible: false,
             translating: HashSet::new(),
             tr_failed: HashSet::new(),
         }
@@ -286,6 +289,14 @@ pub struct ArmoryApp {
     settings: crate::settings::SettingsUi,
     /// 后台同步 / 测试连接结果通道：(是否测试连接, 结果)
     sync_rx: Option<Receiver<(bool, Result<String, String>)>>,
+    /// 检查新版后台结果通道：(是否自动检查, 结果)
+    update_rx: Option<Receiver<(bool, Result<crate::selfupdate::ReleaseInfo, String>)>>,
+    /// 自动检测更新：下次允许检查的时间（启动约 2 秒后一次，之后每 6 小时）
+    next_auto_update: Option<std::time::Instant>,
+    /// 自动同步：下次允许同步的时间（启动约 5 秒后一次，之后每 10 分钟）
+    next_auto_sync: Option<std::time::Instant>,
+    /// 等待「安装未知应用」授权后继续的自身更新 APK
+    pending_update: Option<(String, String)>,
     /// 根页面首次按返回键的时间（2 秒内再次返回退出应用）
     last_root_back: Option<std::time::Instant>,
     /// 系统安全区像素 (left, top, right, bottom)：状态栏 / 导航栏 / 刘海 / 输入法
@@ -342,6 +353,10 @@ impl ArmoryApp {
             jobs_open: false,
             settings: crate::settings::SettingsUi::new(settings),
             sync_rx: None,
+            update_rx: None,
+            next_auto_update: None,
+            next_auto_sync: None,
+            pending_update: None,
             last_root_back: None,
             insets_px: [0.0; 4],
             ime_px: 0.0,
@@ -446,6 +461,13 @@ impl ArmoryApp {
             return;
         }
         let cfg = armory_core::sync::SyncConfig::from_settings(&self.settings.settings);
+        if cfg.kind.eq_ignore_ascii_case("folder") && !crate::has_all_files_permission() {
+            self.settings.sync_last = format!(
+                "无法{}：请先在「设置 → 下载与网络 → 系统权限」开启「所有文件访问权限」",
+                if test_only { "测试连接" } else { "同步" }
+            );
+            return;
+        }
         if let Err(e) = cfg.validate() {
             self.settings.sync_last = format!("无法{}：{}", if test_only { "测试连接" } else { "同步" }, e);
             return;
@@ -466,6 +488,89 @@ impl ArmoryApp {
         });
     }
 
+    /// 后台检查新版：手动（设置页）或自动（启动 2 秒后 / 每 6 小时）
+    fn start_update_check(&mut self, ctx: &egui::Context, auto: bool) {
+        if self.update_rx.is_some() {
+            return;
+        }
+        self.settings.update_checking = true;
+        if !auto {
+            self.settings.update_result = None;
+        }
+        let (tx, rx) = channel();
+        self.update_rx = Some(rx);
+        let token = crate::settings::active().gitee_token.trim().to_string();
+        let ui_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let res = crate::selfupdate::check_latest(&token);
+            let _ = tx.send((auto, res));
+            ui_ctx.request_repaint();
+        });
+    }
+
+    fn poll_update_task(&mut self, ctx: &egui::Context) {
+        let got = match &self.update_rx {
+            None => return,
+            Some(rx) => rx.try_recv(),
+        };
+        match got {
+            Ok((auto, res)) => {
+                self.update_rx = None;
+                if auto {
+                    if let Ok(info) = &res {
+                        if crate::selfupdate::is_newer(&info.version, crate::VERSION) {
+                            crate::notify_download(
+                                "藏器发现新版本",
+                                &format!("v{} 已发布，可在「设置 → 更新与项目」下载安装", info.version),
+                                None,
+                                false,
+                            );
+                        }
+                    }
+                    if res.is_err() {
+                        self.settings.update_checking = false;
+                        return;
+                    }
+                }
+                self.settings.set_update_result(res);
+                ctx.request_repaint();
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.update_rx = None;
+                self.settings.update_checking = false;
+            }
+        }
+    }
+
+    /// 下载并安装新版 APK：未授权「安装未知应用」时先跳系统授权页，返回后自动续传
+    fn start_update_install(&mut self, ctx: &egui::Context, name: String, url: String) {
+        if !crate::has_install_permission() {
+            crate::request_install_permission();
+            self.pending_update = Some((name, url));
+            self.settings.notice = "请允许「藏器」安装应用，授权返回后自动开始下载".into();
+            ctx.request_repaint();
+            return;
+        }
+        let dir = util::download_root().join("Update");
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            self.settings.notice = format!("无法创建下载目录：{}", e);
+            return;
+        }
+        let dest = dir.join(safe_file_name(&name));
+        let label = format!("藏器更新 · {}", name);
+        let dest_t = dest.clone();
+        self.settings.notice = "已开始下载新版安装包，可在任务日志查看进度".into();
+        // record 使用哨兵 full_name：下载完成后调起系统安装器，但不写入 Komi「已安装」
+        let meta = Some(("__app_update__".to_string(), "藏器".to_string(), String::new()));
+        self.spawn_download(ctx, label, dest, meta, move |prog, cancel| {
+            let (opts, threads, mirrors) = crate::settings::download_profile();
+            let agent = download::new_agent();
+            let cands = download::candidates_for(&url, &mirrors);
+            yunx::download_resume_opts(&agent, &cands, &dest_t, threads, prog, cancel, &[], &opts)
+        });
+    }
+
     fn poll_sync_task(&mut self, ctx: &egui::Context) {
         let msg = match &self.sync_rx {
             None => return,
@@ -480,8 +585,9 @@ impl ArmoryApp {
                         if test_only {
                             format!("连接正常：{}", msg)
                         } else {
-                            self.local = crate::LocalUi::new();
                             self.local.rescan(ctx);
+                            self.store.komi_file = komi::load();
+                            self.yunx.reload_after_sync();
                             msg
                         }
                     }
@@ -627,22 +733,24 @@ impl ArmoryApp {
                         let _ = std::fs::remove_file(&dest);
                         let _ = std::fs::remove_file(format!("{}.shxmeta", dest.display()));
                     }
-                    // 调起系统安装器成功后记入「已安装」列表（与桌面端安装记录一致）
+                    // 调起系统安装器成功后记入「已安装」列表（与桌面端安装记录一致）；自身更新用哨兵不写 Komi
                     if let (Some((full, repo_name, version)), Some(Ok(()))) = (&record, &install) {
-                        let mut f = komi::load();
-                        f.installed.retain(|i| !i.full_name.eq_ignore_ascii_case(full));
-                        f.installed.insert(
-                            0,
-                            komi::InstalledItem {
-                                full_name: full.clone(),
-                                name: repo_name.clone(),
-                                version: version.clone(),
-                                asset: name.clone(),
-                                path: format!("/sdcard/Download/Armory/{}", name),
-                                time: fmt_local_time(komi::unix_now()),
-                            },
-                        );
-                        komi::save(&f);
+                        if full != "__app_update__" {
+                            let mut f = komi::load();
+                            f.installed.retain(|i| !i.full_name.eq_ignore_ascii_case(full));
+                            f.installed.insert(
+                                0,
+                                komi::InstalledItem {
+                                    full_name: full.clone(),
+                                    name: repo_name.clone(),
+                                    version: version.clone(),
+                                    asset: name.clone(),
+                                    path: format!("/sdcard/Download/Armory/{}", name),
+                                    time: fmt_local_time(komi::unix_now()),
+                                },
+                            );
+                            komi::save(&f);
+                        }
                     }
                     TaskResult::Done {
                         saved: published.map(|(label, _)| label),
@@ -1341,8 +1449,57 @@ impl eframe::App for ArmoryApp {
             self.insets_px = [l, t, r, b];
             self.ime_px = crate::ime_bottom_px();
             self.refresh_font_scale(ctx);
+            // 键盘弹出 / 收起后系统不一定会主动发帧：只要输入法占位仍非 0，就持续定时唤醒以轮询收起并恢复布局
+            if self.ime_px > 0.0 {
+                ctx.request_repaint_after(Duration::from_millis(120));
+            }
         }
         self.poll_sync_task(ctx);
+        self.poll_update_task(ctx);
+        // 自动检测更新：使用已保存设置；启动约 2 秒后首次检查，之后每 6 小时一次
+        if crate::settings::active().auto_check_update {
+            let now = std::time::Instant::now();
+            let due = match self.next_auto_update {
+                None => {
+                    self.next_auto_update = Some(now + Duration::from_secs(2));
+                    false
+                }
+                Some(t) => now >= t,
+            };
+            if due && self.update_rx.is_none() {
+                self.next_auto_update = Some(now + Duration::from_secs(6 * 3600));
+                self.start_update_check(ctx, true);
+            }
+            if let Some(t) = self.next_auto_update {
+                let d = t.saturating_duration_since(std::time::Instant::now());
+                ctx.request_repaint_after(d.max(Duration::from_millis(200)));
+            }
+        } else {
+            self.next_auto_update = None;
+        }
+        // 自动同步：使用已保存设置；启动约 5 秒后一次，之后每 10 分钟增量检查
+        let active_cfg = armory_core::sync::SyncConfig::from_settings(&crate::settings::active());
+        if crate::settings::active().sync_auto && active_cfg.is_configured() {
+            let now = std::time::Instant::now();
+            let due = match self.next_auto_sync {
+                None => {
+                    self.next_auto_sync = Some(now + Duration::from_secs(5));
+                    false
+                }
+                Some(t) => now >= t,
+            };
+            if due && !self.settings.sync_busy && !self.settings.open && self.tab != MainTab::Settings {
+                self.next_auto_sync = Some(now + Duration::from_secs(600));
+                self.settings.settings = crate::settings::active();
+                self.start_sync_task(ctx, false);
+            }
+            if let Some(t) = self.next_auto_sync {
+                let d = t.saturating_duration_since(std::time::Instant::now());
+                ctx.request_repaint_after(d.max(Duration::from_millis(200)));
+            }
+        } else {
+            self.next_auto_sync = None;
+        }
         // 跟随系统：从系统设置返回 / 系统深浅色变化后重新解析主题
         let focused = ctx.input(|i| i.focused);
         if focused && !self.last_focused {
@@ -1351,6 +1508,9 @@ impl eframe::App for ArmoryApp {
             self.insets_px = [l, t, r, b];
             self.ime_px = crate::ime_bottom_px();
             self.refresh_font_scale(ctx);
+            if self.tab == MainTab::Yunx {
+                self.yunx.check_clipboard();
+            }
             if self.settings.settings.theme == "system" {
                 let want_dark = crate::system_is_dark();
                 if want_dark != crate::theme::current().dark {
@@ -1363,6 +1523,13 @@ impl eframe::App for ArmoryApp {
                     self.start_asset_download(ctx, name, url, Some(meta));
                 } else {
                     self.store.notice = "尚未允许「藏器」安装应用，请授权后再点下载".into();
+                }
+            }
+            if let Some((name, url)) = self.pending_update.take() {
+                if crate::has_install_permission() {
+                    self.start_update_install(ctx, name, url);
+                } else {
+                    self.settings.notice = "尚未允许「藏器」安装应用，请授权后再点下载并安装".into();
                 }
             }
         }
@@ -1666,6 +1833,14 @@ impl eframe::App for ArmoryApp {
             crate::settings::SettingsEvent::Rescan => self.local.rescan(ctx),
             crate::settings::SettingsEvent::SyncNow => self.start_sync_task(ctx, false),
             crate::settings::SettingsEvent::TestSync => self.start_sync_task(ctx, true),
+            crate::settings::SettingsEvent::CheckUpdate => self.start_update_check(ctx, false),
+            crate::settings::SettingsEvent::InstallUpdate { name, url } => self.start_update_install(ctx, name, url),
+            crate::settings::SettingsEvent::ReloadData => {
+                self.local.rescan(ctx);
+                self.store.komi_file = komi::load();
+                self.store_reload(ctx);
+                self.yunx.reload_after_sync();
+            }
         }
         if self.settings.sync_busy {
             ctx.request_repaint_after(Duration::from_millis(200));
@@ -1691,6 +1866,9 @@ impl eframe::App for ArmoryApp {
                 }
                 if t == MainTab::Local {
                     self.local.on_resume(ctx);
+                }
+                if t == MainTab::Yunx {
+                    self.yunx.check_clipboard();
                 }
             }
         }
@@ -3517,11 +3695,11 @@ fn store_main(
                                 .size(12.0)
                                 .color(MUTED()),
                         );
-                        ui.add(
-                            egui::TextEdit::singleline(&mut st.token_input)
-                                .password(true)
-                                .hint_text(RichText::new("粘贴 GitHub 令牌（需含 Star 权限）").color(MUTED()))
-                                .desired_width(f32::INFINITY),
+                        crate::settings::password_field_with_eye(
+                            ui,
+                            &mut st.token_input,
+                            &mut st.token_visible,
+                            "粘贴 GitHub 令牌（需含 Star 权限）",
                         );
                         ui.add_space(4.0);
                         ui.horizontal_wrapped(|ui| {

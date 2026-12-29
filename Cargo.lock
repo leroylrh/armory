@@ -205,7 +205,9 @@ dependencies = [
  "armory-core",
  "eframe",
  "jni 0.21.1",
+ "regex",
  "serde_json",
+ "ureq",
  "winit",
 ]
 

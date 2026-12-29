@@ -4,9 +4,11 @@
 //! 其余分组卡片、主题卡片、开关、步进器、分段按钮与桌面端同款黑白灰阶视觉。
 
 use armory_core::model::{self, Settings};
+use armory_core::sync;
 use armory_core::util;
 use eframe::egui::{self, Align, Color32, CornerRadius, FontFamily, Layout, Margin, RichText, Stroke, Vec2};
 use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver};
 use std::sync::{OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
@@ -120,6 +122,9 @@ pub enum SettingsEvent {
     Rescan,
     SyncNow,
     TestSync,
+    CheckUpdate,
+    InstallUpdate { name: String, url: String },
+    ReloadData,
 }
 
 pub struct SettingsUi {
@@ -136,7 +141,22 @@ pub struct SettingsUi {
     perm_notif_applicable: bool,
     perm_notif_ok: bool,
     perm_battery_ok: bool,
+    perm_all_files_ok: bool,
     perm_checked_at: Option<Instant>,
+    /// 检查新版状态（由主界面后台线程更新）
+    pub update_checking: bool,
+    pub update_result: Option<Result<crate::selfupdate::ReleaseInfo, String>>,
+    /// 密码输入框明文切换
+    pw_github_visible: bool,
+    pw_gitee_visible: bool,
+    pw_sync_visible: bool,
+    pw_webdav_visible: bool,
+    /// 导出 / 导入后台任务
+    backup_rx: Option<Receiver<Result<(bool, String), String>>>,
+    backup_busy: bool,
+    pub backup_notice: String,
+    import_pick_pending: bool,
+    needs_reload: bool,
 }
 
 impl SettingsUi {
@@ -153,11 +173,28 @@ impl SettingsUi {
             perm_notif_applicable: false,
             perm_notif_ok: true,
             perm_battery_ok: true,
+            perm_all_files_ok: true,
             perm_checked_at: None,
+            update_checking: false,
+            update_result: None,
+            pw_github_visible: false,
+            pw_gitee_visible: false,
+            pw_sync_visible: false,
+            pw_webdav_visible: false,
+            backup_rx: None,
+            backup_busy: false,
+            backup_notice: String::new(),
+            import_pick_pending: false,
+            needs_reload: false,
         }
     }
 
-    /// 刷新系统权限状态（安装未知应用 / 通知 / 电池优化）
+    pub fn set_update_result(&mut self, res: Result<crate::selfupdate::ReleaseInfo, String>) {
+        self.update_checking = false;
+        self.update_result = Some(res);
+    }
+
+    /// 刷新系统权限状态（安装未知应用 / 通知 / 电池优化 / 所有文件访问）
     fn refresh_permissions(&mut self) {
         let now = Instant::now();
         if self.perm_checked_at.map_or(true, |t| now.duration_since(t) >= Duration::from_millis(500)) {
@@ -166,7 +203,93 @@ impl SettingsUi {
             self.perm_notif_applicable = crate::notification_permission_applicable();
             self.perm_notif_ok = crate::has_notification_permission();
             self.perm_battery_ok = crate::is_ignoring_battery_optimizations();
+            self.perm_all_files_ok = crate::has_all_files_permission();
         }
+    }
+
+    /// 后台导出 / 导入结果轮询
+    fn poll_backup_task(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        // 导入文件选择器：用户选完（或取消）后读取路径并在后台解密合并
+        if self.import_pick_pending {
+            if !crate::pick_files_running() {
+                self.import_pick_pending = false;
+                match crate::pick_files_take() {
+                    Ok(files) if !files.is_empty() => {
+                        let path = PathBuf::from(&files[0]);
+                        let pw = self.settings.sync_password.clone();
+                        let (tx, rx) = channel();
+                        self.backup_rx = Some(rx);
+                        self.backup_busy = true;
+                        self.backup_notice = "正在导入备份…".into();
+                        let ui_ctx = ctx.clone();
+                        std::thread::spawn(move || {
+                            let res = sync::import_file(&path, &pw)
+                                .map(|r| (true, r.summary()))
+                                .map_err(|e| format!("导入失败：{}", e));
+                            let _ = std::fs::remove_file(&path);
+                            let _ = tx.send(res);
+                            ui_ctx.request_repaint();
+                        });
+                    }
+                    Ok(_) => {}
+                    Err(e) => self.backup_notice = format!("导入失败：{}", e),
+                }
+            } else {
+                ui.ctx().request_repaint_after(Duration::from_millis(150));
+            }
+        }
+        let got = self.backup_rx.as_ref().and_then(|rx| rx.try_recv().ok());
+        if let Some(res) = got {
+            self.backup_rx = None;
+            self.backup_busy = false;
+            match res {
+                Ok((imported, msg)) => {
+                    self.backup_notice = msg;
+                    if imported {
+                        self.sync_last = "备份已导入".into();
+                        self.needs_reload = true;
+                    }
+                }
+                Err(e) => self.backup_notice = e,
+            }
+        }
+        if self.backup_busy {
+            ui.ctx().request_repaint_after(Duration::from_millis(200));
+        }
+    }
+
+    /// 导出加密备份：写入应用缓存后发布到系统「下载」/Armory
+    fn start_export(&mut self, ctx: &egui::Context) {
+        if self.settings.sync_password.trim().is_empty() {
+            self.backup_notice = "请先在上方「加密密码」中设置密码，再导出备份".into();
+            return;
+        }
+        if self.backup_busy {
+            return;
+        }
+        let pw = self.settings.sync_password.clone();
+        let (tx, rx) = channel();
+        self.backup_rx = Some(rx);
+        self.backup_busy = true;
+        self.backup_notice = "正在导出备份…".into();
+        let ui_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let tmp = util::appdata_dir().join("export_tmp");
+            let _ = std::fs::remove_dir_all(&tmp);
+            let res = sync::export_to_folder(&tmp, &pw).and_then(|sum| {
+                let name = sum
+                    .path
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "Armory-Sync.json".into());
+                crate::publish_to_downloads_uri(&sum.path, &name)
+                    .map(|(label, _)| (false, format!("已导出 {} 条 → {}", sum.total, label)))
+                    .map_err(|e| format!("导出失败：{}", e))
+            });
+            let _ = std::fs::remove_dir_all(&tmp);
+            let _ = tx.send(res);
+            ui_ctx.request_repaint();
+        });
     }
 
     pub fn open(&mut self) {
@@ -195,6 +318,7 @@ impl SettingsUi {
         let mut save_requested = false;
         let mut apply_requested = false;
         let mut cancel_requested = false;
+        self.poll_backup_task(ctx, ui);
 
         let full_w = ui.available_width();
         ui.set_width(full_w);
@@ -310,9 +434,9 @@ impl SettingsUi {
                                 SettingsTab::Appearance => self.tab_appearance(ctx, ui, &pal),
                                 SettingsTab::Download => self.tab_download(ui, &pal),
                                 SettingsTab::Komi => self.tab_komi(ui, &pal),
-                                SettingsTab::Repo => self.tab_repo(ui, &pal),
+                                SettingsTab::Repo => self.tab_repo(ui, &pal, &mut event),
                                 SettingsTab::Rescan => self.tab_rescan(ui, &pal, &mut event),
-                                SettingsTab::Sync => self.tab_sync(ui, &pal, &mut event),
+                                SettingsTab::Sync => self.tab_sync(ctx, ui, &pal, &mut event),
                             }
                             ui.add_space(12.0);
                         });
@@ -334,6 +458,10 @@ impl SettingsUi {
             }
         } else if cancel_requested {
             self.cancel(ctx);
+        }
+        if self.needs_reload {
+            self.needs_reload = false;
+            event = SettingsEvent::ReloadData;
         }
 
         event
@@ -390,16 +518,18 @@ impl SettingsUi {
         // 系统权限（Android）：按需引导，不阻塞首次启动；状态每 500ms 刷新，授权返回即更新
         if cfg!(target_os = "android") {
             self.refresh_permissions();
-            if !(self.perm_install_ok && self.perm_notif_ok && self.perm_battery_ok) {
+            if !(self.perm_install_ok && self.perm_notif_ok && self.perm_battery_ok && self.perm_all_files_ok) {
                 ui.ctx().request_repaint_after(Duration::from_millis(700));
             }
             let install_ok = self.perm_install_ok;
             let notif_applicable = self.perm_notif_applicable;
             let notif_ok = self.perm_notif_ok;
             let battery_ok = self.perm_battery_ok;
+            let all_files_ok = self.perm_all_files_ok;
             let mut req_install = false;
             let mut req_notif = false;
             let mut req_battery = false;
+            let mut req_all_files = false;
             section_title(ui, pal, "系统权限");
             settings_card(ui, pal, |ui| {
                 if perm_row(
@@ -439,6 +569,18 @@ impl SettingsUi {
                 ) {
                     req_battery = true;
                 }
+                divider(ui, pal);
+                if perm_row(
+                    ui,
+                    pal,
+                    "所有文件访问权限",
+                    "文件夹同步读写公共目录（如 Documents/ArmorySync）",
+                    all_files_ok,
+                    "已允许",
+                    "去开启",
+                ) {
+                    req_all_files = true;
+                }
             });
             if req_install {
                 crate::request_install_permission();
@@ -450,6 +592,10 @@ impl SettingsUi {
             }
             if req_battery {
                 crate::request_ignore_battery_optimizations();
+                self.perm_checked_at = None;
+            }
+            if req_all_files {
+                crate::request_all_files_permission();
                 self.perm_checked_at = None;
             }
         }
@@ -581,38 +727,174 @@ impl SettingsUi {
                     .size(12.5)
                     .color(pal.text2),
             );
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut self.settings.github_token)
-                    .password(true)
-                    .hint_text("github.com → Settings → Developer settings → Fine-grained tokens")
-                    .desired_width(f32::INFINITY),
-            );
-            if r.changed() {
+            if password_field_with_eye(
+                ui,
+                &mut self.settings.github_token,
+                &mut self.pw_github_visible,
+                "github.com → Settings → Developer settings → Fine-grained tokens",
+            ) {
                 self.settings.dirty = true;
             }
         });
     }
 
     // ---------- 更新与项目 ----------
-    fn tab_repo(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+    fn tab_repo(&mut self, ui: &mut egui::Ui, pal: &Palette, event: &mut SettingsEvent) {
+        let cur_ver = crate::VERSION;
         section_title(ui, pal, "藏器版本与更新");
         settings_card(ui, pal, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
                 ui.label(RichText::new("藏器").size(16.0).strong().color(pal.text));
-                pill(ui, &format!("v{}", crate::VERSION), pal.accent_bg, pal.accent);
+                pill(ui, &format!("v{}", cur_ver), pal.accent_bg, pal.accent);
             });
             ui.add_space(2.0);
-            let repo = egui::Label::new(
-                RichText::new(REPO_URL).size(12.0).color(pal.accent),
-            )
-            .sense(egui::Sense::click());
+            let repo = egui::Label::new(RichText::new(REPO_URL).size(12.0).color(pal.accent))
+                .sense(egui::Sense::click());
             if ui.add(repo).on_hover_text("点击在浏览器打开项目仓库").clicked() {
                 let _ = crate::open_url(REPO_URL);
             }
-            ui.add_space(6.0);
-            action_btn(ui, pal, "打开发布页 ↗", 1, 120.0).clicked().then(|| {
-                let _ = crate::open_url(&releases_page_url());
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let checking = self.update_checking;
+                let label = if checking { "正在检查…" } else { "检查新版" };
+                if action_btn(ui, pal, label, 0, 108.0).clicked() && !checking {
+                    self.update_checking = true;
+                    self.update_result = None;
+                    *event = SettingsEvent::CheckUpdate;
+                }
+                if action_btn(ui, pal, "打开发布页 ↗", 1, 116.0).clicked() {
+                    let _ = crate::open_url(&crate::selfupdate::releases_page_url());
+                }
             });
+            if self.update_checking {
+                ui.add_space(6.0);
+                pill(ui, "检查中", pal.sky_bg, pal.sky);
+            }
+            if let Some(res) = &self.update_result {
+                ui.add_space(6.0);
+                match res {
+                    Ok(info) => {
+                        let newer = crate::selfupdate::is_newer(&info.version, cur_ver);
+                        let mut install: Option<(String, String)> = None;
+                        let mut open_page = false;
+                        egui::Frame::new()
+                            .fill(pal.panel_hover)
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(Margin::same(10))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                if newer {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        pill(ui, "发现新版本", pal.warn_bg, pal.warn);
+                                        ui.label(
+                                            RichText::new(format!("v{}（当前 v{}）", info.version, cur_ver))
+                                                .size(12.5)
+                                                .strong()
+                                                .color(pal.text),
+                                        );
+                                    });
+                                } else {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        pill(ui, "已是最新", pal.ok_bg, pal.ok);
+                                        ui.label(
+                                            RichText::new(format!("远端最新 {} · 当前 v{}", info.tag, cur_ver))
+                                                .size(12.5)
+                                                .color(pal.text2),
+                                        );
+                                    });
+                                }
+                                if !info.published_at.is_empty() {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "发布于 {}",
+                                            info.published_at.replace('T', " ").trim_end_matches('Z')
+                                        ))
+                                        .size(11.0)
+                                        .color(pal.muted),
+                                    );
+                                }
+                                if newer {
+                                    let notes = crate::selfupdate::md_preview(&crate::selfupdate::release_notes_of(&info.body));
+                                    ui.add_space(4.0);
+                                    if notes.trim().is_empty() {
+                                        ui.label(RichText::new("该版本暂无更新说明，可打开发布页查看。").size(11.5).color(pal.muted));
+                                    } else {
+                                        ui.label(RichText::new("更新内容").size(12.5).strong().color(pal.text));
+                                        egui::ScrollArea::vertical()
+                                            .id_salt("settings_update_notes")
+                                            .max_height(150.0)
+                                            .auto_shrink([false, false])
+                                            .show(ui, |ui| {
+                                                ui.add(
+                                                    egui::Label::new(RichText::new(notes).size(12.0).color(pal.text2))
+                                                        .wrap(),
+                                                );
+                                            });
+                                    }
+                                    ui.add_space(6.0);
+                                    if let Some(asset) = crate::selfupdate::pick_asset(&info.assets) {
+                                        if action_btn(ui, pal, &format!("下载并安装新版 v{}", info.version), 0, 180.0).clicked() {
+                                            install = Some((asset.name.clone(), asset.url.clone()));
+                                        }
+                                    } else {
+                                        ui.label(
+                                            RichText::new("该版本暂无 Android 安装包，可打开发布页查看或等待上传。")
+                                                .size(11.5)
+                                                .color(pal.warn),
+                                        );
+                                        ui.add_space(4.0);
+                                        if action_btn(ui, pal, "打开发布页 ↗", 1, 116.0).clicked() {
+                                            open_page = true;
+                                        }
+                                    }
+                                }
+                            });
+                        if let Some((name, url)) = install {
+                            *event = SettingsEvent::InstallUpdate { name, url };
+                        }
+                        if open_page {
+                            let _ = crate::open_url(&crate::selfupdate::releases_page_url());
+                        }
+                    }
+                    Err(e) if e.contains("尚无") => {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            pill(ui, "已是最新", pal.ok_bg, pal.ok);
+                            ui.label(
+                                RichText::new(format!("{}，当前 v{} 即最新版本", e, cur_ver))
+                                    .size(12.0)
+                                    .color(pal.text2),
+                            );
+                        });
+                    }
+                    Err(e) => {
+                        egui::Frame::new()
+                            .fill(pal.danger_bg)
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(Margin::same(10))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(RichText::new(format!("检查失败：{}", e)).size(11.5).color(pal.danger));
+                            });
+                    }
+                }
+            }
+        });
+
+        settings_card(ui, pal, |ui| {
+            if setting_row(
+                ui,
+                pal,
+                "自动检测更新",
+                "启动约 2 秒后在后台检查 Gitee Release，之后每 6 小时检查一次；发现新版本时发通知提示（只提示，不会自动下载或安装）",
+                |ui| toggle_switch(ui, pal, &mut self.settings.auto_check_update),
+            ) {
+                self.settings.dirty = true;
+            }
         });
 
         section_title(ui, pal, "Gitee 访问（进阶）");
@@ -628,13 +910,12 @@ impl SettingsUi {
                     .size(11.5)
                     .color(pal.muted),
             );
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut self.settings.gitee_token)
-                    .password(true)
-                    .hint_text("gitee.com → 设置 → 安全设置 → 私人令牌")
-                    .desired_width(f32::INFINITY),
-            );
-            if r.changed() {
+            if password_field_with_eye(
+                ui,
+                &mut self.settings.gitee_token,
+                &mut self.pw_gitee_visible,
+                "gitee.com → 设置 → 安全设置 → 私人令牌",
+            ) {
                 self.settings.dirty = true;
             }
         });
@@ -674,7 +955,7 @@ impl SettingsUi {
     }
 
     // ---------- 同步与备份 ----------
-    fn tab_sync(&mut self, ui: &mut egui::Ui, pal: &Palette, event: &mut SettingsEvent) {
+    fn tab_sync(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, pal: &Palette, event: &mut SettingsEvent) {
         let apps = armory_core::android_apps::load();
         let komi_n = armory_core::komi::load().favorites.len();
         let fav_n = armory_core::yunx::load_favs().len();
@@ -704,22 +985,61 @@ impl SettingsUi {
         });
 
         section_title(ui, pal, "加密密码");
+        let mut pw_edited = false;
         settings_card(ui, pal, |ui| {
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut self.settings.sync_password)
-                    .password(true)
-                    .hint_text("设置加密密码（导出与同步必填）")
-                    .desired_width(f32::INFINITY),
-            );
-            if r.changed() {
-                self.settings.dirty = true;
+            if password_field_with_eye(
+                ui,
+                &mut self.settings.sync_password,
+                &mut self.pw_sync_visible,
+                "设置加密密码（导出与同步必填）",
+            ) {
+                pw_edited = true;
             }
             ui.add_space(3.0);
             ui.label(
-                RichText::new("备份与同步均加密保存；其它设备需填写同一密码。")
+                RichText::new("备份与同步均加密保存；其它设备需填写同一密码。忘记密码将无法恢复备份或远端数据。")
                     .size(11.0)
                     .color(pal.muted),
             );
+        });
+        if pw_edited {
+            self.settings.dirty = true;
+        }
+
+        section_title(ui, pal, "导出 / 导入");
+        settings_card(ui, pal, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let busy = self.backup_busy;
+                if action_btn(ui, pal, if busy { "处理中…" } else { "导出备份" }, 0, 116.0).clicked() && !busy {
+                    self.start_export(ctx);
+                }
+                if action_btn(ui, pal, "导入备份", 1, 116.0).clicked() && !busy {
+                    if self.settings.sync_password.trim().is_empty() {
+                        self.backup_notice = "请先在上方「加密密码」中填写备份密码，再导入".into();
+                    } else {
+                        match crate::pick_files_open() {
+                            Ok(()) => {
+                                self.import_pick_pending = true;
+                                self.backup_notice = "请选择要导入的藏器备份文件…".into();
+                            }
+                            Err(e) => self.backup_notice = format!("无法打开文件选择器：{}", e),
+                        }
+                    }
+                }
+            });
+            ui.add_space(3.0);
+            ui.label(
+                RichText::new("导出：生成加密 JSON 备份并保存到系统「下载」/Armory；导入：选择备份文件解密后与当前数据合并（同一条目以备份为准）。")
+                    .size(11.0)
+                    .color(pal.muted),
+            );
+            if !self.backup_notice.is_empty() {
+                ui.add_space(3.0);
+                ui.add(
+                    egui::Label::new(RichText::new(&self.backup_notice).size(12.0).color(pal.text2)).wrap(),
+                );
+            }
         });
 
         section_title(ui, pal, "同步目标");
@@ -750,13 +1070,16 @@ impl SettingsUi {
                     }
                     let _ = label;
                 }
-                let r = ui.add(
-                    egui::TextEdit::singleline(&mut self.settings.sync_webdav_pass)
-                        .password(true)
-                        .hint_text("应用密码")
-                        .desired_width(f32::INFINITY),
-                );
-                if r.changed() {
+                let mut pass_edited = false;
+                if password_field_with_eye(
+                    ui,
+                    &mut self.settings.sync_webdav_pass,
+                    &mut self.pw_webdav_visible,
+                    "WebDAV 应用密码",
+                ) {
+                    pass_edited = true;
+                }
+                if pass_edited {
                     self.settings.dirty = true;
                 }
             } else {
@@ -765,8 +1088,24 @@ impl SettingsUi {
                         .hint_text("同步文件夹路径（如 /storage/emulated/0/Documents/ArmorySync）")
                         .desired_width(f32::INFINITY),
                 );
+                if r.has_focus() && crate::ime_bottom_px() > 0.0 {
+                    ui.scroll_to_rect(r.rect.expand2(egui::vec2(0.0, 14.0)), Some(Align::Center));
+                }
                 if r.changed() {
                     self.settings.dirty = true;
+                }
+                if cfg!(target_os = "android") && !crate::has_all_files_permission() {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("文件夹同步需要「所有文件访问权限」才能读写公共目录。")
+                            .size(11.0)
+                            .color(pal.warn),
+                    );
+                    ui.add_space(3.0);
+                    if action_btn(ui, pal, "去开启所有文件访问权限", 0, 170.0).clicked() {
+                        crate::request_all_files_permission();
+                        self.perm_checked_at = None;
+                    }
                 }
             }
             divider(ui, pal);
@@ -804,6 +1143,70 @@ impl SettingsUi {
 // ---------------------------------------------------------------------------
 // 设置专用控件（样式与桌面端 settings_* 一致）
 // ---------------------------------------------------------------------------
+
+/// 密码输入框右侧的眼睛按钮：点击切换显示 / 隐藏密码（纯绘制图标）
+fn eye_toggle_button(ui: &mut egui::Ui, pal: &Palette, visible: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(38.0, 34.0), egui::Sense::click());
+    let bg = if resp.hovered() { pal.panel_hover } else { pal.input_bg };
+    let border = if resp.hovered() { pal.border_strong } else { pal.border };
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(6), bg);
+    p.rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, border), egui::StrokeKind::Inside);
+    let c = rect.center();
+    let col = if visible { pal.text } else { pal.muted };
+    let rx = 8.0_f32;
+    let ry = 5.0_f32;
+    let mut poly = Vec::with_capacity(26);
+    for i in 0..=12 {
+        let t = -1.0 + 2.0 * i as f32 / 12.0;
+        poly.push(egui::pos2(c.x + t * rx, c.y - (1.0 - t * t).sqrt() * ry));
+    }
+    for i in (1..12).rev() {
+        let t = -1.0 + 2.0 * i as f32 / 12.0;
+        poly.push(egui::pos2(c.x + t * rx, c.y + (1.0 - t * t).sqrt() * ry));
+    }
+    p.add(egui::Shape::closed_line(poly, Stroke::new(1.3, col)));
+    p.circle_stroke(c, 2.4, Stroke::new(1.3, col));
+    p.circle_filled(c, 1.0, col);
+    if !visible {
+        p.line_segment(
+            [egui::pos2(c.x - 6.8, c.y + 5.8), egui::pos2(c.x + 6.8, c.y - 5.8)],
+            Stroke::new(1.5, col),
+        );
+    }
+    resp
+}
+
+/// 带显示/隐藏眼睛按钮的密码输入框；返回内容是否变更
+pub(crate) fn password_field_with_eye(
+    ui: &mut egui::Ui,
+    value: &mut String,
+    visible: &mut bool,
+    placeholder: &str,
+) -> bool {
+    let pal = crate::theme::current();
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let w = (ui.available_width() - 44.0).max(120.0);
+        let r = ui.add(
+            egui::TextEdit::singleline(value)
+                .password(!*visible)
+                .hint_text(RichText::new(placeholder).size(12.5).color(pal.muted))
+                .desired_width(w),
+        );
+        changed = r.changed();
+        // 软键盘弹出时把正在编辑的输入框滚动到可视区域，避免被底部操作栏/键盘遮挡
+        if r.has_focus() && crate::ime_bottom_px() > 0.0 {
+            ui.scroll_to_rect(r.rect.expand2(egui::vec2(0.0, 14.0)), Some(Align::Center));
+        }
+        if eye_toggle_button(ui, &pal, *visible).clicked() {
+            *visible = !*visible;
+            ui.ctx().request_repaint();
+        }
+    });
+    changed
+}
 
 pub(crate) fn pill(ui: &mut egui::Ui, text: &str, bg: Color32, fg: Color32) {
     egui::Frame::new()

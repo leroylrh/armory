@@ -14,6 +14,7 @@ pub const VERSION: &str = armory_core::VERSION;
 pub mod ui;
 
 mod local;
+mod selfupdate;
 mod settings;
 mod theme;
 mod yunx;
@@ -37,11 +38,11 @@ pub use share::{init as init_share, poll_shared_text, store_shared_text, take_sh
 
 #[cfg(target_os = "android")]
 pub use sys::{
-    app_icon_rgba, back_toast, cancel_download_notification, copy_text, exit_app, has_install_permission,
+    app_icon_rgba, back_toast, clipboard_text, cancel_download_notification, copy_text, exit_app, has_all_files_permission, has_install_permission,
     has_notification_permission, ime_bottom_px, install_apk, is_ignoring_battery_optimizations, list_installed_apps_json,
     notification_permission_applicable, notify_download, open_app, open_app_info, open_file_uri, open_url,
     pick_files_open, pick_files_running, pick_files_take, publish_preview_uri, publish_to_downloads,
-    publish_to_downloads_uri, request_ignore_battery_optimizations, request_install_permission,
+    publish_to_downloads_uri, request_all_files_permission, request_ignore_battery_optimizations, request_install_permission,
     request_notification_permission, set_light_status_bar, system_font_scale, system_insets_px, system_is_dark,
     take_back_pressed, uninstall_app, wakelock_acquire, wakelock_release, web_login_close, web_login_cookies,
     web_login_open, web_login_running, web_login_script_raw,
@@ -91,6 +92,19 @@ pub fn has_notification_permission() -> bool {
 
 #[cfg(not(target_os = "android"))]
 pub fn request_notification_permission() {}
+
+#[cfg(not(target_os = "android"))]
+pub fn clipboard_text() -> String {
+    String::new()
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn has_all_files_permission() -> bool {
+    true
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn request_all_files_permission() {}
 
 #[cfg(not(target_os = "android"))]
 pub fn is_ignoring_battery_optimizations() -> bool {

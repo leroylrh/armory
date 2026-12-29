@@ -199,6 +199,7 @@ pub(crate) struct YunxUi {
     pwd_key: String,
     pwd_user: String,
     pwd_pass: String,
+    pwd_pass_visible: bool,
     pwd_url: String,
     pwd_name: String,
     pwd_busy: bool,
@@ -232,6 +233,10 @@ pub(crate) struct YunxUi {
     last_w: f32,
     /// 是否已进入过账号页（首次进入时自动刷新账号信息）
     acc_entered: bool,
+    /// 前台检测到剪贴板里的分享链接时的建议条文本
+    clip_hint: Option<String>,
+    /// 已处理过的剪贴板文本，避免重复提示
+    clip_seen: String,
 }
 
 fn modal_width(avail: f32) -> f32 {
@@ -277,6 +282,7 @@ impl YunxUi {
             pwd_key: String::new(),
             pwd_user: String::new(),
             pwd_pass: String::new(),
+            pwd_pass_visible: false,
             pwd_url: String::new(),
             pwd_name: String::new(),
             pwd_busy: false,
@@ -307,11 +313,53 @@ impl YunxUi {
             notice_since: 0.0,
             last_w: 360.0,
             acc_entered: false,
+            clip_hint: None,
+            clip_seen: String::new(),
         }
+    }
+
+    /// 同步 / 导入备份完成后刷新收藏与登录态
+    pub(crate) fn reload_after_sync(&mut self) {
+        self.favs = yunx::load_favs();
+        self.login = yunx::load_login();
+        if self.login.logged_count(&self.plats) > 0 {
+            yunx::save_login(&self.login);
+        }
+        self.acc_entered = false;
+        self.pan_info_loaded = false;
+        self.pan_infos.clear();
     }
 
     pub(crate) fn set_input(&mut self, text: impl Into<String>) {
         self.input = text.into();
+    }
+
+    /// 前台回到应用 / 切到解析页时读取剪贴板：若像是分享链接且与当前输入不同，给出建议条
+    pub(crate) fn check_clipboard(&mut self) {
+        if !cfg!(target_os = "android") {
+            return;
+        }
+        let text = crate::clipboard_text();
+        let t = text.trim();
+        if t.len() < 8 || t.len() > 800 || t == self.clip_seen {
+            return;
+        }
+        let low = t.to_lowercase();
+        let looks_link = low.contains("http://")
+            || low.contains("https://")
+            || low.contains("pan.quark.cn")
+            || low.contains("pan.baidu.com")
+            || low.contains("bilibili.com")
+            || low.contains("douyin.com")
+            || low.contains("v.douyin.com");
+        if !looks_link {
+            return;
+        }
+        self.clip_seen = t.to_string();
+        if t == self.input.trim() {
+            return;
+        }
+        self.clip_hint = Some(t.to_string());
     }
 
     /// 系统返回：弹窗 → 网盘/分享子目录 → 解析结果 → 顶部分页逐层返回
@@ -1868,8 +1916,36 @@ impl YunxUi {
 
     // ------------------------------------------------------------------ 解析下载页（对应桌面端 yunx_view）
 
-    fn parse_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut Vec<YunxAction>) {
+        fn parse_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut Vec<YunxAction>) {
         let avail = ui.available_width();
+        if let Some(clip) = self.clip_hint.clone() {
+            let mut use_it = false;
+            let mut ignore = false;
+            crate::ui::card(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    pill(ui, "剪贴板链接", ACCENT_BG(), ACCENT());
+                    ui.add(
+                        egui::Label::new(RichText::new(shorten_chars(&clip, 64)).size(12.0).color(BODY())).wrap(),
+                    );
+                });
+                ui.add_space(4.0);
+                if let Some(i) = btn_row(ui, ui.available_width(), &[("使用", 1), ("忽略", 2)]) {
+                    match i {
+                        0 => use_it = true,
+                        _ => ignore = true,
+                    }
+                }
+            });
+            if use_it {
+                self.input = clip;
+                self.clip_hint = None;
+                self.stage = Stage::Idle;
+            } else if ignore {
+                self.clip_hint = None;
+            }
+            ui.add_space(4.0);
+        }
         Self::section_title(ui, "粘贴分享文本或直链");
         let mut faved = self.yunx_is_fav(&self.input);
         let mut start_parse = false;
@@ -3934,13 +4010,21 @@ fn modals(&mut self, _ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut Vec<
                             );
                             ui.add_space(2.0);
                             ui.label(RichText::new("密码 / 应用密码").size(12.0).color(BODY()));
-                            let te = egui::TextEdit::singleline(&mut self.pwd_pass)
-                                .password(true)
-                                .hint_text(RichText::new("输入密码或应用密码").size(12.5).color(MUTED()))
-                                .desired_width(f32::INFINITY);
-                            let resp = ui.add_enabled(enabled, te);
-                            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                                submit = true;
+                            if enabled {
+                                crate::settings::password_field_with_eye(
+                                    ui,
+                                    &mut self.pwd_pass,
+                                    &mut self.pwd_pass_visible,
+                                    "输入密码或应用密码",
+                                );
+                            } else {
+                                ui.add_enabled(
+                                    false,
+                                    egui::TextEdit::singleline(&mut self.pwd_pass)
+                                        .password(true)
+                                        .hint_text(RichText::new("输入密码或应用密码").size(12.5).color(MUTED()))
+                                        .desired_width(f32::INFINITY),
+                                );
                             }
                         } else {
                             ui.label(
@@ -3962,13 +4046,21 @@ fn modals(&mut self, _ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut Vec<
                             );
                             ui.add_space(2.0);
                             ui.label(RichText::new("密码").size(12.0).color(BODY()));
-                            let te = egui::TextEdit::singleline(&mut self.pwd_pass)
-                                .password(true)
-                                .hint_text(RichText::new("输入密码").size(12.5).color(MUTED()))
-                                .desired_width(f32::INFINITY);
-                            let resp = ui.add_enabled(enabled, te);
-                            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                                submit = true;
+                            if enabled {
+                                crate::settings::password_field_with_eye(
+                                    ui,
+                                    &mut self.pwd_pass,
+                                    &mut self.pwd_pass_visible,
+                                    "输入密码",
+                                );
+                            } else {
+                                ui.add_enabled(
+                                    false,
+                                    egui::TextEdit::singleline(&mut self.pwd_pass)
+                                        .password(true)
+                                        .hint_text(RichText::new("输入密码").size(12.5).color(MUTED()))
+                                        .desired_width(f32::INFINITY),
+                                );
                             }
                         }
                     });

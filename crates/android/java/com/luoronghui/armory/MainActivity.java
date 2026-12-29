@@ -152,6 +152,10 @@ public class MainActivity extends android.app.NativeActivity {
             if (android.os.Build.VERSION.SDK_INT >= 30) {
                 android.view.WindowInsets wi = getWindow().getDecorView().getRootWindowInsets();
                 if (wi != null) {
+                    // 键盘收起后 RootWindowInsets 的 ime inset 可能短暂保留旧值；先以系统可见性为准
+                    if (!wi.isVisible(android.view.WindowInsets.Type.ime())) {
+                        return 0;
+                    }
                     return wi.getInsets(android.view.WindowInsets.Type.ime()).bottom;
                 }
             }
@@ -222,6 +226,39 @@ public class MainActivity extends android.app.NativeActivity {
                 try {
                     requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1001);
                 } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    public boolean hasAllFilesPermission() {
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                return android.os.Environment.isExternalStorageManager();
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    public void requestAllFilesPermission() {
+        if (android.os.Build.VERSION.SDK_INT < 30) return;
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Intent it = new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                            Uri.parse("package:" + getPackageName()));
+                    it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(it);
+                } catch (Throwable e) {
+                    try {
+                        Intent it = new Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
+                        it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(it);
+                    } catch (Throwable ignored) {
+                    }
                 }
             }
         });
