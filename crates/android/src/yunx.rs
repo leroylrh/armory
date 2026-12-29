@@ -5,12 +5,12 @@
 //! 只把桌面端的横向排布改为竖屏自适应（按钮行自动换行，弹窗宽度随屏宽收窄）。
 
 use crate::ui::{
-    btn_width, chip_flow_icons, flow_row, fmt_local_time, pill, progress_bar, shorten_chars, small_btn,
+    btn_width, btn_fit_width, chip_flow_icons, flow_row, fmt_local_time, pill, progress_bar, shorten_chars, small_btn,
     NavIcon, StoredEntry, TaskResume, ACCENT, ACCENT_BG, ACCENT_TEXT, BODY, BORDER, CARD, MUTED, OK, OK_BG, SKY, SKY_BG,
     TEXT, TRACK, WARN, WARN_BG,
 };
 use armory_core::{download, drive, model, util, video, weblogin, yunx};
-use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Margin, RichText, Stroke};
+use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Margin, RichText, Stroke, Vec2};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -2738,7 +2738,7 @@ impl YunxUi {
                 continue;
             }
             card_stroke(ui, invalid, editing || web_active, |ui| {
-                // 未登录卡片两行：第一行图标 + 平台名 + 说明，第二行「去登录」
+                // 对齐桌面端：左侧图标 + 中间两行文本（平台名/说明或账号），右侧按钮垂直居中
                 let desc = if *is_video {
                     "自动获取登录 Cookie"
                 } else if pwd_supported && web_supported {
@@ -2756,113 +2756,141 @@ impl YunxUi {
                 } else {
                     "暂不支持网页登录"
                 };
+                let gap = ui.spacing().item_spacing.x;
+                let (reserve, n_btn) = if web_active {
+                    (btn_fit_width(ui, "取消登录", 2), 1usize)
+                } else if logged {
+                    let w1 = btn_fit_width(ui, "更多", 2);
+                    let (lbl, kind) = if can_drive { ("进入网盘", 1u8) } else { ("账号信息", 0u8) };
+                    (w1 + btn_fit_width(ui, lbl, kind), 2usize)
+                } else if web_supported || pwd_supported {
+                    (btn_fit_width(ui, "去登录", 1), 1usize)
+                } else {
+                    (0.0, 0usize)
+                };
                 ui.horizontal(|ui| {
                     platform_logo(ui, key, p.label, 34.0);
-                    ui.label(RichText::new(p.label).size(14.0).strong().color(TEXT()));
-                    if logged && accounts.len() > 1 {
-                        pill(ui, &format!("{} 个账号", accounts.len()), ACCENT_BG(), ACCENT());
-                    } else if !logged {
-                        ui.add(
-                            egui::Label::new(RichText::new(desc).size(11.5).color(MUTED()))
-                                .truncate(),
-                        );
+                    let text_w = (ui.available_width()
+                        - if n_btn > 0 { gap * (n_btn as f32 + 1.0) + reserve } else { 0.0 })
+                        .max(90.0);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(text_w, 44.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_width(text_w);
+                            ui.set_min_height(44.0);
+                            ui.spacing_mut().item_spacing.y = 3.0;
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(p.label).size(14.0).strong().color(TEXT()));
+                                if logged && accounts.len() > 1 {
+                                    pill(ui, &format!("{} 个账号", accounts.len()), ACCENT_BG(), ACCENT());
+                                }
+                            });
+                            if logged {
+                                if let Some(a) = &primary {
+                                    let name = {
+                                        let n = a.display_name();
+                                        if n.is_empty() {
+                                            "已登录账号".to_string()
+                                        } else if a.remark.trim().is_empty() && a.nickname.trim().is_empty() {
+                                            drive::mask_account(&n)
+                                        } else {
+                                            n
+                                        }
+                                    };
+                                    let acct_txt = {
+                                        let acc = info
+                                            .as_ref()
+                                            .map(|i| i.account.clone())
+                                            .filter(|s| !s.is_empty())
+                                            .unwrap_or_else(|| a.account.clone());
+                                        if acc.trim().is_empty()
+                                            || (key == "webdav" && (acc.starts_with("http://") || acc.starts_with("https://")))
+                                        {
+                                            String::new()
+                                        } else {
+                                            format!("· {}", drive::mask_account(&acc))
+                                        }
+                                    };
+                                    let usage = info.as_ref().and_then(|inf| match (inf.used, inf.total) {
+                                        (Some(used), Some(total)) if total > 0 => Some((used, total)),
+                                        _ => None,
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.add(egui::Label::new(RichText::new(name).size(13.0).strong().color(TEXT())).truncate());
+                                        if !acct_txt.is_empty() {
+                                            ui.add(egui::Label::new(RichText::new(acct_txt).size(11.5).color(MUTED())).truncate());
+                                        }
+                                        if invalid {
+                                            pill(ui, "登录态失效", WARN_BG(), WARN());
+                                        }
+                                        if let Some((used, total)) = usage {
+                                            let frac = (used as f64 / total as f64).clamp(0.0, 1.0) as f32;
+                                            progress_bar(ui, frac, 56.0);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(format!(
+                                                        "已用 {} / {}（{:.0}%）",
+                                                        util::fmt_bytes(used),
+                                                        util::fmt_bytes(total),
+                                                        frac * 100.0
+                                                    ))
+                                                    .size(11.0)
+                                                    .color(MUTED()),
+                                                )
+                                                .truncate(),
+                                            );
+                                        }
+                                    });
+                                }
+                            } else {
+                                ui.add(
+                                    egui::Label::new(RichText::new(desc).size(11.5).color(MUTED()))
+                                        .truncate(),
+                                );
+                                if editing && self.pan_add_new {
+                                    pill(ui, "将保存为「添加账号」的新账号（不影响主账号）", ACCENT_BG(), ACCENT());
+                                }
+                            }
+                        },
+                    );
+                    if n_btn > 0 {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if web_active {
+                                if small_btn(ui, "取消登录", 2) {
+                                    web_cancel = true;
+                                }
+                            } else if logged {
+                                if small_btn(ui, "更多", 2) {
+                                    modal_open = Some(key.to_string());
+                                }
+                                if can_drive {
+                                    if small_btn(ui, "进入网盘", 1) {
+                                        drive_open = Some(key.to_string());
+                                    }
+                                } else if small_btn(ui, "账号信息", 0) {
+                                    modal_open = Some(key.to_string());
+                                }
+                            } else {
+                                if small_btn(ui, "去登录", 1) {
+                                    web_start = Some(if other_web_active { "__busy__".into() } else { key.to_string() });
+                                }
+                                let mlbl = if editing {
+                                    "收起"
+                                } else if matches!(key, "chengtong" | "guangya" | "webdav") {
+                                    "手动凭证"
+                                } else {
+                                    "手动 Cookie"
+                                };
+                                if SHOW_MANUAL_CRED_ENTRY && (web_supported || pwd_supported || can_drive) && small_btn(ui, mlbl, 2) {
+                                    toggle = Some(key.to_string());
+                                }
+                            }
+                        });
                     }
                 });
-                if logged {
-                    if let Some(a) = &primary {
-                        let name = {
-                            let n = a.display_name();
-                            if n.is_empty() {
-                                "已登录账号".to_string()
-                            } else if a.remark.trim().is_empty() && a.nickname.trim().is_empty() {
-                                drive::mask_account(&n)
-                            } else {
-                                n
-                            }
-                        };
-                        let acct_txt = {
-                            let acc = info
-                                .as_ref()
-                                .map(|i| i.account.clone())
-                                .filter(|s| !s.is_empty())
-                                .unwrap_or_else(|| a.account.clone());
-                            if acc.trim().is_empty()
-                                || (key == "webdav" && (acc.starts_with("http://") || acc.starts_with("https://")))
-                            {
-                                String::new()
-                            } else {
-                                format!("· {}", drive::mask_account(&acc))
-                            }
-                        };
-                        let usage = info.as_ref().and_then(|inf| match (inf.used, inf.total) {
-                            (Some(used), Some(total)) if total > 0 => Some((used, total)),
-                            _ => None,
-                        });
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(name).size(13.0).strong().color(TEXT()));
-                            if !acct_txt.is_empty() {
-                                ui.label(RichText::new(acct_txt).size(11.5).color(MUTED()));
-                            }
-                            if invalid {
-                                pill(ui, "登录态失效", WARN_BG(), WARN());
-                            }
-                        });
-                        if let Some((used, total)) = usage {
-                            let frac = (used as f64 / total as f64).clamp(0.0, 1.0) as f32;
-                            ui.horizontal_wrapped(|ui| {
-                                progress_bar(ui, frac, 84.0);
-                                ui.label(
-                                    RichText::new(format!(
-                                        "已用 {} / {}（{:.0}%）",
-                                        util::fmt_bytes(used),
-                                        util::fmt_bytes(total),
-                                        frac * 100.0
-                                    ))
-                                    .size(11.0)
-                                    .color(MUTED()),
-                                );
-                            });
-                        }
-                    }
-                }
-                // 操作按钮
                 if web_active {
-                    if small_btn(ui, "取消登录", 2) {
-                        web_cancel = true;
-                    }
                     pill(ui, "等待网页登录…", ACCENT_BG(), ACCENT());
-                } else if logged {
-                    let btns: Vec<(&str, u8)> = if can_drive {
-                        vec![("进入网盘", 1), ("更多", 2)]
-                    } else {
-                        vec![("账号信息", 0), ("更多", 2)]
-                    };
-                    if let Some(i) = btn_row(ui, ui.available_width(), &btns) {
-                        if i == 0 && can_drive {
-                            drive_open = Some(key.to_string());
-                        } else {
-                            modal_open = Some(key.to_string());
-                        }
-                    }
-                } else {
-                    if editing && self.pan_add_new {
-                        pill(ui, "将保存为「添加账号」的新账号（不影响主账号）", ACCENT_BG(), ACCENT());
-                    }
-                    if web_supported || pwd_supported {
-                        if small_btn(ui, "去登录", 1) {
-                            web_start = Some(if other_web_active { "__busy__".into() } else { key.to_string() });
-                        }
-                    }
-                    let mlbl = if editing {
-                        "收起"
-                    } else if matches!(key, "chengtong" | "guangya" | "webdav") {
-                        "手动凭证"
-                    } else {
-                        "手动 Cookie"
-                    };
-                    if SHOW_MANUAL_CRED_ENTRY && (web_supported || pwd_supported || can_drive) && small_btn(ui, mlbl, 2) {
-                        toggle = Some(key.to_string());
-                    }
                 }
                 if web_active {
                     ui.add_space(6.0);
