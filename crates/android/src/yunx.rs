@@ -1805,7 +1805,6 @@ impl YunxUi {
                 });
         }
         // 侧栏分组（窄屏改为横向 chip；宽屏采用桌面端样式的左侧栏 + 全宽内容）
-        let login_pill = format!("已登录 {}/{}", self.login.logged_count(&self.plats), self.plats.len());
         let wide = avail >= 720.0;
         let mut new_tab: Option<u8> = None;
         if wide {
@@ -1828,15 +1827,10 @@ impl YunxUi {
                                 ui.set_width(ui.available_width());
                                 ui.set_min_height((side_h - 22.0).max(80.0));
                                 crate::ui::sidebar_section(ui, "浏览");
-                                let acc_label = format!(
-                                    "账号 · {}/{}",
-                                    self.login.logged_count(&self.plats),
-                                    self.plats.len()
-                                );
                                 if crate::ui::sidebar_item_icon(ui, NavIcon::Download, "解析下载", self.tab == 0) {
                                     new_tab = Some(0);
                                 }
-                                if crate::ui::sidebar_item_icon(ui, NavIcon::Account, &acc_label, self.tab == 1) {
+                                if crate::ui::sidebar_item_icon(ui, NavIcon::Account, "账号", self.tab == 1) {
                                     new_tab = Some(1);
                                 }
                             });
@@ -1854,8 +1848,8 @@ impl YunxUi {
             });
         } else {
             let items = vec![
-                (format!("解析下载 · 收藏 {}", self.favs.len()), NavIcon::Download, self.tab == 0),
-                (format!("账号 · {}", login_pill), NavIcon::Account, self.tab == 1),
+                ("解析下载".to_string(), NavIcon::Download, self.tab == 0),
+                ("账号".to_string(), NavIcon::Account, self.tab == 1),
             ];
             if let Some(i) = chip_flow_icons(ui, &items, avail) {
                 let t = i as u8;
