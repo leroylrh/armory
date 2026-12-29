@@ -13,6 +13,70 @@ pub fn appdata_dir() -> PathBuf {
     d
 }
 
+/// 开机自启：写入 HKCU\...\Run，并兼容清理安装向导创建的用户启动目录快捷方式
+const AUTOSTART_RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const AUTOSTART_VALUE: &str = "Armory";
+
+fn startup_shortcuts() -> Vec<PathBuf> {
+    let Some(base) = std::env::var_os("APPDATA") else {
+        return Vec::new();
+    };
+    let dir = PathBuf::from(base)
+        .join("Microsoft")
+        .join("Windows")
+        .join("Start Menu")
+        .join("Programs")
+        .join("Startup");
+    vec![dir.join("藏器.lnk"), dir.join("Armory.lnk")]
+}
+
+fn remove_startup_shortcuts() {
+    for p in startup_shortcuts() {
+        if p.exists() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// 当前系统是否已启用藏器的开机自启（注册表 Run 项或启动文件夹快捷方式）
+pub fn autostart_enabled() -> bool {
+    let run_ok = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+        .open_subkey(AUTOSTART_RUN_KEY)
+        .ok()
+        .and_then(|k| k.get_value::<String, _>(AUTOSTART_VALUE).ok())
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false);
+    run_ok || startup_shortcuts().iter().any(|p| p.exists())
+}
+
+/// 开启 / 关闭开机自启。开启时以 `"<当前 exe>" --autostart` 写入用户级 Run 项（无需管理员权限）。
+pub fn set_autostart(on: bool) -> Result<(), String> {
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_SET_VALUE};
+    use winreg::RegKey;
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    if on {
+        let exe = std::env::current_exe().map_err(|e| format!("无法获取程序路径：{}", e))?;
+        let cmd = format!("\"{}\" --autostart", exe.display());
+        let (run, _) = hkcu
+            .create_subkey(AUTOSTART_RUN_KEY)
+            .map_err(|e| format!("无法写入注册表：{}", e))?;
+        run.set_value(AUTOSTART_VALUE, &cmd)
+            .map_err(|e| format!("无法写入注册表：{}", e))?;
+        // 安装向导勾选过开机自启时会在启动目录留快捷方式，统一由 Run 项托管，避免重复启动
+        remove_startup_shortcuts();
+    } else {
+        if let Ok(run) = hkcu.open_subkey_with_flags(AUTOSTART_RUN_KEY, KEY_SET_VALUE) {
+            match run.delete_value(AUTOSTART_VALUE) {
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("无法删除注册表项：{}", e)),
+            }
+        }
+        remove_startup_shortcuts();
+    }
+    Ok(())
+}
+
 /// 用户在设置里指定的下载存放根目录（None = 使用默认的「下载」目录）
 static DOWNLOAD_ROOT: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
 

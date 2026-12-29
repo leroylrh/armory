@@ -24,6 +24,16 @@ mod win {
         fn GlobalLock(hmem: HANDLE) -> *mut c_void;
         fn GlobalUnlock(hmem: HANDLE) -> i32;
         fn GlobalSize(hmem: HANDLE) -> usize;
+        fn GetAsyncKeyState(vk: i32) -> i16;
+    }
+
+    /// Ctrl+V 是否正被按住（egui-winit 会把 Ctrl+V 吞成 Event::Paste 且仅在剪贴板含文本时才发事件，
+    /// 纯文件剪贴板时拿不到 Key::V，因此直接查系统按键状态）
+    pub fn paste_shortcut_down() -> bool {
+        unsafe {
+            let down = |vk: i32| (GetAsyncKeyState(vk) as u16 & 0x8000) != 0;
+            down(0x11) && down(0x56) && !down(0x12) // Ctrl + V，排除 Alt
+        }
     }
 
     pub fn read_text() -> String {
@@ -68,6 +78,79 @@ pub fn read_text() -> String {
     #[cfg(not(windows))]
     {
         String::new()
+    }
+}
+
+/// Ctrl+V 是否正被按住（仅 Windows；其他平台返回 false）
+pub fn paste_shortcut_down() -> bool {
+    #[cfg(windows)]
+    {
+        win::paste_shortcut_down()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// 读取剪贴板里的本地文件列表（资源管理器中 Ctrl+C 复制的文件 / 文件夹，CF_HDROP）
+#[cfg(windows)]
+mod files {
+    type HANDLE = isize;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn OpenClipboard(hwnd: isize) -> i32;
+        fn CloseClipboard() -> i32;
+        fn GetClipboardData(format: u32) -> HANDLE;
+        fn IsClipboardFormatAvailable(format: u32) -> i32;
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn DragQueryFileW(hdrop: HANDLE, ifile: u32, lpsz_file: *mut u16, cch: u32) -> u32;
+    }
+
+    pub fn read_files() -> Vec<std::path::PathBuf> {
+        const CF_HDROP: u32 = 15;
+        let mut out = Vec::new();
+        unsafe {
+            if IsClipboardFormatAvailable(CF_HDROP) == 0 {
+                return out;
+            }
+            if OpenClipboard(0) == 0 {
+                return out;
+            }
+            let h = GetClipboardData(CF_HDROP);
+            if h != 0 {
+                let count = DragQueryFileW(h, u32::MAX, std::ptr::null_mut(), 0);
+                for i in 0..count {
+                    let len = DragQueryFileW(h, i, std::ptr::null_mut(), 0) as usize;
+                    if len == 0 {
+                        continue;
+                    }
+                    let mut buf = vec![0u16; len + 1];
+                    let got = DragQueryFileW(h, i, buf.as_mut_ptr(), buf.len() as u32) as usize;
+                    if got > 0 {
+                        out.push(std::path::PathBuf::from(String::from_utf16_lossy(&buf[..got])));
+                    }
+                }
+            }
+            CloseClipboard();
+        }
+        out
+    }
+}
+
+/// 读取剪贴板里的本地文件列表（资源管理器 Ctrl+C 复制的文件 / 文件夹）；没有时返回空列表
+pub fn read_files() -> Vec<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        files::read_files()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
     }
 }
 
@@ -997,4 +1080,3 @@ pub fn popup_take_open() -> Option<String> {
         None
     }
 }
-
