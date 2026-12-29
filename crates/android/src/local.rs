@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::ui::{
-    btn_width, chip_flow, chip_scroll_row, compact_btn, compact_btn_width, fmt_local_time, letter_chip, measure_text,
-    pill, small_btn, BODY, BORDER, CARD, MUTED, OK, OK_BG, TEXT, TRACK,
+    chip_scroll_row, compact_btn, fmt_local_time, letter_chip, pill, sidebar_item,
+    sidebar_section, small_btn, BODY, BORDER, CARD, MUTED, OK, OK_BG, SIDEBAR, TEXT, TRACK,
 };
 
 /// 本机软件卡片固定高度（单行操作按钮）；列表按此高度虚拟滚动，只渲染可见的几张卡片
@@ -301,6 +301,84 @@ impl LocalUi {
             self.refresh(ctx);
         }
         let width = ui.available_width();
+        // 宽屏（横屏 / 平板）：与 Windows 桌面端一致，左侧为概览/分类侧栏，右侧为标题搜索与多列卡片
+        if width >= 720.0 {
+            let side_h = ui.available_height();
+            let side_w = 176.0;
+            let main_w = (width - side_w - 12.0).max(240.0);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                ui.allocate_ui_with_layout(
+                    Vec2::new(side_w, side_h),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.set_width(side_w);
+                        self.sidebar(ui, side_h);
+                    },
+                );
+                ui.allocate_ui_with_layout(
+                    Vec2::new(main_w, side_h),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.set_width(main_w);
+                        ui.set_min_height(side_h);
+                        self.page_main(ui, ctx, false);
+                    },
+                );
+            });
+        } else {
+            self.page_main(ui, ctx, true);
+        }
+        self.edit_modal(ctx, width);
+        self.uninstall_modal(ctx, width);
+    }
+
+    fn sidebar(&mut self, ui: &mut egui::Ui, side_h: f32) {
+        let (total, installed, missing) = self.counts();
+        let user_n = self.file.entries.iter().filter(|e| !e.system).count();
+        let sys_n = self.file.entries.iter().filter(|e| e.system).count();
+        egui::Frame::new()
+            .fill(SIDEBAR())
+            .stroke(Stroke::new(1.0_f32, BORDER()))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin::same(10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                egui::ScrollArea::vertical()
+                    .id_salt("local_sidebar_scroll")
+                    .auto_shrink([false, false])
+                    .max_height((side_h - 22.0).max(80.0))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        sidebar_section(ui, "概览");
+                        if sidebar_item(ui, &format!("全部 {}", total), self.tab == LocalTab::All && self.cat.is_none()) {
+                            self.tab = LocalTab::All;
+                            self.cat = None;
+                        }
+                        if sidebar_item(ui, &format!("已安装 {}", installed), self.tab == LocalTab::Installed && self.cat.is_none()) {
+                            self.tab = LocalTab::Installed;
+                            self.cat = None;
+                        }
+                        if sidebar_item(ui, &format!("待安装(可选) {}", missing), self.tab == LocalTab::Missing && self.cat.is_none()) {
+                            self.tab = LocalTab::Missing;
+                            self.cat = None;
+                        }
+                        ui.add_space(6.0);
+                        sidebar_section(ui, "分类");
+                        if sidebar_item(ui, &format!("用户应用 {}", user_n), self.tab == LocalTab::All && self.cat == Some(false)) {
+                            self.tab = LocalTab::All;
+                            self.cat = Some(false);
+                        }
+                        if sidebar_item(ui, &format!("系统应用 {}", sys_n), self.tab == LocalTab::All && self.cat == Some(true)) {
+                            self.tab = LocalTab::All;
+                            self.cat = Some(true);
+                        }
+                        ui.add_space(8.0);
+                    });
+            });
+    }
+
+    fn page_main(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, show_filters: bool) {
         // 标题行
         ui.horizontal(|ui| {
             ui.label(RichText::new("本机软件").size(19.0).strong().color(TEXT()));
@@ -334,34 +412,35 @@ impl LocalUi {
                 );
             });
 
-        // 筛选 chip（状态 + 分类，自动换行，不截断文字）
-        ui.add_space(4.0);
-        let user_n = self.file.entries.iter().filter(|e| !e.system).count();
-        let sys_n = self.file.entries.iter().filter(|e| e.system).count();
-        let chips = vec![
-            (format!("全部 {}", total), self.tab == LocalTab::All && self.cat.is_none()),
-            (format!("已安装 {}", installed), self.tab == LocalTab::Installed && self.cat.is_none()),
-            (
-                format!("待安装(可选) {}", missing),
-                self.tab == LocalTab::Missing && self.cat.is_none(),
-            ),
-            (format!("用户应用 {}", user_n), self.tab == LocalTab::All && self.cat == Some(false)),
-            (format!("系统应用 {}", sys_n), self.tab == LocalTab::All && self.cat == Some(true)),
-        ];
-        let _ = width;
-        if let Some(i) = chip_scroll_row(ui, &chips, "local_filters") {
-            match i {
-                0..=2 => {
-                    self.tab = [LocalTab::All, LocalTab::Installed, LocalTab::Missing][i];
-                    self.cat = None;
-                }
-                3 => {
-                    self.tab = LocalTab::All;
-                    self.cat = Some(false);
-                }
-                _ => {
-                    self.tab = LocalTab::All;
-                    self.cat = Some(true);
+        // 筛选 chip（仅窄屏；宽屏筛选在左侧栏）
+        if show_filters {
+            ui.add_space(4.0);
+            let user_n = self.file.entries.iter().filter(|e| !e.system).count();
+            let sys_n = self.file.entries.iter().filter(|e| e.system).count();
+            let chips = vec![
+                (format!("全部 {}", total), self.tab == LocalTab::All && self.cat.is_none()),
+                (format!("已安装 {}", installed), self.tab == LocalTab::Installed && self.cat.is_none()),
+                (
+                    format!("待安装(可选) {}", missing),
+                    self.tab == LocalTab::Missing && self.cat.is_none(),
+                ),
+                (format!("用户应用 {}", user_n), self.tab == LocalTab::All && self.cat == Some(false)),
+                (format!("系统应用 {}", sys_n), self.tab == LocalTab::All && self.cat == Some(true)),
+            ];
+            if let Some(i) = chip_scroll_row(ui, &chips, "local_filters") {
+                match i {
+                    0..=2 => {
+                        self.tab = [LocalTab::All, LocalTab::Installed, LocalTab::Missing][i];
+                        self.cat = None;
+                    }
+                    3 => {
+                        self.tab = LocalTab::All;
+                        self.cat = Some(false);
+                    }
+                    _ => {
+                        self.tab = LocalTab::All;
+                        self.cat = Some(true);
+                    }
                 }
             }
         }
@@ -421,22 +500,40 @@ impl LocalUi {
                 ui.label(RichText::new("换个分类或清空搜索词试试").size(12.5).color(MUTED()));
             });
         } else {
-            // 虚拟滚动：只布局/绘制视口内的卡片，150+ 应用滚动不再逐帧重排整列卡片
+            // 虚拟滚动：只布局/绘制视口内的卡片；宽屏显示多列卡片网格，接近桌面端多列排布
+            let avail = ui.available_width();
+            let cols: usize = if avail >= 1020.0 { 3 } else if avail >= 620.0 { 2 } else { 1 };
+            let col_gap = LOCAL_CARD_GAP;
+            let col_w = ((avail - col_gap * (cols as f32 - 1.0)) / cols as f32).floor().max(120.0);
             let row_h = LOCAL_CARD_H + LOCAL_CARD_GAP;
+            let rows = (list.len() + cols - 1) / cols;
             egui::ScrollArea::vertical()
                 .id_salt("local_apps_scroll")
                 .auto_shrink([false, false])
-                .show_rows(ui, row_h, list.len(), |ui, range| {
-                    for i in range {
-                        let e = &list[i];
-                        self.card_ui(ui, ctx, e);
+                .show_rows(ui, row_h, rows, |ui, range| {
+                    for row in range {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = col_gap;
+                            for c in 0..cols {
+                                let idx = row * cols + c;
+                                if idx >= list.len() {
+                                    break;
+                                }
+                                let e = &list[idx];
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(col_w, LOCAL_CARD_H),
+                                    Layout::top_down(Align::Min),
+                                    |ui| {
+                                        ui.set_width(col_w);
+                                        self.card_ui(ui, ctx, e);
+                                    },
+                                );
+                            }
+                        });
                         ui.add_space(LOCAL_CARD_GAP);
                     }
                 });
         }
-
-        self.edit_modal(ctx, width);
-        self.uninstall_modal(ctx, width);
     }
 
     fn card_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, e: &AndroidApp) {
@@ -488,26 +585,23 @@ impl LocalUi {
                 let _ = crate::copy_text(&e.package);
                 act = Some("copy");
             }
-            // 操作区：所有按钮固定同一行（桌面端排布），按可用宽度自动收紧左右内边距，不折行
+            // 操作区：按钮等宽铺满整行（与桌面端卡片按钮铺满风格一致）
             ui.add_space(2.0);
             let mut buttons: Vec<(&'static str, u8, &'static str)> = Vec::new();
             if e.installed {
                 buttons.push(("打开", 1, "打开"));
                 buttons.push(("应用信息", 0, "应用信息"));
-                buttons.push(("卸载", 0, "卸载"));
             }
             buttons.push(("主页 ↗", 2, "主页 ↗"));
             buttons.push(("GitHub ↗", 2, "GitHub ↗"));
-            buttons.push(("编辑", 2, "编辑"));
             ui.horizontal(|ui| {
                 let gap = 4.0;
                 ui.spacing_mut().item_spacing.x = gap;
                 let avail = ui.available_width();
-                let text_sum: f32 = buttons.iter().map(|(l, _, _)| measure_text(ui, l, 12.0)).sum();
                 let n = buttons.len() as f32;
-                let padx = ((avail - text_sum - gap * (n - 1.0)) / (2.0 * n)).clamp(3.0, 7.0).floor();
+                let w = ((avail - gap * (n - 1.0)) / n).floor().max(40.0);
+                let padx = 4.0;
                 for (label, kind, action) in &buttons {
-                    let w = compact_btn_width(ui, label, padx);
                     if compact_btn(ui, label, *kind, w, padx) {
                         act = Some(*action);
                     }

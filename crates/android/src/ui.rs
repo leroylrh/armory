@@ -1378,31 +1378,46 @@ impl eframe::App for ArmoryApp {
         let ime = self.ime_px / ppp;
         let ime_open = cfg!(target_os = "android") && ime > 60.0;
         let screen_w = ctx.screen_rect().width();
-        // Material 3 窗口宽度分档：≥600dp 使用左侧导航栏（Navigation Rail），否则底部大页签
+        // 窗口宽度分档：≥600dp（横屏 / 平板 / 折叠屏）采用桌面式布局——顶部工作区页签 + 全宽多列内容；
+        // 窄屏保持 Material 底部大页签。宽屏不再使用左侧窄导航栏，避免挤占桌面式内容区。
         let wide = screen_w >= 600.0;
-        let rail_total = safe_l + 92.0;
-        let extra = if wide {
-            ((screen_w - rail_total - safe_r - 800.0) / 2.0).max(0.0)
-        } else {
-            0.0
-        };
+        let page_margin_l = safe_l + if wide { 16.0 } else { 16.0 };
+        let page_margin_r = safe_r + 16.0;
+        let extra = 0.0;
         let margin_i8 = |v: f32| v.round().clamp(0.0, 120.0) as i8;
 
-        // ---------- 顶栏：固定标题栏（不随内容滚动，放置「藏器」+ 任务日志） ----------
+        let nav_items = [
+            (MainTab::Local, "本机软件"),
+            (MainTab::Komi, "Komi Store"),
+            (MainTab::Yunx, "YunX 下载"),
+            (MainTab::Settings, "设置"),
+        ];
+
+        // ---------- 顶栏：固定标题栏；宽屏在同一行放桌面端样式的工作区页签（本机软件 / Komi Store / YunX 下载 / 设置） ----------
         let status_top = if cfg!(target_os = "android") { safe_t + 4.0 } else { 10.0 };
         egui::TopBottomPanel::top("armory_top")
             .frame(egui::Frame::new().fill(SIDEBAR()).inner_margin(Margin {
-                left: margin_i8(16.0 + safe_l),
-                right: margin_i8(16.0 + safe_r),
+                left: margin_i8(page_margin_l),
+                right: margin_i8(page_margin_r),
                 top: margin_i8(status_top),
                 bottom: 6,
             }))
             .show(ctx, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("藏器").size(20.0).strong().color(TEXT()));
+                    ui.label(RichText::new("藏器").size(if wide { 18.0 } else { 20.0 }).strong().color(TEXT()));
                     ui.add_space(2.0);
                     ui.label(RichText::new(format!("v{}", crate::VERSION)).size(11.5).color(MUTED()));
+                    if wide {
+                        ui.add_space(18.0);
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for (tab, label) in nav_items {
+                            if workspace_tab_btn(ui, label, cur_tab == tab) && cur_tab != tab {
+                                want_tab = Some(tab);
+                            }
+                        }
+                        ui.add_space(8.0);
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if !self.tasks.is_empty() {
                             let label = format!("任务日志 {}", self.tasks.len());
@@ -1430,13 +1445,7 @@ impl eframe::App for ArmoryApp {
                 .show(ctx, |_ui| {});
         }
 
-        // ---------- 导航：窄屏固定底部大页签；宽屏改为左侧导航栏，避免底部占高 ----------
-        let nav_items = [
-            (MainTab::Local, "本机软件"),
-            (MainTab::Komi, "Komi Store"),
-            (MainTab::Yunx, "YunX 下载"),
-            (MainTab::Settings, "设置"),
-        ];
+        // ---------- 导航：窄屏固定底部大页签；宽屏已使用顶栏工作区页签（与 Windows 桌面端一致），不再占左侧/底部 ----------
         if !wide {
             if !ime_open {
             egui::TopBottomPanel::bottom("armory_bottom_nav")
@@ -1469,35 +1478,9 @@ impl eframe::App for ArmoryApp {
                     });
                 });
             }
-        } else {
-            egui::SidePanel::left("armory_nav_rail")
-                .exact_width(rail_total)
-                .resizable(false)
-                .frame(egui::Frame::new().fill(SIDEBAR()).inner_margin(Margin {
-                    left: margin_i8(safe_l + 6.0),
-                    right: 6,
-                    top: 8,
-                    bottom: if cfg!(target_os = "android") && !ime_open { margin_i8(safe_b + 8.0) } else { 8 },
-                }))
-                .show(ctx, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.spacing_mut().item_spacing.y = 6.0;
-                    for (tab, label) in nav_items {
-                        if nav_rail_btn(ui, label, cur_tab == tab) && cur_tab != tab {
-                            want_tab = Some(tab);
-                        }
-                    }
-                    ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
-                        ui.label(
-                            RichText::new(format!("v{}", crate::VERSION))
-                                .size(10.5)
-                                .color(MUTED()),
-                        );
-                    });
-                });
         }
 
-        // 任务日志底部面板（对应桌面端顶栏「任务日志」抽屉，固定在导航栏上方 / 内容区底部）
+        // 任务日志底部面板（对应桌面端顶栏「任务日志」抽屉，固定在内容区底部）
         if self.jobs_open && !self.tasks.is_empty() {
             let jobs_bottom = if wide && cfg!(target_os = "android") { safe_b + 4.0 } else { 0.0 };
             egui::TopBottomPanel::bottom("jobs_panel")
@@ -1775,6 +1758,74 @@ fn nav_rail_btn(ui: &mut egui::Ui, title: &str, selected: bool) -> bool {
             Vec2::new(2.5, 20.0),
         );
         p.rect_filled(bar, CornerRadius::same(2), ACCENT());
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// 宽屏左侧栏分组标题（对应桌面端侧栏小标题）
+pub(crate) fn sidebar_section(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(2.0);
+    ui.label(RichText::new(title).size(11.0).color(MUTED()));
+    ui.add_space(2.0);
+}
+
+/// 宽屏左侧栏导航项：整行可点、左对齐、选中浅底 + 左侧短竖条（接近 Windows 侧栏行）
+pub(crate) fn sidebar_item(ui: &mut egui::Ui, title: &str, selected: bool) -> bool {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), egui::Sense::click());
+    let p = ui.painter();
+    if selected {
+        p.rect_filled(rect, CornerRadius::same(7), ACCENT_BG());
+    } else if resp.hovered() {
+        p.rect_filled(rect, CornerRadius::same(7), TRACK());
+    }
+    let color = if selected { TEXT() } else { BODY() };
+    let galley = ui.fonts(|f| {
+        f.layout_no_wrap(
+            title.to_string(),
+            egui::FontId::proportional(12.5),
+            color,
+        )
+    });
+    let pos = egui::pos2(rect.left() + 14.0, rect.center().y - galley.size().y / 2.0);
+    p.galley(pos, galley, color);
+    if selected {
+        let bar = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + 4.0, rect.center().y - 8.0),
+            Vec2::new(2.5, 16.0),
+        );
+        p.rect_filled(bar, CornerRadius::same(2), ACCENT());
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// 宽屏顶栏工作区页签：文字 + 选中底部短下划线，接近 Windows 桌面端顶部工作区页签
+fn workspace_tab_btn(ui: &mut egui::Ui, title: &str, selected: bool) -> bool {
+    let color = if selected { TEXT() } else { BODY() };
+    let galley = ui.fonts(|f| {
+        f.layout(
+            title.to_string(),
+            egui::FontId::proportional(13.5),
+            color,
+            f32::INFINITY,
+        )
+    });
+    let size = Vec2::new((galley.size().x + 22.0).ceil(), 34.0);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let p = ui.painter();
+    if selected {
+        p.rect_filled(rect, CornerRadius::same(8), TRACK());
+    } else if resp.hovered() {
+        p.rect_filled(rect, CornerRadius::same(8), CARD());
+    }
+    let pos = rect.center() - galley.size() / 2.0 - Vec2::new(0.0, 1.0);
+    p.galley(pos, galley, color);
+    if selected {
+        let line = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + 9.0, rect.bottom() - 3.0),
+            Vec2::new(rect.width() - 18.0, 2.0),
+        );
+        p.rect_filled(line, CornerRadius::same(1), ACCENT());
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
@@ -2449,7 +2500,7 @@ fn store_card(
     }
 }
 
-/// 仓库卡片列表（对应桌面端 komi_repo_grid）
+/// 仓库卡片列表（对应桌面端 komi_repo_grid：宽屏自动多列，窄屏单列）
 fn store_cards(
     ui: &mut egui::Ui,
     komi_file: &komi::KomiFile,
@@ -2458,7 +2509,14 @@ fn store_cards(
     all_faved: bool,
     actions: &mut Vec<StoreAction>,
 ) {
-    for r in repos {
+    fn draw_one(
+        ui: &mut egui::Ui,
+        komi_file: &komi::KomiFile,
+        translating: &HashSet<String>,
+        r: &komi::Repo,
+        all_faved: bool,
+        actions: &mut Vec<StoreAction>,
+    ) {
         let installed_ver = komi_file
             .installed
             .iter()
@@ -2488,7 +2546,39 @@ fn store_cards(
         } else if open {
             actions.push(StoreAction::Open(r.clone()));
         }
-        ui.add_space(8.0);
+    }
+    let avail = ui.available_width();
+    let cols: usize = if avail >= 1020.0 {
+        3
+    } else if avail >= 620.0 {
+        2
+    } else {
+        1
+    };
+    if cols <= 1 {
+        for r in repos {
+            draw_one(ui, komi_file, translating, r, all_faved, actions);
+            ui.add_space(8.0);
+        }
+        return;
+    }
+    let gap = 10.0;
+    let col_w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(160.0);
+    for chunk in repos.chunks(cols) {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for r in chunk {
+                ui.allocate_ui_with_layout(
+                    Vec2::new(col_w, 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.set_width(col_w);
+                        draw_one(ui, komi_file, translating, r, all_faved, actions);
+                    },
+                );
+            }
+        });
+        ui.add_space(gap);
     }
 }
 
@@ -2529,6 +2619,135 @@ fn store_page(ui: &mut egui::Ui, st: &mut StoreState, actions: &mut Vec<StoreAct
     }
     show_notice(ui, st);
 
+    // 宽屏（横屏 / 平板）：与 Windows 桌面端一致，左侧为浏览/平台/分类侧栏，右侧为搜索标题与多列卡片网格
+    let wide = ui.available_width() >= 720.0;
+    if wide {
+        let total_w = ui.available_width();
+        let side_h = ui.available_height();
+        let side_w = 176.0;
+        let main_w = (total_w - side_w - 12.0).max(240.0);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            ui.allocate_ui_with_layout(
+                Vec2::new(side_w, side_h),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_width(side_w);
+                    store_sidebar(ui, st, actions, side_h);
+                },
+            );
+            ui.allocate_ui_with_layout(
+                Vec2::new(main_w, side_h),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_width(main_w);
+                    ui.set_min_height(side_h);
+                    store_main(ui, st, actions, false);
+                },
+            );
+        });
+        return;
+    }
+    store_main(ui, st, actions, true);
+}
+
+/// 宽屏 Komi 侧栏：浏览页签 / 平台 / 分类（对应桌面端 Komi 侧栏分组），窄屏改由横向 chip 展示
+fn store_sidebar(
+    ui: &mut egui::Ui,
+    st: &mut StoreState,
+    actions: &mut Vec<StoreAction>,
+    side_h: f32,
+) {
+    egui::Frame::new()
+        .fill(SIDEBAR())
+        .stroke(Stroke::new(1.0_f32, BORDER()))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            egui::ScrollArea::vertical()
+                .id_salt("store_sidebar_scroll")
+                .auto_shrink([false, false])
+                .max_height((side_h - 22.0).max(80.0))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    sidebar_section(ui, "浏览");
+                    let inst_n = st.komi_file.installed.len();
+                    let fav_n = st.komi_file.favorites.len();
+                    let logged = !st.token.trim().is_empty();
+                    let gh_trail = |t: StoreTab| -> String {
+                        if !logged {
+                            "未登录".into()
+                        } else if st.tab == t && !st.loading {
+                            st.repos.len().to_string()
+                        } else {
+                            String::new()
+                        }
+                    };
+                    let trail_label = |name: &str, trail: &str| {
+                        if trail.is_empty() {
+                            name.to_string()
+                        } else {
+                            format!("{} {}", name, trail)
+                        }
+                    };
+                    let tabs = [
+                        StoreTab::Discover,
+                        StoreTab::Rank,
+                        StoreTab::Installed,
+                        StoreTab::Favorites,
+                        StoreTab::Starred,
+                        StoreTab::Repos,
+                    ];
+                    let tab_labels = vec![
+                        "发现".to_string(),
+                        "排行榜".to_string(),
+                        trail_label("已安装", &inst_n.to_string()),
+                        trail_label("收藏", &fav_n.to_string()),
+                        trail_label("星标", &gh_trail(StoreTab::Starred)),
+                        trail_label("仓库", &gh_trail(StoreTab::Repos)),
+                    ];
+                    for (i, t) in tabs.iter().enumerate() {
+                        if sidebar_item(ui, &tab_labels[i], st.tab == *t) {
+                            actions.push(StoreAction::SetTab(*t));
+                        }
+                    }
+                    if logged {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            pill(ui, "已登录", OK_BG(), OK());
+                            if small_btn(ui, "更换令牌", 2) {
+                                st.show_token = true;
+                            }
+                        });
+                    }
+                    ui.add_space(6.0);
+                    sidebar_section(ui, "平台");
+                    for p in komi::FeedPlatform::ALL {
+                        if sidebar_item(ui, p.label(), st.platform == p) {
+                            actions.push(StoreAction::SetPlatform(p));
+                        }
+                    }
+                    if st.tab != StoreTab::Rank {
+                        ui.add_space(6.0);
+                        sidebar_section(ui, "分类");
+                        for c in komi::FeedCategory::ALL {
+                            if sidebar_item(ui, c.label(), st.category == c) {
+                                actions.push(StoreAction::SetCategory(c));
+                            }
+                        }
+                    }
+                    ui.add_space(8.0);
+                });
+        });
+}
+
+fn store_main(
+    ui: &mut egui::Ui,
+    st: &mut StoreState,
+    actions: &mut Vec<StoreAction>,
+    show_filters: bool,
+) {
     // 顶栏：搜索框 + 刷新（对应桌面端顶栏 Komi 列表区的「刷新 + 搜索 GitHub 仓库，回车确认…」）
     ui.horizontal(|ui| {
         let edit_w = (ui.available_width() - 74.0 - 22.0).max(100.0);
@@ -2593,10 +2812,11 @@ fn store_page(ui: &mut egui::Ui, st: &mut StoreState, actions: &mut Vec<StoreAct
     ui.label(RichText::new(title).size(14.0).strong().color(TEXT()));
     ui.add_space(3.0);
 
-    // 紧凑筛选区：页签 + 平台 + 分类全部自动换行排布（不横向滚动、不截断文字）
-    let avail = ui.available_width();
-    let _ = avail;
-    {
+    // 紧凑筛选区：仅窄屏展示（自动换行排布）；宽屏筛选在左侧栏
+    if show_filters {
+        let avail = ui.available_width();
+        let _ = avail;
+        {
         let inst_n = st.komi_file.installed.len();
         let fav_n = st.komi_file.favorites.len();
         let logged = !st.token.trim().is_empty();
@@ -2671,7 +2891,8 @@ fn store_page(ui: &mut egui::Ui, st: &mut StoreState, actions: &mut Vec<StoreAct
             }
         }
     }
-    ui.add_space(4.0);
+        ui.add_space(4.0);
+    }
 
     let top_reset = st.scroll_top;
     st.scroll_top = false;

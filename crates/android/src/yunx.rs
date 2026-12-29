@@ -1755,19 +1755,73 @@ impl YunxUi {
                         });
                 });
         }
-        // 侧栏分组（竖屏下改为横向 chip 排布，文案 / 顺序与桌面端一致）：解析下载 / 账号
+        // 侧栏分组（窄屏改为横向 chip；宽屏采用桌面端样式的左侧栏 + 全宽内容）
         let login_pill = format!("已登录 {}/{}", self.login.logged_count(&self.plats), self.plats.len());
-        let items = vec![
-            (format!("解析下载 · 收藏 {}", self.favs.len()), self.tab == 0),
-            (format!("账号 · {}", login_pill), self.tab == 1),
-        ];
-        if let Some(i) = chip_flow(ui, &items, avail) {
-            self.tab = i as u8;
-            if self.tab == 0 {
-                // 从账号页 / 网盘页切回解析下载：退出网盘浏览
-                if matches!(self.stage, Stage::Drive(_)) {
+        let wide = avail >= 720.0;
+        let mut new_tab: Option<u8> = None;
+        if wide {
+            let side_h = ui.available_height();
+            let side_w = 176.0;
+            let main_w = (avail - side_w - 12.0).max(240.0);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                ui.allocate_ui_with_layout(
+                    egui::Vec2::new(side_w, side_h),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(side_w);
+                        egui::Frame::new()
+                            .fill(crate::ui::SIDEBAR())
+                            .stroke(Stroke::new(1.0_f32, crate::ui::BORDER()))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::same(10))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.set_min_height((side_h - 22.0).max(80.0));
+                                crate::ui::sidebar_section(ui, "浏览");
+                                let acc_label = format!(
+                                    "账号 · {}/{}",
+                                    self.login.logged_count(&self.plats),
+                                    self.plats.len()
+                                );
+                                if crate::ui::sidebar_item(ui, "解析下载", self.tab == 0) {
+                                    new_tab = Some(0);
+                                }
+                                if crate::ui::sidebar_item(ui, &acc_label, self.tab == 1) {
+                                    new_tab = Some(1);
+                                }
+                            });
+                    },
+                );
+                ui.allocate_ui_with_layout(
+                    egui::Vec2::new(main_w, side_h),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(main_w);
+                        ui.set_min_height(side_h);
+                        self.page_main(ui, ctx, actions);
+                    },
+                );
+            });
+        } else {
+            let items = vec![
+                (format!("解析下载 · 收藏 {}", self.favs.len()), self.tab == 0),
+                (format!("账号 · {}", login_pill), self.tab == 1),
+            ];
+            if let Some(i) = chip_flow(ui, &items, avail) {
+                let t = i as u8;
+                if t == 0 && matches!(self.stage, Stage::Drive(_)) {
                     self.yunx_leave_drive();
                 }
+                new_tab = Some(t);
+            }
+        }
+        if let Some(t) = new_tab {
+            if t != self.tab {
+                if t == 0 && matches!(self.stage, Stage::Drive(_)) {
+                    self.yunx_leave_drive();
+                }
+                self.tab = t;
             }
         }
         if self.tab == 1 && !self.acc_entered {
@@ -1776,8 +1830,15 @@ impl YunxUi {
             self.start_pan_refresh(ctx, None);
         }
         ui.add_space(4.0);
+        if !wide {
+            self.page_main(ui, ctx, actions);
+        }
+        let w = modal_width(self.last_w.max(200.0));
+        self.modals(ui, ctx, actions, w);
+    }
 
-        // 顶部「解析下载 / 账号」入口固定，仅下方内容独立滚动（标题栏不随内容滚走）
+    /// 主内容区：顶部「解析下载 / 账号」入口在窄屏固定于滚动区上方，仅下方内容独立滚动
+    fn page_main(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut Vec<YunxAction>) {
         let scroll_id = if self.tab == 1 { "yunx_accounts_scroll" } else { "yunx_parse_scroll" };
         egui::ScrollArea::vertical()
             .id_salt(scroll_id)
@@ -1797,8 +1858,6 @@ impl YunxUi {
                 }
                 ui.add_space(14.0);
             });
-        let w = modal_width(self.last_w.max(200.0));
-        self.modals(ui, ctx, actions, w);
     }
 
     fn section_title(ui: &mut egui::Ui, text: &str) {
