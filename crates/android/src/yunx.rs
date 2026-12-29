@@ -86,6 +86,44 @@ fn platform_logo(ui: &mut egui::Ui, key: &str, label: &str, size: f32) {
     );
 }
 
+/// 平台图标：按指定中心点绘制（用于卡片内与多行文本垂直居中）
+fn platform_logo_at(ui: &mut egui::Ui, key: &str, label: &str, size: f32, center: egui::Pos2) {
+    let rect = egui::Rect::from_center_size(center, egui::Vec2::splat(size));
+    if let Some(raw) = platform_logo_bytes(key) {
+        let tex_id = egui::Id::new(("armory_plat_logo", key));
+        let tex = ui.ctx().data(|d| d.get_temp::<egui::TextureHandle>(tex_id));
+        let tex = tex.unwrap_or_else(|| {
+            let img = egui::ColorImage::from_rgba_unmultiplied([64, 64], raw);
+            let t = ui
+                .ctx()
+                .load_texture(format!("plat_logo_{}", key), img, egui::TextureOptions::LINEAR);
+            ui.ctx().data_mut(|d| d.insert_temp(tex_id, t.clone()));
+            t
+        });
+        ui.painter().image(
+            tex.id(),
+            rect,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    } else {
+        let ch: String = label
+            .chars()
+            .next()
+            .map(|c| c.to_uppercase().to_string())
+            .unwrap_or_default();
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same((size * 0.22).round() as u8), TRACK());
+        ui.painter().text(
+            center,
+            egui::Align2::CENTER_CENTER,
+            ch,
+            egui::FontId::proportional(size * 0.5),
+            ACCENT(),
+        );
+    }
+}
+
 /// Unix 秒 → 「YYYY-MM-DD HH:MM」（UTC+8）；<=0 显示旧版本迁移文案（与桌面端一致）
 fn fmt_pan_time(ts: i64) -> String {
     if ts <= 0 {
@@ -2769,11 +2807,12 @@ impl YunxUi {
                     (0.0, 0usize)
                 };
                 ui.horizontal(|ui| {
-                    platform_logo(ui, key, p.label, 34.0);
+                    let (chip_slot, _) =
+                        ui.allocate_exact_size(Vec2::splat(34.0), egui::Sense::hover());
                     let text_w = (ui.available_width()
                         - if n_btn > 0 { gap * (n_btn as f32 + 1.0) + reserve } else { 0.0 })
                         .max(90.0);
-                    ui.allocate_ui_with_layout(
+                    let text_col = ui.allocate_ui_with_layout(
                         Vec2::new(text_w, 44.0),
                         Layout::top_down(Align::Min),
                         |ui| {
@@ -2853,6 +2892,13 @@ impl YunxUi {
                                 }
                             }
                         },
+                    );
+                    platform_logo_at(
+                        ui,
+                        key,
+                        p.label,
+                        34.0,
+                        egui::pos2(chip_slot.center().x, text_col.response.rect.center().y),
                     );
                     if n_btn > 0 {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
