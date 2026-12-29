@@ -143,25 +143,24 @@ impl LocalUi {
     }
 
     fn open_homepage(&mut self, ctx: &egui::Context, e: &AndroidApp) {
-        let url = if !e.homepage.trim().is_empty() {
-            e.homepage.trim().to_string()
-        } else if !e.system {
-            android_apps::default_homepage(&e.package, false)
-        } else {
-            format!("https://play.google.com/store/apps/details?id={}", e.package)
-        };
-        if let Err(err) = crate::open_url(&url) {
+        let url = e.homepage.trim();
+        // 自动填充的 Play 商店占位地址不算真实主页，不打开也不展示入口
+        if url.is_empty() || url == android_apps::default_homepage(&e.package, e.system) {
+            self.toast(ctx, "该应用暂无主页链接");
+            return;
+        }
+        if let Err(err) = crate::open_url(url) {
             self.toast(ctx, err);
         }
     }
 
     fn open_github(&mut self, ctx: &egui::Context, e: &AndroidApp) {
-        let url = if !e.github.trim().is_empty() {
-            e.github.trim().to_string()
-        } else {
-            format!("https://github.com/search?q={}&type=repositories", e.package)
-        };
-        if let Err(err) = crate::open_url(&url) {
+        let url = e.github.trim();
+        if url.is_empty() {
+            self.toast(ctx, "未找到该应用的 GitHub 仓库");
+            return;
+        }
+        if let Err(err) = crate::open_url(url) {
             self.toast(ctx, err);
         }
     }
@@ -592,21 +591,30 @@ impl LocalUi {
                 buttons.push(("打开", 0, "打开"));
                 buttons.push(("应用信息", 0, "应用信息"));
             }
-            buttons.push(("主页 ↗", 0, "主页 ↗"));
-            buttons.push(("GitHub ↗", 0, "GitHub ↗"));
-            ui.horizontal(|ui| {
-                let gap = 4.0;
-                ui.spacing_mut().item_spacing.x = gap;
-                let avail = ui.available_width();
-                let n = buttons.len() as f32;
-                let w = ((avail - gap * (n - 1.0)) / n).floor().max(40.0);
-                let padx = 4.0;
-                for (label, kind, action) in &buttons {
-                    if compact_btn(ui, label, *kind, w, padx) {
-                        act = Some(*action);
+            // 只有真实主页 / GitHub 仓库链接才显示对应按钮（占位商店地址与搜索兜底不显示）
+            let home = e.homepage.trim();
+            let placeholder = android_apps::default_homepage(&e.package, e.system);
+            if !home.is_empty() && home != placeholder {
+                buttons.push(("主页 ↗", 0, "主页 ↗"));
+            }
+            if !e.github.trim().is_empty() {
+                buttons.push(("GitHub ↗", 0, "GitHub ↗"));
+            }
+            if !buttons.is_empty() {
+                ui.horizontal(|ui| {
+                    let gap = 4.0;
+                    ui.spacing_mut().item_spacing.x = gap;
+                    let avail = ui.available_width();
+                    let n = buttons.len() as f32;
+                    let w = ((avail - gap * (n - 1.0)) / n).floor().max(40.0);
+                    let padx = 4.0;
+                    for (label, kind, action) in &buttons {
+                        if compact_btn(ui, label, *kind, w, padx) {
+                            act = Some(*action);
+                        }
                     }
-                }
-            });
+                });
+            }
         });
         match act {
             Some("打开") => {
