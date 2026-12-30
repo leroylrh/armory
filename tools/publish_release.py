@@ -96,10 +96,10 @@ def asset_files(ver):
     return [os.path.join(DIST, n) for n in names if os.path.isfile(os.path.join(DIST, n))]
 
 
-def notes_from_readme(ver):
-    """从 README.md 里提取该版本的「### v<ver> ...」小节（按中位版本分组）作为更新说明。"""
+def notes_from_changelog(ver):
+    """从 CHANGELOG.md 里提取该版本的「### v<ver> ...」小节（按中位版本分组）作为更新说明。"""
     try:
-        with io.open(os.path.join(ROOT, "README.md"), encoding="utf-8") as f:
+        with io.open(os.path.join(ROOT, "CHANGELOG.md"), encoding="utf-8") as f:
             lines = f.read().splitlines()
     except Exception:
         return ""
@@ -141,12 +141,12 @@ def load_token(cli_token):
     return ""
 
 
-def notes_range_from_readme(start_ver, end_ver):
-    """把 README 里 v<start_ver> ~ v<end_ver>（含）之间的所有「## vX.Y.Z」小节按版本顺序拼成更新说明。"""
+def notes_range_from_changelog(start_ver, end_ver):
+    """把 CHANGELOG.md 里 v<start_ver> ~ v<end_ver>（含）之间的所有「## vX.Y.Z」小节按版本顺序拼成更新说明。"""
     def key(v):
         return tuple(int(x) for x in re.findall(r"\d+", v))
     try:
-        with io.open(os.path.join(ROOT, "README.md"), encoding="utf-8") as f:
+        with io.open(os.path.join(ROOT, "CHANGELOG.md"), encoding="utf-8") as f:
             lines = f.read().splitlines()
     except Exception:
         return ""
@@ -209,9 +209,9 @@ def build_body(ver, assets, notes_since=None):
         lines.append(f"- **{n}**（{mb:.2f} MB）— {desc[key]}")
     lines += ["", "> 已安装 1.2.0 及以上版本的用户：在应用内点「检查新版」，发现新版本后会弹窗并支持多线程下载安装。", ""]
     if notes_since:
-        git_notes = notes_range_from_readme(notes_since, ver) or notes_from_readme(ver) or notes_from_git()
+        git_notes = notes_range_from_changelog(notes_since, ver) or notes_from_changelog(ver) or notes_from_git()
     else:
-        git_notes = notes_from_readme(ver) or notes_from_git()
+        git_notes = notes_from_changelog(ver) or notes_from_git()
     if git_notes:
         lines += ["### 更新说明", "", git_notes, ""]
     return "\n".join(lines)
@@ -248,7 +248,7 @@ def main():
     ap = argparse.ArgumentParser(description="发布 Gitee Release 并上传 dist 安装包")
     ap.add_argument("version", nargs="?", help="版本号（默认读 Cargo.toml）")
     ap.add_argument("--token", help="Gitee 私人令牌（默认依次读环境变量 GITEE_TOKEN、项目内 .gitee_token / .gitee_key）")
-    ap.add_argument("--notes-since", metavar="VER", help="把 README 里 VER ~ 当前版本的所有版本小节合并进更新说明（用于一次发布包含多个未发布版本时）")
+    ap.add_argument("--notes-since", metavar="VER", help="把 CHANGELOG.md 里 VER ~ 当前版本的所有版本小节合并进更新说明（用于一次发布包含多个未发布版本时）")
     ap.add_argument("--dry-run", action="store_true", help="只打印将要做的事，不调用写接口")
     args = ap.parse_args()
 
@@ -295,7 +295,7 @@ def main():
         print(f"Release 已创建: id={rel.get('id')} {rel.get('html_url')}")
 
     rid = rel["id"] if rel else None
-    # 已存在的 Release：同步更新说明（README 里的本版详细更新日志）
+    # 已存在的 Release：同步更新说明（CHANGELOG.md 里的本版详细更新日志）
     if rel and (rel.get("body") or "").strip() != body.strip():
         code, upd = request(
             "PATCH",
