@@ -1,0 +1,255 @@
+package com.luoronghui.armory;
+
+import android.app.Dialog;
+import android.content.Context;
+import android.content.res.ColorStateList;
+import android.graphics.drawable.ColorDrawable;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
+import android.widget.BaseAdapter;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.ProgressBar;
+import android.widget.TextView;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/** 原生任务队列窗口：卡片固定三行，最后一行仅放统一按钮并铺满。 */
+public class JobsDialog extends Dialog {
+    private final MainActivity act;
+    private final List<JSONObject> items = new ArrayList<>();
+    private final Adapter adapter;
+    private final TextView summaryTv;
+    private final TextView emptyTv;
+    private final ListView lv;
+    private long lastSigHash = 0;
+
+    public JobsDialog(final MainActivity act) {
+        super(new android.view.ContextThemeWrapper(act, Ui.dark ? android.R.style.Theme_Material_Dialog_NoActionBar : android.R.style.Theme_Material_Light_Dialog_NoActionBar));
+        this.act = act;
+        setCancelable(true);
+        setCanceledOnTouchOutside(true);
+
+        LinearLayout outer = Ui.vBox(act);
+        outer.setBackground(Ui.shape(Ui.card, 14));
+        boolean land = Ui.isLandscape(act);
+        outer.setPadding(Ui.dp(land ? 12 : 14), Ui.dp(land ? 8 : 12), Ui.dp(land ? 12 : 14), Ui.dp(land ? 8 : 12));
+
+        LinearLayout top = Ui.hBox(act);
+        TextView title = Ui.tv(act, "任务队列", 18, Ui.text, true);
+        top.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        summaryTv = Ui.tv(act, "", 12, Ui.muted, false);
+        top.addView(summaryTv);
+        outer.addView(top);
+
+        outer.addView(Ui.btnRow(act, Ui.BTN_NORMAL, new String[]{"全部暂停", "全部开始", "打开目录"}, new View.OnClickListener[]{
+                new View.OnClickListener() { @Override public void onClick(View v) { act.taskOp(0, "pause_all"); } },
+                new View.OnClickListener() { @Override public void onClick(View v) { act.taskOp(0, "start_all"); } },
+                new View.OnClickListener() { @Override public void onClick(View v) { act.taskOp(0, "open_downloads_dir"); } },
+        }));
+
+        android.widget.FrameLayout listWrap = new android.widget.FrameLayout(act);
+        LinearLayout.LayoutParams lwlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        lwlp.setMargins(0, Ui.dp(8), 0, 0);
+        outer.addView(listWrap, lwlp);
+
+        lv = new ListView(act);
+        lv.setDivider(new ColorDrawable(0));
+        lv.setDividerHeight(0);
+        lv.setSelector(new ColorDrawable(0));
+        lv.setClipToPadding(false);
+        adapter = new Adapter();
+        lv.setAdapter(adapter);
+        listWrap.addView(lv, new android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        emptyTv = Ui.tv(act, "暂无下载任务\n\n从 Komi Store、YunX 解析或网盘点击下载后，任务会显示在这里", 13, Ui.muted, false);
+        emptyTv.setGravity(Gravity.CENTER);
+        emptyTv.setBackgroundColor(Ui.card);
+        listWrap.addView(emptyTv, new android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        emptyTv.setVisibility(View.GONE);
+
+        outer.addView(Ui.btnRow(act, Ui.BTN_NORMAL, new String[]{"清除已完成", "关闭"}, new View.OnClickListener[]{
+                new View.OnClickListener() { @Override public void onClick(View v) { act.taskOp(0, "clear_done"); refreshFromCache(); } },
+                new View.OnClickListener() { @Override public void onClick(View v) { dismiss(); } },
+        }));
+
+        setContentView(outer);
+        refreshFromCache();
+        act.ui.post(new Runnable() {
+            @Override public void run() {
+                // 打开时主动拉一次全量列表与计数
+                JSONObject d = act.syncData("task.list", Ui.kv());
+                if (d != null) {
+                    JSONArray arr = d.optJSONArray("tasks");
+                    if (arr != null) {
+                        act.lastTasks = arr;
+                        updateList(arr, d.optInt("running", 0), d.optInt("paused", 0), d.optInt("finished", 0), d.optInt("concurrency", 2), d.optInt("threads", 8));
+                    }
+                }
+            }
+        });
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        Window w = getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(new ColorDrawable(android.graphics.Color.TRANSPARENT));
+            boolean land = Ui.isLandscape(act);
+            int dw = getContext().getResources().getDisplayMetrics().widthPixels;
+            int dh = getContext().getResources().getDisplayMetrics().heightPixels;
+            int width = land ? Math.min((int) (dw * 0.74f), Ui.dp(860)) : (int) (dw * 0.94f);
+            int height = land ? Math.min((int) (dh * 0.90f), Ui.dp(460)) : (int) (dh * 0.84f);
+            w.setGravity(Gravity.CENTER);
+            w.setLayout(width, height);
+            w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        }
+    }
+
+    private void refreshFromCache() {
+        int r = 0, p = 0, f = 0;
+        for (int i = 0; i < act.lastTasks.length(); i++) {
+            int s = act.lastTasks.optJSONObject(i) != null ? act.lastTasks.optJSONObject(i).optInt("status", 0) : 0;
+            if (s == 1) r++; else if (s == 2) p++; else f++;
+        }
+        updateList(act.lastTasks, r, p, f, -1, -1);
+    }
+
+    public void onTasks(JSONArray arr, JSONObject tickObj) {
+        int r = 0, p = 0, f = 0;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            int s = o != null ? o.optInt("status", 0) : 0;
+            if (s == 1) r++; else if (s == 2) p++; else f++;
+        }
+        updateList(arr, r, p, f, -1, -1);
+    }
+
+    private void updateList(JSONArray arr, int r, int p, int f, int concurrency, int threads) {
+        items.clear();
+        long h = 17;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o != null) {
+                items.add(o);
+                h = h * 31 + o.toString().hashCode();
+            }
+        }
+        String extra = concurrency > 0 ? (" · 并发 " + concurrency + " · 线程 " + threads) : "";
+        summaryTv.setText("进行中 " + r + " · 暂停 " + p + " · 结束 " + f + extra);
+        lastSigHash = h;
+        adapter.notifyDataSetChanged();
+        boolean empty = items.isEmpty();
+        lv.setVisibility(empty ? View.GONE : View.VISIBLE);
+        emptyTv.setVisibility(empty ? View.VISIBLE : View.GONE);
+    }
+
+    private final class Adapter extends BaseAdapter {
+        @Override public int getCount() { return items.size(); }
+        @Override public Object getItem(int position) { return items.get(position); }
+        @Override public long getItemId(int position) { return items.get(position).optLong("id"); }
+
+        @Override public View getView(int position, View convertView, ViewGroup parent) {
+            LinearLayout wrap;
+            if (convertView instanceof LinearLayout) {
+                wrap = (LinearLayout) convertView;
+                wrap.removeAllViews();
+            } else {
+                wrap = new LinearLayout(act);
+                wrap.setOrientation(LinearLayout.VERTICAL);
+                wrap.setPadding(Ui.dp(2), Ui.dp(4), Ui.dp(2), Ui.dp(4));
+            }
+            final JSONObject t = items.get(position);
+            final long id = t.optLong("id");
+            final int status = t.optInt("status", 0);
+
+            LinearLayout card = Ui.vBox(act);
+            card.setBackground(Ui.pressableBg(Ui.card, Ui.border, 10));
+            card.setPadding(Ui.dp(12), Ui.dp(10), Ui.dp(12), Ui.dp(10));
+            wrap.addView(card);
+
+            // 第 1 行：名称 + 右上角状态徽标
+            LinearLayout r1 = Ui.hBox(act);
+            TextView name = Ui.tv(act, Ui.s(t, "label", Ui.s(t, "name", "任务")), 14, Ui.text, true);
+            r1.addView(Ui.oneLine(name), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            String badge = Ui.s(t, "badge");
+            TextView badgeTv = Ui.tv(act, badge, 12, status == 4 ? Ui.warnFg : Ui.muted, true);
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            blp.leftMargin = Ui.dp(8);
+            r1.addView(badgeTv, blp);
+            card.addView(r1);
+
+            // 第 2 行：进行中/暂停显示进度条 + 明细；已完成去进度条只显示大小与平均速度；空明细也占一行保证卡片等高
+            if (status == 1 || status == 2) {
+                ProgressBar pb = new ProgressBar(act, null, android.R.attr.progressBarStyleHorizontal);
+                pb.setMax(1000);
+                int frac = (int) (Ui.f(t, "fraction", 0) * 1000);
+                pb.setProgress(frac);
+                try { pb.setProgressTintList(ColorStateList.valueOf(Ui.accent)); } catch (Throwable ignored) {}
+                LinearLayout.LayoutParams pblp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(5));
+                pblp.topMargin = Ui.dp(8);
+                card.addView(pb, pblp);
+            }
+            String detail = Ui.s(t, "detail");
+            TextView dTv = Ui.tv(act, detail.isEmpty() ? " " : detail, 11.5f, status == 4 ? Ui.warnFg : Ui.text2, false);
+            dTv.setSingleLine(true);
+            dTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            dTv.setMinHeight(Ui.dp(18));
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            dlp.topMargin = Ui.dp(4);
+            card.addView(dTv, dlp);
+
+            // 第 3 行：仅按钮，与桌面一致的操作集，同行同一样式、等宽等高铺满
+            final List<String> btnLabels = new ArrayList<>();
+            final List<String> ops = new ArrayList<>();
+            if (status == 1) {
+                boolean pausing = t.optBoolean("pausing", false);
+                if (t.optBoolean("can_pause", true)) { btnLabels.add(pausing ? "暂停中…" : "暂停"); ops.add("pause"); }
+                btnLabels.add("取消"); ops.add("cancel");
+            } else if (status == 2) {
+                if (t.optBoolean("has_resume", false)) { btnLabels.add("继续"); ops.add("resume"); }
+                btnLabels.add("删除"); ops.add("remove");
+            } else if (status == 3) {
+                if (t.optBoolean("can_open", false)) { btnLabels.add("打开"); ops.add("open"); }
+                btnLabels.add("目录"); ops.add("dir");
+                btnLabels.add("删除"); ops.add("remove");
+            } else {
+                if (t.optBoolean("has_resume", false)) { btnLabels.add("重试"); ops.add("resume"); }
+                btnLabels.add("删除"); ops.add("remove");
+            }
+            LinearLayout row = Ui.hBox(act);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            for (int i = 0; i < btnLabels.size(); i++) {
+                final String op = ops.get(i);
+                android.widget.Button b = Ui.btn(act, btnLabels.get(i), Ui.BTN_NORMAL);
+                b.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                Ui.oneLine(b);
+                if (status == 1 && t.optBoolean("pausing", false) && "pause".equals(op)) b.setEnabled(false);
+                b.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        act.taskOp(id, op);
+                        act.ui.postDelayed(new Runnable() {
+                            @Override public void run() { refreshFromCache(); }
+                        }, 200);
+                    }
+                });
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, Ui.dp(38), 1f);
+                if (i > 0) lp.leftMargin = Ui.dp(7);
+                row.addView(b, lp);
+            }
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rlp.topMargin = Ui.dp(8);
+            card.addView(row, rlp);
+
+            wrap.setLayoutParams(new ListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            return wrap;
+        }
+    }
+}

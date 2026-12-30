@@ -317,6 +317,8 @@ struct StoreState {
     show_token: bool,
     /// 令牌输入框是否明文显示
     token_visible: bool,
+    /// 窄屏筛选面板：None = 收起；Some(0) = 平台；Some(1) = 分类
+    filter_open: Option<u8>,
     /// 正在翻译的条目：`desc:<full>` / `readme:<full>` / `release:<full@tag>`
     translating: HashSet<String>,
     /// 本次运行中翻译失败的条目（自动翻译不再重复重试，手动点击会清除）
@@ -369,6 +371,7 @@ impl StoreState {
             notice_since: 0.0,
             show_token: false,
             token_visible: false,
+            filter_open: None,
             translating: HashSet::new(),
             tr_failed: HashSet::new(),
             komi_icons: HashMap::new(),
@@ -459,7 +462,7 @@ fn fetch_owner_avatar(owner: &str) -> Result<Vec<u8>, String> {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(8))
         .timeout_read(Duration::from_secs(15))
-        .user_agent("SoftwareHub/1.23.1 (Android)")
+        .user_agent(&format!("SoftwareHub/{} (Android)", crate::VERSION))
         .build();
     let url = format!("https://avatars.githubusercontent.com/{}?s=64", owner);
     let resp = agent.get(&url).call().map_err(|e| e.to_string())?;
@@ -592,13 +595,21 @@ pub struct ArmoryApp {
 #[derive(Default)]
 struct TouchFling {
     down: bool,
-    pos: Option<egui::Pos2>,
-    time: f64,
-    vel: Vec2,
+    /// 最近约 160ms 的触点采样，低帧率下仍能估算抬手速度
+    samples: Vec<(f64, egui::Pos2)>,
     fling: Vec2,
-    start_pos: Option<egui::Pos2>,
-    start_time: f64,
-    samples: u32,
+}
+
+/// 把本帧的自追踪惯性位移交给紧随其后的目标主滚动区消费。
+/// 必须在目标 ScrollArea 之前、且中间不能插入其它垂直 ScrollArea 的位置调用，
+/// 避免侧栏 / 嵌套滚动区先吞掉 pass_state.scroll_delta。
+pub(crate) fn take_fling_delta(ui: &mut egui::Ui) {
+    if let Some(d) = ui
+        .ctx()
+        .data_mut(|data| data.remove_temp::<Vec2>(egui::Id::new("armory_fling_delta")))
+    {
+        ui.scroll_with_delta_animation(d, egui::style::ScrollAnimation::none());
+    }
 }
 
 fn jobs_store_path() -> PathBuf {
@@ -808,67 +819,70 @@ impl ArmoryApp {
             t.fling = Vec2::ZERO;
             if !t.down {
                 t.down = true;
-                t.samples = 0;
-                t.pos = None;
-                t.vel = Vec2::ZERO;
-                t.start_pos = None;
+                t.samples.clear();
             }
             if let Some(p) = pos {
-                if t.start_pos.is_none() {
-                    // 第一帧就记录起点，低帧率下滑动只跨 1~2 帧时也能用平均速度估算
+                // 第一帧把指针位移之前的位置也记入，低帧率下滑动只跨 1~2 帧也能估算速度
+                if t.samples.is_empty() {
                     let delta = ctx.input(|i| i.pointer.delta());
-                    t.start_pos = Some(p - delta);
-                    t.start_time = time - dt as f64;
-                    t.pos = Some(p);
-                    t.time = time;
-                } else if let Some(last) = t.pos {
-                    let d = p - last;
-                    let dts = (time - t.time).max(0.001) as f32;
-                    let inst = Vec2::new(
-                        (d.x / dts).clamp(-14000.0, 14000.0),
-                        (d.y / dts).clamp(-14000.0, 14000.0),
-                    );
-                    t.vel = t.vel * 0.2 + inst * 0.8;
-                    t.samples = t.samples.saturating_add(1);
-                    t.pos = Some(p);
-                    t.time = time;
+                    if delta != Vec2::ZERO {
+                        t.samples.push((time - dt as f64, p - delta));
+                    }
+                }
+                t.samples.push((time, p));
+                let cutoff = time - 0.12;
+                let mut drop_n = 0;
+                for &(ts, _) in t.samples.iter() {
+                    if ts < cutoff {
+                        drop_n += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if drop_n > 0 {
+                    t.samples.drain(0..drop_n);
                 }
             }
         } else if t.down {
             t.down = false;
-            let release_pos = pos.or(t.pos);
-            let tracked = std::mem::take(&mut t.vel);
-            let avg = match (release_pos, t.start_pos) {
-                (Some(p), Some(s)) if time - t.start_time > 0.02 && (p - s).length() > 16.0 => {
-                    let secs = (time - t.start_time).max(0.02) as f32;
-                    (p - s) / secs
+            // 最近 120ms 的平均速度比单帧差分更稳，抬手前停住则不再产生惯性
+            let cutoff = time - 0.12;
+            let recent: Vec<(f64, egui::Pos2)> =
+                t.samples.drain(..).filter(|&(ts, _)| ts >= cutoff).collect();
+            let mut v = Vec2::ZERO;
+            if let (Some(&(t0, p0)), Some(&(t1, p1))) = (recent.first(), recent.last()) {
+                let secs = (t1 - t0) as f32;
+                if secs > 0.008 && (time - t1) <= 0.09 {
+                    let d = p1 - p0;
+                    // 按真实速度放开上限；高速滑动时不要被早期 12k 截断
+                    v = Vec2::new(
+                        (d.x / secs).clamp(-16000.0, 16000.0),
+                        (d.y / secs).clamp(-16000.0, 16000.0),
+                    );
                 }
-                _ => Vec2::ZERO,
-            };
-            let v = if t.samples == 0 { avg } else { tracked };
-            t.pos = None;
-            t.start_pos = None;
+            }
             let ev = ctx.input(|i| i.pointer.velocity());
             // 若 egui 已经拿到速度，说明内置 kinetic 会生效，避免叠加；否则使用自追踪速度
             let v = if ev.length() > 100.0 { Vec2::ZERO } else { v };
             let (ax, ay) = (v.x.abs(), v.y.abs());
-            if ay > ax * 1.1 && ay > 220.0 {
-                t.fling = Vec2::new(0.0, v.y.clamp(-9000.0, 9000.0));
-            } else if ax > ay * 1.1 && ax > 220.0 {
-                t.fling = Vec2::new(v.x.clamp(-9000.0, 9000.0), 0.0);
+            // 稍低的触发阈值，让中等力度上滑也能获得明显惯性
+            if ay > ax * 1.1 && ay > 120.0 {
+                t.fling = Vec2::new(0.0, v.y.clamp(-16000.0, 16000.0));
+            } else if ax > ay * 1.1 && ax > 120.0 {
+                t.fling = Vec2::new(v.x.clamp(-16000.0, 16000.0), 0.0);
             } else {
                 t.fling = Vec2::ZERO;
             }
         }
-        if t.fling.length() > 20.0 {
-            // 指数衰减：初速度越大滑得越远，手感接近 Android OverScroller 的 friction
-            let decay = (-3.2 * dt).exp();
+        if t.fling.length() > 16.0 {
+            // 指数衰减：加大初速度并略放缓衰减，滑行更远、收尾更跟手
+            let decay = (-2.15 * dt).exp();
             t.fling *= decay;
-            if t.fling.length() < 20.0 {
+            if t.fling.length() < 16.0 {
                 t.fling = Vec2::ZERO;
             } else {
                 let d = t.fling * dt;
-                // 交给本帧首个 ScrollArea 消费（不依赖指针仍悬停在列表上，触摸抬起后依然生效）
+                // 交给目标主滚动区在渲染前消费（不依赖指针仍悬停在列表上）
                 ctx.data_mut(|data| {
                     data.insert_temp(egui::Id::new("armory_fling_delta"), d);
                 });
@@ -1013,6 +1027,7 @@ impl ArmoryApp {
                             self.local.rescan(ctx);
                             self.store.komi_file = komi::load();
                             self.yunx.reload_after_sync();
+                            self.reload_secrets_after_sync(ctx);
                             msg
                         }
                     }
@@ -1024,6 +1039,27 @@ impl ArmoryApp {
                 self.sync_rx = None;
                 self.settings.sync_busy = false;
             }
+        }
+    }
+
+    /// 同步 / 导入后从磁盘重新载入 GitHub / Gitee 密钥，并刷新商店使用的 GitHub 令牌
+    fn reload_secrets_after_sync(&mut self, ctx: &egui::Context) {
+        let disk = crate::settings::load();
+        self.settings
+            .apply_external_secrets(disk.github_token.clone(), disk.gitee_token.clone());
+        let t = disk.github_token.trim().to_string();
+        let dir = util::appdata_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let legacy = dir.join(GITHUB_TOKEN_FILE);
+        if t.is_empty() {
+            let _ = std::fs::remove_file(legacy);
+        } else {
+            let _ = std::fs::write(legacy, &t);
+        }
+        if self.store.token != t {
+            self.store.token = t;
+            self.store.token_input.clear();
+            self.store_reload(ctx);
         }
     }
 
@@ -1305,20 +1341,8 @@ impl ArmoryApp {
                 StoreTab::Discover if !kw.is_empty() => {
                     komi::keyword_search_page(&ag, &kw, platform, &token, 1)
                 }
-                StoreTab::Discover => komi::search_page(
-                    &ag,
-                    &komi::feed_query(platform, category, &kw),
-                    &token,
-                    "stars",
-                    1,
-                ),
-                StoreTab::Rank => komi::search_page(
-                    &ag,
-                    &komi::rank_query(chart, platform),
-                    &token,
-                    komi::rank_sort(chart),
-                    1,
-                ),
+                StoreTab::Discover => komi::feed_page(&ag, platform, category, &token, 1),
+                StoreTab::Rank => komi::rank_page(&ag, chart, platform, &token, 1),
                 StoreTab::Starred => komi::user_starred(&ag, &token, 1),
                 StoreTab::Repos => komi::user_repos(&ag, &token, 1),
                 StoreTab::Installed | StoreTab::Favorites => Ok((Vec::new(), false)),
@@ -1353,20 +1377,8 @@ impl ArmoryApp {
                 StoreTab::Discover if !kw.is_empty() => {
                     komi::keyword_search_page(&ag, &kw, platform, &token, page)
                 }
-                StoreTab::Discover => komi::search_page(
-                    &ag,
-                    &komi::feed_query(platform, category, &kw),
-                    &token,
-                    "stars",
-                    page,
-                ),
-                StoreTab::Rank => komi::search_page(
-                    &ag,
-                    &komi::rank_query(chart, platform),
-                    &token,
-                    komi::rank_sort(chart),
-                    page,
-                ),
+                StoreTab::Discover => komi::feed_page(&ag, platform, category, &token, page),
+                StoreTab::Rank => komi::rank_page(&ag, chart, platform, &token, page),
                 StoreTab::Starred => komi::user_starred(&ag, &token, page),
                 StoreTab::Repos => komi::user_repos(&ag, &token, page),
                 StoreTab::Installed | StoreTab::Favorites => Ok((Vec::new(), false)),
@@ -1611,11 +1623,16 @@ impl ArmoryApp {
             self.jobs_open = false;
             handled = true;
         } else if self.tab == MainTab::Settings {
-            if self.settings.open {
-                self.settings.cancel(ctx);
+            // 窄屏：分区详情先返回设置总览，再按返回才取消并退回原页签
+            if self.settings.go_back(ctx) {
+                handled = true;
+            } else {
+                if self.settings.open {
+                    self.settings.cancel(ctx);
+                }
+                self.tab = self.settings_return;
+                handled = true;
             }
-            self.tab = self.settings_return;
-            handled = true;
         } else {
             match self.tab {
                 MainTab::Local => {
@@ -2009,6 +2026,7 @@ impl eframe::App for ArmoryApp {
             self.poll_notifications();
         }
         self.yunx.poll(ctx);
+        self.local.poll(ctx);
         self.poll_store(ctx);
         if crate::take_back_pressed() {
             self.handle_back(ctx);
@@ -2046,7 +2064,7 @@ impl eframe::App for ArmoryApp {
         ];
         let newer_ver = newer_update_version(&self.settings);
 
-        // ---------- 顶栏：固定标题栏；宽屏在同一行放桌面端样式的工作区页签（本机软件 / Komi Store / YunX 下载 / 设置） ----------
+        // ---------- 顶栏：仅宽屏（横屏 / 平板）保留桌面端式标题栏 + 工作区页签；窄屏取消顶栏，各页自绘大标题 ----------
         let status_top = if cfg!(target_os = "android") { safe_t + 4.0 } else { 10.0 };
         let running_jobs = self
             .tasks
@@ -2058,6 +2076,8 @@ impl eframe::App for ArmoryApp {
         } else {
             "任务日志".to_string()
         };
+        let mut top_h = safe_t + 8.0;
+        if wide {
         let top_bar = egui::TopBottomPanel::top("armory_top")
             .frame(egui::Frame::new().fill(SIDEBAR()).inner_margin(Margin {
                 left: margin_i8(page_margin_l),
@@ -2068,7 +2088,7 @@ impl eframe::App for ArmoryApp {
             .show(ctx, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("藏器").size(if wide { 18.0 } else { 20.0 }).strong().color(TEXT()));
+                    ui.label(RichText::new("藏器").size(18.0).strong().color(TEXT()));
                     if !wide || screen_w >= 700.0 {
                         ui.add_space(2.0);
                         ui.label(RichText::new(format!("v{}", crate::VERSION)).size(11.5).color(MUTED()));
@@ -2107,7 +2127,8 @@ impl eframe::App for ArmoryApp {
                     Stroke::new(1.0_f32, BORDER()),
                 );
             });
-        let top_h = top_bar.response.rect.max.y;
+        top_h = top_bar.response.rect.max.y;
+        }
 
         // 输入法弹出（边到边窗口下由界面自行预留键盘区域）：底部占位并把页面/内容整体抬到键盘上方，隐藏底部大页签
         if ime_open {
@@ -2117,34 +2138,41 @@ impl eframe::App for ArmoryApp {
                 .show(ctx, |_ui| {});
         }
 
-        // ---------- 导航：窄屏固定底部大页签；宽屏已使用顶栏工作区页签（与 Windows 桌面端一致），不再占左侧/底部 ----------
+        // ---------- 导航：窄屏为悬浮胶囊 Dock（固定屏幕底部，不随内容滚动）；宽屏仍用顶栏工作区页签 ----------
         if !wide {
             if !ime_open {
-            egui::TopBottomPanel::bottom("armory_bottom_nav")
-                .frame(egui::Frame::new().fill(SIDEBAR()).inner_margin(Margin {
-                    left: margin_i8(8.0 + safe_l),
-                    right: margin_i8(8.0 + safe_r),
+            egui::TopBottomPanel::bottom("armory_dock")
+                .frame(egui::Frame::new().fill(BG()).inner_margin(Margin {
+                    left: margin_i8(16.0 + safe_l),
+                    right: margin_i8(16.0 + safe_r),
                     top: 0,
-                    bottom: if cfg!(target_os = "android") { margin_i8(safe_b + 2.0) } else { 8 },
+                    bottom: margin_i8(12.0 + safe_b),
                 }))
                 .show(ctx, |ui| {
                     ui.set_width(ui.available_width());
-                    // 顶部分隔线
-                    let y = ui.cursor().min.y;
-                    let x0 = ui.max_rect().left();
-                    let x1 = ui.max_rect().right();
-                    ui.painter().line_segment(
-                        [egui::pos2(x0, y), egui::pos2(x1, y)],
+                    let dock_h = 64.0;
+                    let (rect, _) =
+                        ui.allocate_exact_size(Vec2::new(ui.available_width(), dock_h), egui::Sense::hover());
+                    ui.painter().rect_filled(rect, CornerRadius::same(32), CARD());
+                    ui.painter().rect_stroke(
+                        rect,
+                        CornerRadius::same(32),
                         Stroke::new(1.0_f32, BORDER()),
+                        egui::StrokeKind::Inside,
                     );
-                    ui.add_space(1.0);
-                    let gap = 4.0;
-                    let w = ((ui.available_width() - gap * 3.0) / 4.0).max(56.0);
-                    ui.horizontal(|ui| {
+                    let inner_rect = rect.shrink2(Vec2::new(6.0, 4.0));
+                    let gap = 2.0;
+                    let w = ((inner_rect.width() - gap * 3.0) / 4.0).max(56.0);
+                    let mut nav_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(inner_rect)
+                            .layout(Layout::left_to_right(Align::Center)),
+                    );
+                    nav_ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = gap;
                         for (tab, icon, label) in nav_items {
                             let dot = tab == MainTab::Settings && newer_ver.is_some();
-                            if bottom_nav_btn(ui, icon, label, cur_tab == tab, w, dot) && cur_tab != tab {
+                            if dock_btn(ui, icon, label, cur_tab == tab, w, dot) && cur_tab != tab {
                                 want_tab = Some(tab);
                             }
                         }
@@ -2233,19 +2261,36 @@ impl eframe::App for ArmoryApp {
         }
 
         let bottom_pad = if wide && cfg!(target_os = "android") { safe_b + 4.0 } else { 0.0 };
-        let central_margin = if cur_tab == MainTab::Settings {
+        let central_margin = if wide {
+            if cur_tab == MainTab::Settings {
+                Margin {
+                    left: margin_i8(safe_l + extra),
+                    right: margin_i8(safe_r + extra),
+                    top: 0,
+                    bottom: margin_i8(bottom_pad),
+                }
+            } else {
+                Margin {
+                    left: margin_i8(safe_l + extra + 16.0),
+                    right: margin_i8(safe_r + extra + 16.0),
+                    top: 0,
+                    bottom: margin_i8(bottom_pad),
+                }
+            }
+        } else if cur_tab == MainTab::Settings {
+            // 窄屏设置页：自带左右 16pt 内边距与大标题，这里只留系统安全区
             Margin {
-                left: margin_i8(safe_l + extra),
-                right: margin_i8(safe_r + extra),
-                top: 0,
-                bottom: margin_i8(bottom_pad),
+                left: margin_i8(safe_l),
+                right: margin_i8(safe_r),
+                top: margin_i8(safe_t + 4.0),
+                bottom: 0,
             }
         } else {
             Margin {
-                left: margin_i8(safe_l + extra + 16.0),
-                right: margin_i8(safe_r + extra + 16.0),
-                top: 0,
-                bottom: margin_i8(bottom_pad),
+                left: margin_i8(safe_l + 18.0),
+                right: margin_i8(safe_r + 18.0),
+                top: margin_i8(safe_t + 8.0),
+                bottom: 0,
             }
         };
         egui::CentralPanel::default()
@@ -2266,7 +2311,7 @@ impl eframe::App for ArmoryApp {
                     ui.set_min_width(page_w);
                     ui.set_max_width(page_w);
                     ui.set_width(page_w);
-                    ui.add_space(10.0);
+                    ui.add_space(2.0);
                     self.local.page(ui, ctx);
                     return;
                 }
@@ -2274,12 +2319,7 @@ impl eframe::App for ArmoryApp {
                 ui.set_min_width(page_w);
                 ui.set_max_width(page_w);
                 ui.set_width(page_w);
-                ui.add_space(10.0);
-                if let Some(d) = ctx.data_mut(|data| {
-                    data.remove_temp::<Vec2>(egui::Id::new("armory_fling_delta"))
-                }) {
-                    ui.scroll_with_delta_animation(d, egui::style::ScrollAnimation::none());
-                }
+                ui.add_space(2.0);
                 match cur_tab {
                     MainTab::Yunx => self.yunx.page(ui, ctx, &mut yunx_actions),
                     MainTab::Local => self.local.page(ui, ctx),
@@ -2287,6 +2327,48 @@ impl eframe::App for ArmoryApp {
                     MainTab::Settings => {}
                 }
             });
+
+        // ---------- 悬浮任务入口（窄屏右下角 FAB，替代顶栏「任务日志」按钮） ----------
+        if !wide && !ime_open && !self.jobs_open {
+            let sr = ctx.screen_rect();
+            let fab = 48.0;
+            let dock_total = 64.0 + 12.0 + safe_b;
+            let pos = egui::pos2(sr.max.x - safe_r - 16.0 - fab, sr.max.y - dock_total - 12.0 - fab);
+            let mut open_jobs = false;
+            egui::Area::new(egui::Id::new("jobs_fab"))
+                .order(egui::Order::Middle)
+                .fixed_pos(pos)
+                .show(ctx, |ui| {
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(fab), egui::Sense::click());
+                    let p = ui.painter();
+                    p.circle_filled(rect.center(), fab / 2.0, if resp.hovered() { ACCENT_BG() } else { CARD() });
+                    p.circle_stroke(
+                        rect.center(),
+                        fab / 2.0 - 0.5,
+                        Stroke::new(1.0_f32, BORDER_STRONG()),
+                    );
+                    paint_download_icon(p, rect.center(), 20.0, TEXT());
+                    if running_jobs > 0 {
+                        let br = if running_jobs > 9 { 9.5 } else { 8.5 };
+                        let c = egui::pos2(rect.right() - 8.0, rect.top() + 8.0);
+                        p.circle_filled(c, br, ACCENT());
+                        p.circle_stroke(c, br, Stroke::new(1.6_f32, BG()));
+                        p.text(
+                            c,
+                            egui::Align2::CENTER_CENTER,
+                            running_jobs.min(99).to_string(),
+                            egui::FontId::proportional(9.5),
+                            ACCENT_TEXT(),
+                        );
+                    }
+                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        open_jobs = true;
+                    }
+                });
+            if open_jobs {
+                self.jobs_open = true;
+            }
+        }
 
         // ---------- 设置页事件 ----------
         match settings_ev {
@@ -2317,6 +2399,7 @@ impl eframe::App for ArmoryApp {
                 self.store.komi_file = komi::load();
                 self.store_reload(ctx);
                 self.yunx.reload_after_sync();
+                self.reload_secrets_after_sync(ctx);
             }
         }
         if self.settings.sync_busy {
@@ -2342,7 +2425,7 @@ impl eframe::App for ArmoryApp {
                     self.store.komi_file = komi::load();
                 }
                 if t == MainTab::Local {
-                    self.local.on_resume(ctx);
+                    // 切到本机软件页直接展示磁盘缓存，由页面在后台异步刷新，不再阻塞 UI 线程扫描
                 }
                 if t == MainTab::Yunx {
                     self.yunx.check_clipboard();
@@ -2486,6 +2569,13 @@ impl eframe::App for ArmoryApp {
 // ---------------------------------------------------------------------------
 
 fn load_fonts(ctx: &egui::Context) {
+    // 强制文字/描边对齐物理像素并收紧形状羽化，避免高分屏上小字发虚
+    ctx.tessellation_options_mut(|o| {
+        o.round_text_to_pixels = true;
+        o.round_line_segments_to_pixels = true;
+        o.round_rects_to_pixels = true;
+        o.feathering_size_in_pixels = 0.75;
+    });
     let mut fonts = egui::FontDefinitions::default();
     fonts
         .font_data
@@ -2664,8 +2754,9 @@ fn newer_update_version(settings: &crate::settings::SettingsUi) -> Option<String
     }
 }
 
-/// 底部大页签项：整宽可点，图标 + 文字，选中项加粗 + 短下划线
-fn bottom_nav_btn(
+/// 底部大页签项：图标在上、文字在下，选中项使用柔和圆角底块 + 加粗文字
+/// 底部悬浮 Dock 项（窄屏主工作区页签）：选中为强调色实心胶囊，未选中图标+文字弱化
+fn dock_btn(
     ui: &mut egui::Ui,
     icon: NavIcon,
     title: &str,
@@ -2673,57 +2764,44 @@ fn bottom_nav_btn(
     width: f32,
     dot: bool,
 ) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 48.0), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 56.0), egui::Sense::click());
     let p = ui.painter();
+    let r = CornerRadius::same(26);
     if selected {
-        p.rect_filled(rect.shrink2(Vec2::new(4.0, 3.0)), CornerRadius::same(8), ACCENT_BG());
+        p.rect_filled(rect, r, ACCENT());
     } else if resp.hovered() {
-        p.rect_filled(rect.shrink2(Vec2::new(4.0, 3.0)), CornerRadius::same(8), TRACK());
+        p.rect_filled(rect, r, TRACK());
     }
-    let color = if selected { TEXT() } else { BODY() };
-    let icon_sz = 15.0;
-    let icon_gap = 4.0;
-    // 大字体 / 窄屏下自动缩小字号，避免四个页签（含图标）互相挤压
-    let max_text_w = (width - 14.0 - icon_sz - icon_gap).max(24.0);
-    let mut font_size = 14.0_f32;
-    let mut text_w = ui.fonts(|f| {
-        f.layout_no_wrap(title.to_string(), egui::FontId::proportional(font_size), color)
-            .size()
-            .x
-    });
+    let color = if selected { ACCENT_TEXT() } else { MUTED() };
+    let icon_sz = 20.0;
+    // 大字体 / 窄屏下自动缩小字号，保证四个页签文字完整不挤压
+    let max_text_w = (width - 12.0).max(30.0);
+    let mut font_size = 11.2_f32;
+    let mut text_w = measure_text(ui, title, font_size);
     if text_w > max_text_w && text_w > 0.0 {
         font_size = (font_size * max_text_w / text_w).max(9.0);
-        text_w = ui.fonts(|f| {
-            f.layout_no_wrap(title.to_string(), egui::FontId::proportional(font_size), color)
-                .size()
-                .x
-        });
+        text_w = measure_text(ui, title, font_size);
     }
-    let font = egui::FontId::proportional(font_size);
-    let total_w = icon_sz + icon_gap + text_w;
-    let x0 = rect.center().x - total_w / 2.0;
-    let cy = rect.center().y - 2.0;
-    draw_nav_icon(ui, icon, egui::pos2(x0 + icon_sz / 2.0, cy), icon_sz, color);
+    let _ = text_w;
+    let icon_center = egui::pos2(rect.center().x, rect.top() + 19.0);
+    draw_nav_icon(ui, icon, icon_center, icon_sz, color);
     if dot {
-        let c = egui::pos2(x0 + icon_sz + 1.0, cy - icon_sz / 2.0 - 1.0);
-        p.circle_filled(c, 3.2, WARN());
-        p.circle_stroke(c, 3.2, Stroke::new(1.0_f32, SIDEBAR()));
+        let c = egui::pos2(icon_center.x + icon_sz / 2.0, icon_center.y - icon_sz / 2.0);
+        p.circle_filled(c, 3.3, WARN());
+        p.circle_stroke(c, 3.3, Stroke::new(1.3_f32, if selected { ACCENT() } else { CARD() }));
     }
-    p.text(
-        egui::pos2(x0 + icon_sz + icon_gap, cy),
-        egui::Align2::LEFT_CENTER,
-        title,
-        font,
-        color,
+    let g = ui.fonts(|f| {
+        f.layout_no_wrap(
+            title.to_string(),
+            egui::FontId::proportional(font_size),
+            color,
+        )
+    });
+    let pos = egui::pos2(
+        rect.center().x - g.size().x / 2.0,
+        rect.top() + 39.0 - g.size().y / 2.0,
     );
-    if selected {
-        let line_w = (text_w.min(width - 28.0)).max(20.0);
-        let line = egui::Rect::from_min_size(
-            egui::pos2(rect.center().x - line_w / 2.0, rect.bottom() - 10.0),
-            Vec2::new(line_w, 2.5),
-        );
-        p.rect_filled(line, CornerRadius::same(1), ACCENT());
-    }
+    p.galley(pos, g, color);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
@@ -2852,6 +2930,64 @@ fn workspace_tab_btn(ui: &mut egui::Ui, icon: NavIcon, title: &str, selected: bo
         p.rect_filled(line, CornerRadius::same(1), ACCENT());
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// 胶囊页签：选中黑底白字（深色主题自动反转），未选中白底细描边
+pub(crate) fn pill_tab(ui: &mut egui::Ui, selected: bool, title: &str) -> bool {
+    let font = egui::FontId::new(12.0, FontFamily::Proportional);
+    let text_w = ui.fonts(|f| {
+        f.layout_no_wrap(title.to_string(), font.clone(), BODY()).size().x
+    });
+    let w = (text_w + 22.0).max(46.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), egui::Sense::click());
+    let p = ui.painter();
+    let r = CornerRadius::same(17);
+    if selected {
+        p.rect_filled(rect, r, ACCENT());
+    } else {
+        let fill = if resp.hovered() { TRACK() } else { CARD() };
+        p.rect_filled(rect, r, fill);
+        p.rect_stroke(
+            rect,
+            r,
+            Stroke::new(1.0_f32, BORDER()),
+            egui::StrokeKind::Inside,
+        );
+    }
+    p.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        title,
+        font,
+        if selected { ACCENT_TEXT() } else { BODY() },
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// 单行横向胶囊页签条：不换行、隐藏滚动条
+pub(crate) fn pill_tab_scroll(
+    ui: &mut egui::Ui,
+    id: &str,
+    items: &[(String, bool)],
+) -> Option<usize> {
+    let mut clicked = None;
+    ui.push_id(id, |ui| {
+        egui::ScrollArea::horizontal()
+            .id_salt((id, "pill_tabs"))
+            .auto_shrink([false, true])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for (i, (label, sel)) in items.iter().enumerate() {
+                        if pill_tab(ui, *sel, label) {
+                            clicked = Some(i);
+                        }
+                    }
+                });
+            });
+    });
+    clicked
 }
 
 /// 筛选 chip 行：自动换行排布，避免横向滚动在屏幕右缘把文字截成半个字
@@ -3470,6 +3606,161 @@ fn chip_btn_icon(ui: &mut egui::Ui, icon: NavIcon, label: &str, selected: bool) 
         color,
     );
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// 胶囊筛选 chip：选中为实心强调色，未选中白底细描边（用于单行横向筛选栏 / 底部筛选面板）
+pub(crate) fn chip_pill(ui: &mut egui::Ui, label: &str, selected: bool) -> bool {
+    let tw = measure_text(ui, label, 12.0);
+    let w = (tw + 28.0).max(44.0).ceil();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), egui::Sense::click());
+    let p = ui.painter();
+    let r = CornerRadius::same(17);
+    if selected {
+        p.rect_filled(rect, r, ACCENT());
+    } else {
+        p.rect_filled(rect, r, if resp.hovered() { TRACK() } else { CARD() });
+        p.rect_stroke(
+            rect,
+            r,
+            Stroke::new(1.0_f32, BORDER()),
+            egui::StrokeKind::Inside,
+        );
+    }
+    p.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        egui::FontId::proportional(12.0),
+        if selected { ACCENT_TEXT() } else { BODY() },
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// 单行横向可滚动胶囊筛选栏（不换行、隐藏滚动条）
+pub(crate) fn chip_pill_scroll(ui: &mut egui::Ui, id: &str, items: &[(String, bool)]) -> Option<usize> {
+    let mut clicked = None;
+    ui.push_id(id, |ui| {
+        egui::ScrollArea::horizontal()
+            .id_salt((id, "chip_pills"))
+            .auto_shrink([false, true])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for (i, (label, sel)) in items.iter().enumerate() {
+                        if chip_pill(ui, label, *sel) {
+                            clicked = Some(i);
+                        }
+                    }
+                });
+            });
+    });
+    clicked
+}
+
+/// 可换行的胶囊筛选 chip（筛选面板内的选项）
+pub(crate) fn chip_pill_flow(ui: &mut egui::Ui, items: &[(String, bool)], avail: f32) -> Option<usize> {
+    let widths: Vec<f32> = items
+        .iter()
+        .map(|(t, _)| (measure_text(ui, t, 12.0) + 28.0).max(44.0).ceil())
+        .collect();
+    let mut clicked = None;
+    flow_row(ui, avail, &widths, 6.0, |ui, i| {
+        let (t, sel) = &items[i];
+        if chip_pill(ui, t, *sel) {
+            clicked = Some(i);
+        }
+    });
+    clicked
+}
+
+/// 下划线页签条（单行横向滚动，顶部发丝分隔线）：选中文字加粗提亮 + 底部 2.5pt 指示条
+pub(crate) fn underline_tab_rail(ui: &mut egui::Ui, id: &str, items: &[(String, bool)]) -> Option<usize> {
+    let mut clicked = None;
+    ui.push_id(id, |ui| {
+        let (line_rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), egui::Sense::hover());
+        ui.painter().rect_filled(line_rect, 0.0, BORDER());
+        egui::ScrollArea::horizontal()
+            .id_salt((id, "underline_tabs"))
+            .auto_shrink([false, true])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for (i, (label, sel)) in items.iter().enumerate() {
+                        let fs = if *sel { 14.0 } else { 13.5 };
+                        let tw = measure_text(ui, label, fs);
+                        let w = (tw + 22.0).ceil();
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 38.0), egui::Sense::click());
+                        let p = ui.painter();
+                        let color = if *sel { TEXT() } else { MUTED() };
+                        p.text(
+                            rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            label,
+                            egui::FontId::proportional(fs),
+                            color,
+                        );
+                        if *sel {
+                            let bar = egui::Rect::from_min_size(
+                                egui::pos2(rect.center().x - tw / 2.0, rect.bottom() - 3.0),
+                                Vec2::new(tw, 2.5),
+                            );
+                            p.rect_filled(bar, CornerRadius::same(1), ACCENT());
+                        }
+                        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            clicked = Some(i);
+                        }
+                    }
+                });
+            });
+    });
+    clicked
+}
+
+/// 胶囊按钮：主操作实心强调色（黑底白字，深色主题自动反转），次操作描边幽灵
+pub(crate) fn pill_btn(ui: &mut egui::Ui, label: &str, primary: bool) -> bool {
+    let tw = measure_text(ui, label, 13.0);
+    let w = (tw + 34.0).max(64.0).ceil();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 40.0), egui::Sense::click());
+    let p = ui.painter();
+    let r = CornerRadius::same(20);
+    if primary {
+        p.rect_filled(rect, r, if resp.hovered() { ACCENT_HOVER() } else { ACCENT() });
+        p.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            label,
+            egui::FontId::proportional(13.0),
+            ACCENT_TEXT(),
+        );
+    } else {
+        if resp.hovered() {
+            p.rect_filled(rect, r, TRACK());
+        }
+        p.rect_stroke(rect, r, Stroke::new(1.0_f32, BORDER()), egui::StrokeKind::Inside);
+        p.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            label,
+            egui::FontId::proportional(13.0),
+            BODY(),
+        );
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// 强调卡片（大圆角、宽内边距）：用于页面主输入区等核心区域
+pub(crate) fn hero_card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(CARD())
+        .stroke(Stroke::new(1.0_f32, BORDER()))
+        .corner_radius(CornerRadius::same(16))
+        .inner_margin(Margin::same(14))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui);
+        });
 }
 
 fn group_label(ui: &mut egui::Ui, text: &str) {
@@ -4261,14 +4552,14 @@ fn store_main(
     actions: &mut Vec<StoreAction>,
     show_filters: bool,
 ) {
-    // 顶栏：搜索框 + 刷新（对应桌面端顶栏 Komi 列表区的「刷新 + 搜索 GitHub 仓库，回车确认…」）
+    // 搜索框 + 刷新
     ui.horizontal(|ui| {
         let edit_w = (ui.available_width() - 74.0 - 22.0).max(100.0);
         egui::Frame::new()
-            .fill(CARD())
-            .stroke(Stroke::new(1.0_f32, BORDER()))
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(Margin::symmetric(10, 5))
+            .fill(if show_filters { TRACK() } else { CARD() })
+            .stroke(if show_filters { Stroke::NONE } else { Stroke::new(1.0_f32, BORDER()) })
+            .corner_radius(CornerRadius::same(if show_filters { 20 } else { 8 }))
+            .inner_margin(Margin::symmetric(if show_filters { 14 } else { 10 }, 6))
             .show(ui, |ui| {
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut st.query)
@@ -4282,81 +4573,50 @@ fn store_main(
                     actions.push(StoreAction::Search);
                 }
             });
-        if small_btn(ui, "刷新", 0) {
+        if show_filters {
+            if pill_btn(ui, "刷新", false) {
+                actions.push(StoreAction::Reload);
+            }
+        } else if small_btn(ui, "刷新", 0) {
             actions.push(StoreAction::Reload);
         }
     });
-    ui.add_space(4.0);
+    ui.add_space(if show_filters { 8.0 } else { 4.0 });
 
-    // 页面标题（对应桌面端顶栏标题「Komi Store · xxx」）
-    let title = match st.tab {
-        StoreTab::Installed => "Komi Store · 已安装".to_string(),
-        StoreTab::Favorites => "Komi Store · 收藏".to_string(),
-        StoreTab::Starred => "Komi Store · 星标".to_string(),
-        StoreTab::Repos => "Komi Store · 仓库".to_string(),
-        StoreTab::Rank => {
-            let ptxt = if st.platform == komi::FeedPlatform::All {
-                "全部平台".to_string()
-            } else {
-                st.platform.label().to_string()
-            };
-            format!("Komi Store · 排行榜 · {} · {}", st.chart.label(), ptxt)
-        }
+    // 当前浏览范围（窄屏作为大标题下的副标题；宽屏拼进紧凑标题）
+    let ptxt = if st.platform == komi::FeedPlatform::All {
+        "全部平台".to_string()
+    } else {
+        st.platform.label().to_string()
+    };
+    let ctxt = if st.category == komi::FeedCategory::All {
+        "全部分类".to_string()
+    } else {
+        st.category.label().to_string()
+    };
+    let q_trim = st.query.trim().to_string();
+    let sub = match st.tab {
+        StoreTab::Installed => "已安装".to_string(),
+        StoreTab::Favorites => "收藏".to_string(),
+        StoreTab::Starred => "星标".to_string(),
+        StoreTab::Repos => "仓库".to_string(),
+        StoreTab::Rank => format!("排行榜 · {} · {}", st.chart.label(), ptxt),
         StoreTab::Discover => {
-            let ptxt = if st.platform == komi::FeedPlatform::All {
-                "全部平台".to_string()
-            } else {
-                st.platform.label().to_string()
-            };
-            let ctxt = if st.category == komi::FeedCategory::All {
-                "全部分类".to_string()
-            } else {
-                st.category.label().to_string()
-            };
-            let q = st.query.trim();
-            if q.is_empty() {
-                format!("Komi Store · {} · {}", ptxt, ctxt)
+            if q_trim.is_empty() {
+                format!("{} · {}", ptxt, ctxt)
             } else {
                 // 关键词搜索与原版一致：只按平台过滤，不叠加分类
-                format!("Komi Store · 搜索「{}」 · {}", q, ptxt)
+                format!("搜索「{}」 · {}", q_trim, ptxt)
             }
         }
     };
-    ui.label(RichText::new(title).size(14.0).strong().color(TEXT()));
-    ui.add_space(3.0);
 
-    // 紧凑筛选区：仅窄屏展示（自动换行排布）；宽屏筛选在左侧栏
     if show_filters {
-        let avail = ui.available_width();
-        let _ = avail;
-        {
-        let inst_n = st.komi_file.installed.len();
-        let fav_n = st.komi_file.favorites.len();
-        let logged = !st.token.trim().is_empty();
-        let gh_trail = |t: StoreTab| -> String {
-            if !logged {
-                "未登录".into()
-            } else if st.tab == t && !st.loading {
-                st.repos.len().to_string()
-            } else {
-                String::new()
-            }
-        };
-        let trail_label = |name: &str, trail: &str| {
-            if trail.is_empty() {
-                name.to_string()
-            } else {
-                format!("{} {}", name, trail)
-            }
-        };
-        let items = vec![
-            ("发现".to_string(), st.tab == StoreTab::Discover),
-            ("排行榜".to_string(), st.tab == StoreTab::Rank),
-            (trail_label("已安装", &inst_n.to_string()), st.tab == StoreTab::Installed),
-            (trail_label("收藏", &fav_n.to_string()), st.tab == StoreTab::Favorites),
-            (trail_label("星标", &gh_trail(StoreTab::Starred)), st.tab == StoreTab::Starred),
-            (trail_label("仓库", &gh_trail(StoreTab::Repos)), st.tab == StoreTab::Repos),
-        ];
+        ui.label(RichText::new("Komi Store").size(24.0).strong().color(TEXT()));
+        ui.add(egui::Label::new(RichText::new(&sub).size(12.0).color(MUTED())).truncate());
+        ui.add_space(8.0);
+
+        // 下划线页签条（代替旧胶囊标签行）
         let tabs = [
             StoreTab::Discover,
             StoreTab::Rank,
@@ -4365,9 +4625,16 @@ fn store_main(
             StoreTab::Starred,
             StoreTab::Repos,
         ];
-        if let Some(i) = chip_scroll_row(ui, &items, "store_tabs") {
+        let labels = ["发现", "排行榜", "已安装", "收藏", "星标", "仓库"];
+        let items: Vec<(String, bool)> = tabs
+            .iter()
+            .zip(labels.iter())
+            .map(|(t, l)| (l.to_string(), st.tab == *t))
+            .collect();
+        if let Some(i) = underline_tab_rail(ui, "store_tabs", &items) {
             actions.push(StoreAction::SetTab(tabs[i]));
         }
+        ui.add_space(6.0);
         // 已登录时提供「更换令牌」入口（未登录的填写入口在各 GitHub 列表页内）
         if !st.token.trim().is_empty() {
             ui.horizontal(|ui| {
@@ -4378,37 +4645,42 @@ fn store_main(
                 }
             });
         }
-    }
-    {
-        let items: Vec<(String, bool)> = komi::FeedPlatform::ALL
-            .iter()
-            .map(|p| (p.label().to_string(), st.platform == *p))
-            .collect();
-        if let Some(i) = chip_scroll_row(ui, &items, "store_platform") {
-            let p = komi::FeedPlatform::ALL[i];
-            if p != st.platform {
-                actions.push(StoreAction::SetPlatform(p));
+        // 筛选入口：平台 / 分类 两个下拉胶囊，点按弹出底部筛选面板
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let open = st.filter_open;
+            if chip_pill(ui, &format!("平台 · {} ▾", st.platform.label()), open == Some(0)) {
+                st.filter_open = if open == Some(0) { None } else { Some(0) };
             }
-        }
-    }
-    // 排行榜按榜单口径拉取、不吃分类，所以展示排行榜时隐藏「分类」分区；切回发现（或已安装 / 收藏）时重新显示
-    if st.tab != StoreTab::Rank {
-        let items: Vec<(String, bool)> = komi::FeedCategory::ALL
-            .iter()
-            .map(|c| (c.label().to_string(), st.category == *c))
-            .collect();
-        if let Some(i) = chip_scroll_row(ui, &items, "store_category") {
-            let c = komi::FeedCategory::ALL[i];
-            if c != st.category {
-                actions.push(StoreAction::SetCategory(c));
+            if st.tab != StoreTab::Rank
+                && chip_pill(ui, &format!("分类 · {} ▾", st.category.label()), open == Some(1))
+            {
+                st.filter_open = if open == Some(1) { None } else { Some(1) };
             }
-        }
+        });
+        ui.add_space(2.0);
+    } else {
+        // 宽屏：桌面端紧凑标题（平台 / 分类筛选在左侧栏）
+        let title = match st.tab {
+            StoreTab::Discover => {
+                if q_trim.is_empty() {
+                    format!("Komi Store · {} · {}", ptxt, ctxt)
+                } else {
+                    format!("Komi Store · 搜索「{}」 · {}", q_trim, ptxt)
+                }
+            }
+            StoreTab::Rank => format!("Komi Store · 排行榜 · {} · {}", st.chart.label(), ptxt),
+            StoreTab::Installed => "Komi Store · 已安装".to_string(),
+            StoreTab::Favorites => "Komi Store · 收藏".to_string(),
+            StoreTab::Starred => "Komi Store · 星标".to_string(),
+            StoreTab::Repos => "Komi Store · 仓库".to_string(),
+        };
+        ui.label(RichText::new(title).size(14.0).strong().color(TEXT()));
+        ui.add_space(3.0);
     }
-        ui.add_space(4.0);
-    }
-
     let top_reset = st.scroll_top;
     st.scroll_top = false;
+    take_fling_delta(ui);
     let mut sa = egui::ScrollArea::vertical()
         .id_salt("store_list_scroll")
         .auto_shrink([false, false]);
@@ -4422,17 +4694,23 @@ fn store_main(
         StoreTab::Discover | StoreTab::Rank => {
             // 排行榜上方：榜单切换 chip + 规则说明（komi_rank_bar）
             if st.tab == StoreTab::Rank {
-                let avail = ui.available_width();
-                let items: Vec<(String, bool)> = komi::RankChart::ALL
+                let chart_labels: Vec<String> = komi::RankChart::ALL
                     .iter()
-                    .map(|c| (c.label().to_string(), st.chart == *c))
+                    .map(|c| c.label().to_string())
                     .collect();
-                if let Some(i) = chip_flow(ui, &items, avail) {
+                let chart_sel: Vec<bool> = komi::RankChart::ALL
+                    .iter()
+                    .map(|c| st.chart == *c)
+                    .collect();
+                if let Some(i) =
+                    crate::local::segmented_row(ui, "store_rank_chart", &chart_labels, &chart_sel, 34.0)
+                {
                     let c = komi::RankChart::ALL[i];
                     if c != st.chart {
                         actions.push(StoreAction::SetChart(c));
                     }
                 }
+                ui.add_space(4.0);
                 ui.label(RichText::new(st.chart.rule()).size(11.5).color(MUTED()));
                 ui.add_space(6.0);
             }
@@ -4665,6 +4943,78 @@ fn store_main(
     }
     ui.add_space(14.0);
     });
+    if show_filters {
+        store_filter_sheet(ui, st, actions);
+    }
+}
+
+/// 窄屏底部筛选面板：平台 / 分类 选项胶囊网格，点选后立即应用并收起
+fn store_filter_sheet(ui: &mut egui::Ui, st: &mut StoreState, actions: &mut Vec<StoreAction>) {
+    let Some(which) = st.filter_open else { return };
+    let ctx = ui.ctx().clone();
+    let mut close = modal_backdrop(&ctx, "store_filter_backdrop", false);
+    let screen_w = ctx.screen_rect().width();
+    let w = (screen_w - 24.0).clamp(280.0, 460.0);
+    let mut new_platform: Option<komi::FeedPlatform> = None;
+    let mut new_cat: Option<komi::FeedCategory> = None;
+    egui::Area::new(egui::Id::new("store_filter_sheet"))
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -12.0))
+        .show(&ctx, |ui| {
+            egui::Frame::new()
+                .fill(SIDEBAR())
+                .stroke(Stroke::new(1.0_f32, BORDER()))
+                .corner_radius(CornerRadius::same(22))
+                .inner_margin(Margin::symmetric(16, 12))
+                .show(ui, |ui| {
+                    ui.set_width(w - 32.0);
+                    // 顶部抓手
+                    let (hr, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 12.0), egui::Sense::hover());
+                    ui.painter().rect_filled(
+                        egui::Rect::from_center_size(hr.center(), Vec2::new(36.0, 4.0)),
+                        CornerRadius::same(2),
+                        BORDER_STRONG(),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("平台").size(11.5).strong().color(MUTED()));
+                    ui.add_space(4.0);
+                    let plat_items: Vec<(String, bool)> = komi::FeedPlatform::ALL
+                        .iter()
+                        .map(|p| (p.label().to_string(), st.platform == *p))
+                        .collect();
+                    if let Some(i) = chip_pill_flow(ui, &plat_items, ui.available_width()) {
+                        new_platform = Some(komi::FeedPlatform::ALL[i]);
+                    }
+                    if which == 1 && st.tab != StoreTab::Rank {
+                        ui.add_space(14.0);
+                        ui.label(RichText::new("分类").size(11.5).strong().color(MUTED()));
+                        ui.add_space(4.0);
+                        let cat_items: Vec<(String, bool)> = komi::FeedCategory::ALL
+                            .iter()
+                            .map(|c| (c.label().to_string(), st.category == *c))
+                            .collect();
+                        if let Some(i) = chip_pill_flow(ui, &cat_items, ui.available_width()) {
+                            new_cat = Some(komi::FeedCategory::ALL[i]);
+                        }
+                    }
+                    ui.add_space(8.0);
+                });
+        });
+    if let Some(p) = new_platform {
+        if p != st.platform {
+            actions.push(StoreAction::SetPlatform(p));
+        }
+        close = true;
+    }
+    if let Some(c) = new_cat {
+        if c != st.category {
+            actions.push(StoreAction::SetCategory(c));
+        }
+        close = true;
+    }
+    if close {
+        st.filter_open = None;
+    }
 }
 
 /// 仓库详情页（对应桌面端 komi_detail_toolbar + komi_detail_page）；返回 true 表示点了「← 返回列表」
@@ -4684,6 +5034,7 @@ fn store_detail_page(
     });
     ui.add_space(4.0);
     // 「← 返回列表」工具栏固定，仅下方详情内容独立滚动
+    take_fling_delta(ui);
     egui::ScrollArea::vertical()
         .id_salt("store_detail_body_scroll")
         .auto_shrink([false, false])
@@ -4924,7 +5275,7 @@ fn store_detail_page(
         for (p, c) in &counts {
             plat_items.push((format!("{} {}", p, c), sel == *p));
         }
-        if let Some(idx) = chip_scroll_row(ui, &plat_items, "detail_platforms") {
+        if let Some(idx) = pill_tab_scroll(ui, "detail_platforms", &plat_items) {
             sel = if idx == 0 {
                 "全部".into()
             } else {

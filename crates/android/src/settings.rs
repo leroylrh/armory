@@ -157,6 +157,8 @@ pub struct SettingsUi {
     pub backup_notice: String,
     import_pick_pending: bool,
     needs_reload: bool,
+    /// 窄屏设置总览：true = 显示设置分类列表（一级页）；false = 进入某一分区详情；宽屏不使用
+    overview: bool,
 }
 
 impl SettingsUi {
@@ -186,6 +188,7 @@ impl SettingsUi {
             backup_notice: String::new(),
             import_pick_pending: false,
             needs_reload: false,
+            overview: false,
         }
     }
 
@@ -297,6 +300,31 @@ impl SettingsUi {
         self.backup.dirty = false;
         self.open = true;
         self.notice.clear();
+        // 每次进入设置先落在总览列表（窄屏）；宽屏忽略该状态
+        self.overview = true;
+    }
+
+    /// 返回键处理：窄屏分区详情 → 回到设置总览并返回 true；已在总览 / 宽屏返回 false，
+    /// 由主界面继续执行「取消未保存更改并退回进入设置前的页签」。
+    pub fn go_back(&mut self, ctx: &egui::Context) -> bool {
+        if ctx.screen_rect().width() >= 600.0 {
+            return false;
+        }
+        if self.overview {
+            false
+        } else {
+            self.overview = true;
+            true
+        }
+    }
+
+    /// 同步 / 导入后只刷新密钥字段：不影响设置页里未保存的其它编辑，
+    /// 同时更新「取消」时回滚用的快照，避免把刚同步的密钥回滚掉
+    pub fn apply_external_secrets(&mut self, github_token: String, gitee_token: String) {
+        self.settings.github_token = github_token.clone();
+        self.settings.gitee_token = gitee_token.clone();
+        self.backup.github_token = github_token;
+        self.backup.gitee_token = gitee_token;
     }
 
     /// 放弃未保存更改并恢复打开设置前的主题与配置
@@ -309,6 +337,57 @@ impl SettingsUi {
 
     fn restore_theme(&self, ctx: &egui::Context) {
         apply_theme(ctx, &self.settings);
+    }
+
+    /// 窄屏设置总览：大标题 + 分类列表（图标字块 + 名称 + 说明 + chevron）
+    fn overview_page(&mut self, _ctx: &egui::Context, ui: &mut egui::Ui, pal: &Palette) -> SettingsEvent {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        egui::Frame::new()
+            .inner_margin(Margin {
+                left: 16,
+                right: 16,
+                top: 8,
+                bottom: 8,
+            })
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("设置").size(24.0).strong().color(pal.text));
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new(format!("藏器 v{}", crate::VERSION))
+                        .size(11.5)
+                        .color(pal.muted),
+                );
+                ui.add_space(12.0);
+                let items: [(SettingsTab, &str, &str, &str); 6] = [
+                    (SettingsTab::Appearance, "外观", "简洁白 / 简洁黑 / 跟随系统", "外"),
+                    (SettingsTab::Download, "下载", "保存位置、并发与线程", "下"),
+                    (SettingsTab::Komi, "Komi", "GitHub 令牌与商店设置", "K"),
+                    (SettingsTab::Repo, "更新", "检查新版本与安装更新", "更"),
+                    (SettingsTab::Rescan, "扫描", "重新扫描本机软件与主页", "扫"),
+                    (SettingsTab::Sync, "同步", "WebDAV、导出与导入备份", "同"),
+                ];
+                crate::ui::take_fling_delta(ui);
+                let mut picked: Option<SettingsTab> = None;
+                egui::ScrollArea::vertical()
+                    .id_salt("settings_overview")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        for (tab, title, desc, glyph) in items {
+                            if settings_overview_row(ui, pal, title, desc, glyph) {
+                                picked = Some(tab);
+                            }
+                            ui.add_space(8.0);
+                        }
+                    });
+                if let Some(tab) = picked {
+                    self.tab = tab;
+                    self.overview = false;
+                }
+            });
+        SettingsEvent::None
     }
 
     /// 渲染整屏设置页；返回需要在主界面执行的动作
@@ -324,43 +403,75 @@ impl SettingsUi {
         ui.set_width(full_w);
         ui.spacing_mut().item_spacing.y = 0.0;
 
-        // ---------- 页签导航（紧凑网格：默认 3 列 × 2 行；窄屏 / 大字体自动降为 2 列，避免文字挤压） ----------
-        egui::Frame::new()
-            .fill(pal.sidebar)
-            .inner_margin(Margin::symmetric(14, 6))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let tabs: [(SettingsTab, &str, &str); 6] = [
-                    (SettingsTab::Appearance, "外", "外观与行为"),
-                    (SettingsTab::Download, "下", "下载与网络"),
-                    (SettingsTab::Komi, "K", "Komi 商店"),
-                    (SettingsTab::Repo, "新", "更新与项目"),
-                    (SettingsTab::Rescan, "扫", "本机扫描"),
-                    (SettingsTab::Sync, "同", "同步与备份"),
-                ];
-                let gap = 6.0;
-                let avail = ui.available_width();
-                let cols: usize = if avail >= 330.0 { 3 } else { 2 };
-                let col_w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).max(84.0);
-                let rows: Vec<&[(SettingsTab, &str, &str)]> = tabs.chunks(cols).collect();
-                for (ri, row) in rows.iter().enumerate() {
+        // 窄屏为「总览列表 → 分区详情」两层结构：未选分区时只展示分类列表
+        let wide = ctx.screen_rect().width() >= 600.0;
+        if !wide && self.overview {
+            return self.overview_page(ctx, ui, &pal);
+        }
+
+        if wide {
+            // ---------- 宽屏：顶部胶囊页签条（保持桌面式布局） ----------
+            egui::Frame::new()
+                .fill(pal.sidebar)
+                .inner_margin(Margin::symmetric(12, 7))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let tabs: [(SettingsTab, &str); 6] = [
+                        (SettingsTab::Appearance, "外观"),
+                        (SettingsTab::Download, "下载"),
+                        (SettingsTab::Komi, "Komi"),
+                        (SettingsTab::Repo, "更新"),
+                        (SettingsTab::Rescan, "扫描"),
+                        (SettingsTab::Sync, "同步"),
+                    ];
+                    egui::ScrollArea::horizontal()
+                        .id_salt("settings_tab_strip")
+                        .auto_shrink([false, true])
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                for (tab, title) in tabs {
+                                    if settings_tab_pill(ui, &pal, self.tab == tab, title) {
+                                        self.tab = tab;
+                                    }
+                                }
+                            });
+                        });
+                });
+            // 分隔线
+            let sep_rect = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(full_w, 1.0));
+            ui.painter().rect_filled(sep_rect, 0.0, pal.border);
+            ui.add_space(1.0);
+        } else {
+            // ---------- 窄屏分区详情：返回设置总览 + 分区标题 ----------
+            let title = match self.tab {
+                SettingsTab::Appearance => "外观",
+                SettingsTab::Download => "下载",
+                SettingsTab::Komi => "Komi",
+                SettingsTab::Repo => "更新",
+                SettingsTab::Rescan => "扫描",
+                SettingsTab::Sync => "同步",
+            };
+            egui::Frame::new()
+                .inner_margin(Margin {
+                    left: 16,
+                    right: 16,
+                    top: 10,
+                    bottom: 8,
+                })
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = gap;
-                        for (tab, icon, title) in *row {
-                            if settings_tab_chip(ui, &pal, self.tab == *tab, icon, title, col_w) {
-                                self.tab = *tab;
-                            }
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if settings_back_btn(ui, &pal) {
+                            self.overview = true;
+                            ctx.request_repaint();
                         }
+                        ui.label(RichText::new(title).size(20.0).strong().color(pal.text));
                     });
-                    if ri + 1 < rows.len() {
-                        ui.add_space(5.0);
-                    }
-                }
-            });
-        // 分隔线
-        let sep_rect = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(full_w, 1.0));
-        ui.painter().rect_filled(sep_rect, 0.0, pal.border);
-        ui.add_space(1.0);
+                });
+        }
 
         // ---------- 底部操作栏（单行紧凑：左侧同步状态，右侧取消 / 应用 / 保存，始终可见） ----------
         let bar_h = 56.0;
@@ -418,6 +529,7 @@ impl SettingsUi {
                 .max_rect(body_rect)
                 .layout(Layout::top_down(Align::Min)),
         );
+        crate::ui::take_fling_delta(&mut body_ui);
         egui::ScrollArea::vertical()
             .id_salt("settings_body")
             .auto_shrink([false, false])
@@ -470,18 +582,19 @@ impl SettingsUi {
     // ---------- 外观与行为 ----------
     fn tab_appearance(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, pal: &Palette) {
         section_title(ui, pal, "主题外观");
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let w = ((ui.available_width() - 12.0) / 3.0).max(92.0);
-            let modes: [(&str, &str, &str, Option<Palette>); 3] = [
-                ("light", "简洁白", "浅色黑白灰阶", Some(crate::theme::light())),
-                ("dark", "简洁黑", "深色黑白灰阶", Some(crate::theme::dark())),
-                ("system", "跟随系统", "跟随 Android 切换", None),
-            ];
-            for (mode, title, sub, tp) in modes {
-                let selected = self.settings.theme == mode;
-                if theme_card(ui, pal, w, 122.0, title, sub, tp.as_ref(), selected) && !selected {
-                    self.settings.theme = mode.to_string();
+        let modes: [(&str, &str, &str, Option<Palette>); 3] = [
+            ("light", "简洁白", "浅色 · 黑白灰阶", Some(crate::theme::light())),
+            ("dark", "简洁黑", "深色 · 黑白灰阶", Some(crate::theme::dark())),
+            ("system", "跟随系统", "随 Android 深浅色自动切换", None),
+        ];
+        settings_card(ui, pal, |ui| {
+            for (i, (mode, title, sub, tp)) in modes.iter().enumerate() {
+                if i > 0 {
+                    divider(ui, pal);
+                }
+                let selected = self.settings.theme == *mode;
+                if theme_option_row(ui, pal, title, sub, tp.as_ref(), selected) && !selected {
+                    self.settings.theme = (*mode).to_string();
                     self.settings.dirty = true;
                     apply_theme(ctx, &self.settings);
                 }
@@ -678,9 +791,13 @@ impl SettingsUi {
             });
             ui.add_space(2.0);
             let mut remove_idx: Option<usize> = None;
+            // 在 horizontal 外先锁定卡片可用宽度，避免每行根据被撑大的 available_width 递增长度挤出删除按钮
+            let row_w = ui.available_width();
+            let del_w = 46.0;
+            let row_gap = ui.spacing().item_spacing.x;
             for (i, m) in self.settings.mirrors.iter_mut().enumerate() {
                 ui.horizontal(|ui| {
-                    let w = (ui.available_width() - 44.0).max(120.0);
+                    let w = (row_w - del_w - row_gap - 10.0).max(80.0);
                     let r = ui.add(
                         egui::TextEdit::singleline(m)
                             .hint_text("https://")
@@ -690,7 +807,7 @@ impl SettingsUi {
                     if r.changed() {
                         self.settings.dirty = true;
                     }
-                    if action_btn(ui, pal, "删除", 2, 40.0).clicked() {
+                    if action_btn(ui, pal, "删除", 2, del_w).clicked() {
                         remove_idx = Some(i);
                     }
                 });
@@ -977,6 +1094,13 @@ impl SettingsUi {
             .values()
             .map(|v| v.len())
             .sum();
+        let secret_n = [
+            !self.settings.github_token.trim().is_empty(),
+            !self.settings.gitee_token.trim().is_empty(),
+        ]
+        .iter()
+        .filter(|x| **x)
+        .count();
 
         section_title(ui, pal, "同步与导出范围");
         settings_card(ui, pal, |ui| {
@@ -986,6 +1110,7 @@ impl SettingsUi {
                 ("Komi Store 收藏", komi_n),
                 ("YunX 收藏", fav_n),
                 ("Cookie 账号", cookie_n),
+                ("GitHub / Gitee 密钥", secret_n),
             ] {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(name).size(13.5).strong().color(pal.text));
@@ -1457,53 +1582,108 @@ fn action_btn(ui: &mut egui::Ui, pal: &Palette, label: &str, kind: u8, width: f3
     ui.add(b)
 }
 
-fn settings_tab_chip(
-    ui: &mut egui::Ui,
-    pal: &Palette,
-    selected: bool,
-    icon: &str,
-    title: &str,
-    width: f32,
-) -> bool {
-    let icon_sz = 22.0;
-    let gap = 6.0;
-    let pad = 8.0;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 36.0), egui::Sense::click());
+/// 窄屏设置分区页头部的返回胶囊按钮
+fn settings_back_btn(ui: &mut egui::Ui, pal: &Palette) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(70.0, 36.0), egui::Sense::click());
     let p = ui.painter();
-    if selected {
-        p.rect_filled(rect, CornerRadius::same(8), pal.panel);
-        p.rect_stroke(
-            rect,
-            CornerRadius::same(8),
-            Stroke::new(1.0, pal.accent),
-            egui::StrokeKind::Inside,
-        );
-    } else if resp.hovered() {
-        p.rect_filled(rect, CornerRadius::same(8), pal.panel_hover);
+    if resp.hovered() {
+        p.rect_filled(rect, CornerRadius::same(18), pal.panel_hover);
     }
-    let crect = egui::Rect::from_center_size(
-        egui::pos2(rect.left() + pad + icon_sz / 2.0, rect.center().y),
-        Vec2::splat(icon_sz),
+    p.rect_stroke(
+        rect,
+        CornerRadius::same(18),
+        Stroke::new(1.0, pal.border),
+        egui::StrokeKind::Inside,
     );
-    let (bg, fg) = if selected {
-        (pal.accent, pal.accent_text)
-    } else {
-        (pal.accent_bg, pal.accent)
-    };
-    p.rect_filled(crect, CornerRadius::same(6), bg);
     p.text(
-        crect.center(),
+        rect.center(),
         egui::Align2::CENTER_CENTER,
-        icon,
-        egui::FontId::new(11.5, FontFamily::Proportional),
-        fg,
+        "‹ 设置",
+        egui::FontId::proportional(13.5),
+        pal.text2,
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// 窄屏设置总览列表行：左侧字块图标 + 名称/说明 + 右侧 chevron，整行可点
+fn settings_overview_row(ui: &mut egui::Ui, pal: &Palette, title: &str, desc: &str, glyph: &str) -> bool {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 68.0), egui::Sense::click());
+    let p = ui.painter();
+    p.rect_filled(
+        rect,
+        CornerRadius::same(14),
+        if resp.hovered() { pal.panel_hover } else { pal.panel },
+    );
+    p.rect_stroke(
+        rect,
+        CornerRadius::same(14),
+        Stroke::new(1.0, pal.border),
+        egui::StrokeKind::Inside,
+    );
+    let tile = egui::Rect::from_min_size(
+        egui::pos2(rect.left() + 12.0, rect.center().y - 20.0),
+        Vec2::splat(40.0),
+    );
+    p.rect_filled(tile, CornerRadius::same(10), pal.accent_bg);
+    p.text(
+        tile.center(),
+        egui::Align2::CENTER_CENTER,
+        glyph,
+        egui::FontId::proportional(15.0),
+        pal.text,
     );
     p.text(
-        egui::pos2(rect.left() + pad + icon_sz + gap, rect.center().y),
+        egui::pos2(tile.right() + 12.0, rect.center().y - 10.0),
         egui::Align2::LEFT_CENTER,
         title,
-        egui::FontId::new(12.3, FontFamily::Proportional),
-        if selected { pal.text } else { pal.text2 },
+        egui::FontId::proportional(15.5),
+        pal.text,
+    );
+    p.text(
+        egui::pos2(tile.right() + 12.0, rect.center().y + 11.0),
+        egui::Align2::LEFT_CENTER,
+        desc,
+        egui::FontId::proportional(11.0),
+        pal.muted,
+    );
+    p.text(
+        egui::pos2(rect.right() - 14.0, rect.center().y),
+        egui::Align2::RIGHT_CENTER,
+        "›",
+        egui::FontId::proportional(20.0),
+        pal.muted,
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+fn settings_tab_pill(ui: &mut egui::Ui, pal: &Palette, selected: bool, title: &str) -> bool {
+    let font = egui::FontId::new(12.3, FontFamily::Proportional);
+    let text_w = ui.fonts(|f| {
+        f.layout_no_wrap(title.to_string(), font.clone(), pal.text).size().x
+    });
+    let w = (text_w + 26.0).max(52.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), egui::Sense::click());
+    let p = ui.painter();
+    let r = CornerRadius::same(17);
+    if selected {
+        p.rect_filled(rect, r, pal.accent);
+    } else {
+        let fill = if resp.hovered() { pal.panel_hover } else { pal.panel };
+        p.rect_filled(rect, r, fill);
+        p.rect_stroke(
+            rect,
+            r,
+            Stroke::new(1.0, pal.border),
+            egui::StrokeKind::Inside,
+        );
+    }
+    p.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        title,
+        font,
+        if selected { pal.accent_text } else { pal.text2 },
     );
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
@@ -1542,37 +1722,30 @@ fn draw_mini_window(p: &egui::Painter, rect: egui::Rect, radius: CornerRadius, t
     }
 }
 
-fn theme_card(
+fn theme_option_row(
     ui: &mut egui::Ui,
     pal: &Palette,
-    w: f32,
-    h: f32,
     title: &str,
     sub: &str,
     preview: Option<&Palette>,
     selected: bool,
 ) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), egui::Sense::click());
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 58.0), egui::Sense::click());
     let p = ui.painter();
-    let r = CornerRadius::same(8);
+    let r = CornerRadius::same(9);
     if selected {
         p.rect_filled(rect, r, pal.accent_bg);
     } else if resp.hovered() {
         p.rect_filled(rect, r, pal.panel_hover);
     }
-    let stroke = if selected {
-        Stroke::new(2.0, pal.accent)
-    } else if resp.hovered() {
-        Stroke::new(1.0, pal.accent_hover)
-    } else {
-        Stroke::new(1.0, pal.border_strong)
-    };
-    p.rect_stroke(rect, r, stroke, egui::StrokeKind::Inside);
 
-    let preview_h = if h <= 126.0 { 52.0 } else { 58.0 };
+    // 左侧主题预览缩略图
+    let prev_w = 58.0;
+    let prev_h = 38.0;
     let prev = egui::Rect::from_min_size(
-        rect.min + Vec2::new(8.0, 8.0),
-        Vec2::new((w - 16.0).max(40.0), preview_h),
+        egui::pos2(rect.left() + 8.0, rect.center().y - prev_h / 2.0),
+        Vec2::new(prev_w, prev_h),
     );
     match preview {
         Some(tp) => draw_mini_window(p, prev, CornerRadius::same(6), tp),
@@ -1581,7 +1754,10 @@ fn theme_card(
             let dp = crate::theme::dark();
             let half = prev.width() / 2.0;
             let left = egui::Rect::from_min_size(prev.min, Vec2::new(half, prev.height()));
-            let right = egui::Rect::from_min_size(prev.min + Vec2::new(half, 0.0), Vec2::new(half, prev.height()));
+            let right = egui::Rect::from_min_size(
+                prev.min + Vec2::new(half, 0.0),
+                Vec2::new(half, prev.height()),
+            );
             p.rect_filled(left, CornerRadius { nw: 6, sw: 6, ne: 0, se: 0 }, lp.bg);
             p.rect_filled(right, CornerRadius { nw: 0, sw: 0, ne: 6, se: 6 }, dp.bg);
             p.line_segment(
@@ -1591,49 +1767,35 @@ fn theme_card(
                 ],
                 Stroke::new(1.0, pal.border_strong),
             );
-            p.circle_filled(egui::pos2(prev.left() + 12.0, prev.center().y), 6.0, lp.accent);
-            p.circle_filled(egui::pos2(prev.right() - 12.0, prev.center().y), 6.0, dp.accent);
-            p.rect_stroke(
-                prev,
-                CornerRadius::same(6),
-                Stroke::new(1.0, pal.border),
-                egui::StrokeKind::Inside,
-            );
+            p.circle_filled(egui::pos2(prev.left() + 11.0, prev.center().y), 5.5, lp.accent);
+            p.circle_filled(egui::pos2(prev.right() - 11.0, prev.center().y), 5.5, dp.accent);
+            p.rect_stroke(prev, CornerRadius::same(6), Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
         }
     }
+
+    // 单选圆点
+    let radio_c = egui::pos2(rect.right() - 18.0, rect.center().y);
+    if selected {
+        p.circle_filled(radio_c, 9.0, pal.accent);
+        p.circle_filled(radio_c, 4.0, pal.accent_text);
+    } else {
+        p.circle_stroke(radio_c, 8.0, Stroke::new(1.5, pal.border_strong));
+    }
+
+    let text_x = prev.right() + 12.0;
     p.text(
-        egui::pos2(rect.left() + 9.0, prev.bottom() + 6.0),
-        egui::Align2::LEFT_TOP,
+        egui::pos2(text_x, rect.center().y - 10.0),
+        egui::Align2::LEFT_CENTER,
         title,
-        egui::FontId::new(12.0, FontFamily::Proportional),
-        if selected { pal.text } else { pal.text2 },
+        egui::FontId::new(13.5, FontFamily::Proportional),
+        pal.text,
     );
-    // 副标题：按卡片宽度折成两行，避免窄屏溢出
-    let sub_font = egui::FontId::new(9.0, FontFamily::Proportional);
-    let avail = (w - 16.0).max(40.0);
-    let galley = ui.fonts(|f| {
-        f.layout(
-            sub.to_string(),
-            sub_font,
-            pal.muted,
-            avail,
-        )
-    });
-    p.galley(
-        egui::pos2(rect.left() + 8.0, prev.bottom() + 22.0),
-        galley,
+    p.text(
+        egui::pos2(text_x, rect.center().y + 10.0),
+        egui::Align2::LEFT_CENTER,
+        sub,
+        egui::FontId::new(11.0, FontFamily::Proportional),
         pal.muted,
     );
-    if selected {
-        let c = egui::pos2(rect.right() - 15.0, rect.top() + 16.0);
-        p.circle_filled(c, 8.0, pal.accent);
-        p.text(
-            c,
-            egui::Align2::CENTER_CENTER,
-            "✓",
-            egui::FontId::new(10.0, FontFamily::Proportional),
-            pal.accent_text,
-        );
-    }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }

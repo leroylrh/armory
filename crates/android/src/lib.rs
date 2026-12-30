@@ -26,6 +26,9 @@ pub use local::LocalUi;
 mod android;
 
 #[cfg(target_os = "android")]
+pub mod native_api;
+
+#[cfg(target_os = "android")]
 mod share;
 
 #[cfg(target_os = "android")]

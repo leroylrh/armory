@@ -11,6 +11,10 @@
 
 .PARAMETER Abis
 要打包的 ABI，默认 arm64-v8a 与 x86_64（模拟器）。
+
+.OUTPUTS
+每个 ABI 单独打一个包（Armory-android-<abi>.apk），再把所有 ABI 合打一个通用包（Armory-android.apk），
+输出到 target\<debug|release>\apk\。
 #>
 param(
     [switch]$Release,
@@ -115,9 +119,13 @@ if ($LASTEXITCODE -ne 0) { throw "javac failed" }
 
 $dexDir = Join-Path $work "dex"
 New-Item -ItemType Directory -Force $dexDir | Out-Null
-Write-Host ">> d8"
-$classFiles = @(Get-ChildItem $classesDir -Recurse -Filter *.class | ForEach-Object { $_.FullName })
-& (Join-Path $buildTools "d8.bat") --lib $androidJar --min-api $minSdk --output $dexDir @classFiles
+Write-Host ">> jar + d8"
+# 先打包 classes.jar 再交给 d8，避免 Java 类/内部类较多时触发 Windows 命令行长度上限
+$jarExe = Join-Path $javaHome "bin\jar.exe"
+$classesJar = Join-Path $work "classes.jar"
+& $jarExe cf $classesJar -C $classesDir .
+if ($LASTEXITCODE -ne 0) { throw "jar failed" }
+& (Join-Path $buildTools "d8.bat") --lib $androidJar --min-api $minSdk --output $dexDir $classesJar
 if ($LASTEXITCODE -ne 0) { throw "d8 failed" }
 $dex = Join-Path $dexDir "classes.dex"
 
@@ -132,28 +140,9 @@ if ($LASTEXITCODE -ne 0) { throw "aapt2 compile failed" }
     --version-code $versionCode --version-name $version --java (Join-Path $work "gen")
 if ($LASTEXITCODE -ne 0) { throw "aapt2 link failed" }
 
-# ---- 4. 组装 APK（base + classes.dex + .so） ----
+# ---- 4-5. 按 ABI 分组组装 APK（单个 ABI 包 + 通用包）→ zipalign → 签名 ----
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$unsigned = Join-Path $work "unsigned.apk"
-Copy-Item $baseApk $unsigned -Force
-$zip = [System.IO.Compression.ZipFile]::Open($unsigned, [System.IO.Compression.ZipArchiveMode]::Update)
-try {
-    $dexEntry = $zip.CreateEntry("classes.dex", [System.IO.Compression.CompressionLevel]::Optimal)
-    $es = $dexEntry.Open(); $fs = [System.IO.File]::OpenRead($dex); $fs.CopyTo($es); $fs.Close(); $es.Close()
-    foreach ($abi in $Abis) {
-        $entryName = "lib/$abi/lib$appName.so"
-        $entry = $zip.CreateEntry($entryName, [System.IO.Compression.CompressionLevel]::Optimal)
-        $es = $entry.Open(); $fs = [System.IO.File]::OpenRead($libs[$abi]); $fs.CopyTo($es); $fs.Close(); $es.Close()
-    }
-} finally { $zip.Dispose() }
-
-# ---- 5. zipalign + 签名 ----
-$aligned = Join-Path $work "aligned.apk"
-$outApk = Join-Path $outDir "Armory-android.apk"
-Write-Host ">> zipalign"
-& (Join-Path $buildTools "zipalign.exe") -f -p 4 $unsigned $aligned
-if ($LASTEXITCODE -ne 0) { throw "zipalign failed" }
 
 if ($Release) {
     if (-not $Keystore -or -not $KeystorePassword) {
@@ -163,9 +152,39 @@ if ($Release) {
     $Keystore = Join-Path $env:USERPROFILE ".android\debug.keystore"
     $KeystorePassword = "android"
 }
-Write-Host ">> apksigner"
-& (Join-Path $buildTools "apksigner.bat") sign --ks $Keystore --ks-pass "pass:$KeystorePassword" --out $outApk $aligned
-if ($LASTEXITCODE -ne 0) { throw "apksigner failed" }
 
-$size = [math]::Round((Get-Item $outApk).Length / 1MB, 2)
-Write-Host "APK: $outApk ($size MB)"
+function Build-Apk([string[]]$abis, [string]$fileName) {
+    $tag = $fileName -replace '\.apk$', ''
+    $unsigned = Join-Path $work "$tag-unsigned.apk"
+    $aligned = Join-Path $work "$tag-aligned.apk"
+    $outApk = Join-Path $outDir $fileName
+
+    Copy-Item $baseApk $unsigned -Force
+    $zip = [System.IO.Compression.ZipFile]::Open($unsigned, [System.IO.Compression.ZipArchiveMode]::Update)
+    try {
+        $dexEntry = $zip.CreateEntry("classes.dex", [System.IO.Compression.CompressionLevel]::Optimal)
+        $es = $dexEntry.Open(); $fs = [System.IO.File]::OpenRead($dex); $fs.CopyTo($es); $fs.Close(); $es.Close()
+        foreach ($abi in $abis) {
+            $entryName = "lib/$abi/lib$appName.so"
+            $entry = $zip.CreateEntry($entryName, [System.IO.Compression.CompressionLevel]::Optimal)
+            $es = $entry.Open(); $fs = [System.IO.File]::OpenRead($libs[$abi]); $fs.CopyTo($es); $fs.Close(); $es.Close()
+        }
+    } finally { $zip.Dispose() }
+
+    Write-Host ">> zipalign ($fileName)"
+    & (Join-Path $buildTools "zipalign.exe") -f -p 4 $unsigned $aligned
+    if ($LASTEXITCODE -ne 0) { throw "zipalign failed" }
+
+    Write-Host ">> apksigner ($fileName)"
+    & (Join-Path $buildTools "apksigner.bat") sign --ks $Keystore --ks-pass "pass:$KeystorePassword" --out $outApk $aligned
+    if ($LASTEXITCODE -ne 0) { throw "apksigner failed" }
+
+    $size = [math]::Round((Get-Item $outApk).Length / 1MB, 2)
+    Write-Host "APK: $outApk ($size MB) [$($abis -join '+')]"
+}
+
+# 分开打：每个 ABI 一个独立包；合起来打：所有 ABI 装进通用包
+foreach ($abi in $Abis) {
+    Build-Apk @($abi) "Armory-android-$abi.apk"
+}
+Build-Apk $Abis "Armory-android.apk"

@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/core", "crates/desktop", "crates/android"]
 
 [workspace.package]
-version = "1.23.1"
+version = "2.0.0"
 edition = "2021"
 
 [profile.release]
@@ -12,3 +12,7 @@ lto = "thin"
 codegen-units = 4
 panic = "abort"
 strip = "debuginfo"
+
+# Android 字体渲染修复：移动端高精度 sRGB 着色器 + 字体图集整张上传
+[patch.crates-io]
+egui_glow = { path = "third_party/egui_glow" }

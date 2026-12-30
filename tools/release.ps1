@@ -123,7 +123,7 @@ if (-not $SkipPackage) {
 
 # 版本号以 Cargo.toml 为准（package.ps1 在同步/编译后会写入最终版本）
 $cargoTxt = [IO.File]::ReadAllText((Join-Path $Root 'Cargo.toml'), [Text.Encoding]::UTF8)
-$vm = [regex]::Match($cargoTxt, '(?ms)^\[package\][^\[]*?^version\s*=\s*"([^"]+)"')
+$vm = [regex]::Match($cargoTxt, '(?ms)^\[workspace\.package\][^\[]*?^version\s*=\s*"([^"]+)"')
 if (-not $vm.Success) { Fail '无法从 Cargo.toml 解析版本号' }
 $ver = $vm.Groups[1].Value
 $tag = "v$ver"
@@ -132,8 +132,13 @@ Info "发布版本：$ver（标签 $tag）"
 
 $msi = Join-Path $Root "dist\Armory-$ver-x64.msi"
 $setup = Join-Path $Root "dist\Armory-Setup-$ver.exe"
-foreach ($f in @($msi, $setup)) {
-    if (-not (Test-Path -LiteralPath $f)) { Fail "缺少安装包：$f`n请去掉 -SkipPackage 重新打包，或先运行 pwsh -File tools\package.ps1" }
+$apks = @(
+    "dist\Armory-$ver-android.apk",
+    "dist\Armory-$ver-android-arm64-v8a.apk",
+    "dist\Armory-$ver-android-x86_64.apk"
+) | ForEach-Object { Join-Path $Root $_ }
+foreach ($f in @($msi, $setup) + $apks) {
+    if (-not (Test-Path -LiteralPath $f)) { Fail "缺少安装包：$f`n请先运行 pwsh -File tools\package.ps1 与 crates\android\build-apk.ps1 -Release 并复制到 dist" }
     Info ("{0}  {1:N2} MB" -f (Split-Path $f -Leaf), ((Get-Item -LiteralPath $f).Length / 1MB))
 }
 

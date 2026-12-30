@@ -200,7 +200,7 @@ dependencies = [
 
 [[package]]
 name = "armory-android"
-version = "1.23.1"
+version = "2.0.0"
 dependencies = [
  "armory-core",
  "eframe",
@@ -215,7 +215,7 @@ dependencies = [
 
 [[package]]
 name = "armory-core"
-version = "1.23.1"
+version = "2.0.0"
 dependencies = [
  "aes",
  "base64 0.22.1",
@@ -1186,8 +1186,6 @@ dependencies = [
 [[package]]
 name = "egui_glow"
 version = "0.31.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "910906e3f042ea6d2378ec12a6fd07698e14ddae68aed2d819ffe944a73aab9e"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -3413,7 +3411,7 @@ dependencies = [
 
 [[package]]
 name = "software-hub"
-version = "1.23.1"
+version = "2.0.0"
 dependencies = [
  "armory-core",
  "base64 0.22.1",

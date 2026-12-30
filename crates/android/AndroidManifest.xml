@@ -30,19 +30,18 @@
         android:usesCleartextTraffic="true"
         android:requestLegacyExternalStorage="true"
         android:extractNativeLibs="true"
-        android:enableOnBackInvokedCallback="true">
+        android:enableOnBackInvokedCallback="false"
+        android:resizeableActivity="true">
 
         <activity
             android:name="com.luoronghui.armory.MainActivity"
             android:label="藏器"
             android:exported="true"
             android:launchMode="singleTask"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar"
             android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|density|uiMode|fontScale"
+            android:resizeableActivity="true"
             android:windowSoftInputMode="adjustResize">
-
-            <meta-data
-                android:name="android.app.lib_name"
-                android:value="armory_android" />
 
             <!-- 桌面启动器 -->
             <intent-filter>
@@ -73,6 +72,7 @@
             android:label="登录"
             android:exported="false"
             android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|density|uiMode|fontScale"
+            android:resizeableActivity="true"
             android:windowSoftInputMode="adjustResize" />
 
         <!-- 网盘上传：系统文件选择器（拷贝到应用缓存后回传路径） -->
@@ -82,6 +82,7 @@
             android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
             android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|density|uiMode|fontScale"
+            android:resizeableActivity="true"
             android:windowSoftInputMode="adjustResize" />
     </application>
 

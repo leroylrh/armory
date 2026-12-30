@@ -85,10 +85,13 @@ def read_version():
 
 
 def asset_files(ver):
-    # 只发布 MSI 与 Inno Setup 安装向导；便携版不随 Release 分发
+    # 发布 Windows MSI / Inno Setup 安装向导 + Android 三个 APK（arm64-v8a、x86_64 单独包与通用包）；便携版不随 Release 分发
     names = [
         f"Armory-{ver}-x64.msi",
         f"Armory-Setup-{ver}.exe",
+        f"Armory-{ver}-android.apk",
+        f"Armory-{ver}-android-arm64-v8a.apk",
+        f"Armory-{ver}-android-x86_64.apk",
     ]
     return [os.path.join(DIST, n) for n in names if os.path.isfile(os.path.join(DIST, n))]
 
@@ -184,11 +187,25 @@ def build_body(ver, assets, notes_since=None):
     desc = {
         ".msi": "Windows Installer 简体中文安装向导（需管理员）：自动沿用旧版安装目录（找不到时默认 `Program Files\\Armory`），可在「应用和功能」中卸载/升级",
         "Setup": "Inno Setup 简体中文安装向导（推荐）：免管理员，自动沿用旧版安装目录，可自选目录，可选创建桌面快捷方式 / 开机自启动 / 完成后立即打开，可直接覆盖升级旧版",
+        "arm64-v8a": "Android arm64-v8a 单独包（真机推荐）",
+        "x86_64": "Android x86_64 单独包（模拟器）",
+        ".apk": "Android 通用包（含 arm64-v8a + x86_64）",
     }
     for p in assets:
         n = os.path.basename(p)
         mb = os.path.getsize(p) / 1024 / 1024
-        key = ".msi" if n.endswith(".msi") else ("Setup" if "Setup" in n else "便携")
+        if n.endswith(".msi"):
+            key = ".msi"
+        elif "Setup" in n:
+            key = "Setup"
+        elif "arm64-v8a" in n:
+            key = "arm64-v8a"
+        elif "x86_64" in n:
+            key = "x86_64"
+        elif n.endswith(".apk"):
+            key = ".apk"
+        else:
+            key = "便携"
         lines.append(f"- **{n}**（{mb:.2f} MB）— {desc[key]}")
     lines += ["", "> 已安装 1.2.0 及以上版本的用户：在应用内点「检查新版」，发现新版本后会弹窗并支持多线程下载安装。", ""]
     if notes_since:

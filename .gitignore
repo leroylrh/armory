@@ -20,3 +20,5 @@ gitee_key.txt
 tools/gitee_token.txt
 # WorkBuddy local memory
 /.workbuddy/
+# 本地打包与交付说明文档（不进仓库）
+/doc/

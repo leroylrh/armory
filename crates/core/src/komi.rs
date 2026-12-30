@@ -73,7 +73,7 @@ pub fn save_tr_cache(cache: &TrCache) {
 }
 
 /// Komi Store 侧栏「平台」筛选项（与 Komi Store 原版一致：单选，全部 / Android / Windows / macOS / Linux）
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum FeedPlatform {
     #[default]
     All,
@@ -150,7 +150,7 @@ impl FeedPlatform {
 }
 
 /// Komi Store 侧栏「分类」筛选项（与 Komi Store 原版 FeedCategory 一一对应：单选）
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum FeedCategory {
     #[default]
     All,
@@ -188,8 +188,7 @@ impl FeedCategory {
         }
     }
 
-    /// 对应 Komi Store 分类的关键词（纯关键词匹配名称 / 简介 / topics，比 `topic:` 覆盖面更广；
-    /// 与平台 topic 叠加时分类如 社交 / 阅读 也能稳定出结果）
+    /// 对应 Komi Store 分类的关键词（仅在后台不可用时给 GitHub 搜索兜底用）
     pub fn keyword(self) -> Option<&'static str> {
         match self {
             FeedCategory::All => None,
@@ -201,6 +200,33 @@ impl FeedCategory {
             FeedCategory::Reading => Some("reader"),
             FeedCategory::Tools => Some("utilities"),
         }
+    }
+
+    /// 与原版 Komi Store `FeedCategory.topicCodes` 完全一致：后台返回的仓库带 topicCodes，
+    /// 发现流按它在前端本地筛选分类（不是改搜索词）
+    pub fn topic_codes(self) -> &'static [&'static str] {
+        match self {
+            FeedCategory::All => &[],
+            FeedCategory::Ai => &["ai"],
+            FeedCategory::Privacy => &["privacy", "security"],
+            FeedCategory::Networking => &["networking", "browser", "messaging"],
+            FeedCategory::Media => &["audio", "video", "photo"],
+            FeedCategory::Social => &["social"],
+            FeedCategory::Reading => &["reader", "notes"],
+            FeedCategory::Tools => &["launcher", "backup", "self-hosted"],
+        }
+    }
+
+    /// 等价于原版 `FeedCategory.matches(codes)`：全部分类放行，其余按 topicCodes 任一命中
+    pub fn matches_codes(self, codes: &[String]) -> bool {
+        if self == FeedCategory::All {
+            return true;
+        }
+        if codes.is_empty() {
+            return false;
+        }
+        let wanted = self.topic_codes();
+        codes.iter().any(|c| wanted.contains(&c.to_ascii_lowercase().as_str()))
     }
 }
 
@@ -236,7 +262,7 @@ pub fn feed_query(platform: FeedPlatform, category: FeedCategory, query: &str) -
 }
 
 /// Komi Store 排行榜（原版 Top Charts 的 ChartTab）：趋势 / 新发布 / 热门 三个榜单
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum RankChart {
     #[default]
     Trending,
@@ -344,6 +370,8 @@ pub fn days_since_iso(iso: &str) -> u64 {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Repo {
+    /// GitHub 仓库 ID（原版后台去重 / 合并榜单用）
+    pub id: u64,
     pub full_name: String,
     pub name: String,
     pub description: String,
@@ -351,6 +379,8 @@ pub struct Repo {
     pub stars: u64,
     pub language: String,
     pub topics: Vec<String>,
+    /// 原版后台的分类编码（ai / privacy / networking / ...），发现流分类按它筛选
+    pub topic_codes: Vec<String>,
     pub pushed_at: String,
 }
 
@@ -671,6 +701,8 @@ fn with_auth(req: ureq::Request, token: &str) -> ureq::Request {
 
 #[derive(Deserialize)]
 struct RawRepo {
+    #[serde(default)]
+    id: u64,
     full_name: String,
     name: String,
     #[serde(default)]
@@ -731,6 +763,7 @@ pub fn fallback_repos(query: &str) -> Vec<Repo> {
             continue;
         }
         out.push(Repo {
+            id: 0,
             full_name: full.to_string(),
             name: name.to_string(),
             description: desc.to_string(),
@@ -738,6 +771,7 @@ pub fn fallback_repos(query: &str) -> Vec<Repo> {
             stars: 0,
             language: lang.to_string(),
             topics: Vec::new(),
+            topic_codes: Vec::new(),
             pushed_at: String::new(),
         });
     }
@@ -756,7 +790,9 @@ fn is_rate_limited(e: &str) -> bool {
 }
 
 fn raw_repo_to_repo(raw: RawRepo) -> Repo {
+    let topic_codes = raw.topics.clone();
     Repo {
+        id: raw.id,
         full_name: raw.full_name,
         name: raw.name,
         description: raw.description.unwrap_or_default().replace('\n', " "),
@@ -764,6 +800,7 @@ fn raw_repo_to_repo(raw: RawRepo) -> Repo {
         stars: raw.stargazers_count,
         language: raw.language.unwrap_or_default(),
         topics: raw.topics,
+        topic_codes,
         pushed_at: raw.pushed_at,
     }
 }
@@ -819,14 +856,29 @@ pub fn user_repos(agent: &ureq::Agent, token: &str, page: usize) -> Result<(Vec<
 
 /// 搜索仓库（分页）：返回 (当前页仓库, 是否还有下一页)；API 限流时回退到内置推荐（仅第 1 页）
 pub fn search_page(agent: &ureq::Agent, q: &str, token: &str, sort: &str, page: usize) -> Result<(Vec<Repo>, bool), String> {
+    github_search_page(agent, q, token, Some(sort), page, 24)
+}
+
+/// GitHub Search 仓库列表：`sort = None` 时不带 sort/order（GitHub 默认最佳匹配，与原版 BestMatch 一致）
+fn github_search_page(
+    agent: &ureq::Agent,
+    q: &str,
+    token: &str,
+    sort: Option<&str>,
+    page: usize,
+    per_page: usize,
+) -> Result<(Vec<Repo>, bool), String> {
     let page = page.max(1);
-    let url = format!(
-        "{}/search/repositories?q={}&sort={}&order=desc&per_page=24&page={}",
+    let mut url = format!(
+        "{}/search/repositories?q={}&per_page={}&page={}",
         API,
         urlenc(q),
-        sort,
+        per_page,
         page
     );
+    if let Some(s) = sort.map(str::trim).filter(|s| !s.is_empty()) {
+        url.push_str(&format!("&sort={}&order=desc", s));
+    }
     let v = match call_json(with_auth(agent.get(&url), token)) {
         Ok(v) => v,
         Err(e) if is_rate_limited(&e) => {
@@ -856,22 +908,25 @@ pub fn search_page(agent: &ureq::Agent, q: &str, token: &str, sort: &str, page: 
         }
         return Err("没有搜到仓库，换个关键词或切换平台 / 分类试试".into());
     }
-    let has_more = page * 24 < total.min(960);
+    let has_more = page * per_page < total.min(960);
     Ok((out, has_more))
 }
 
-/// 关键词搜索的 GitHub 兜底查询串（复刻原版 Komi Store 搜索页）：
-/// 整词加引号只在名称 / 简介里匹配，包含 fork、不设星标门槛，也不叠加平台 topic / 分类词
-/// （否则像 Wireless-Device-Battery-Monitor-CN 这类 fork 众多的仓库会被筛到只剩 1 个）。
+/// 关键词搜索的 GitHub 兜底查询串（复刻原版 Komi Store `buildGithubSearchQuery`）：
+/// 不整词加引号、包含 fork、不设星标门槛，也不叠加平台 topic / 分类词
 pub fn keyword_query(query: &str) -> String {
     let clean = query.trim().replace('"', " ");
     let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
-    format!("\"{}\" in:name,description archived:false fork:true", clean)
+    let term = if clean.is_empty() { "stars:>100".to_string() } else { clean };
+    format!("{} in:name,description archived:false fork:true", term)
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[derive(Clone)]
 struct BackendRepo {
+    #[serde(default)]
+    id: u64,
     #[serde(default)]
     full_name: String,
     #[serde(default)]
@@ -887,9 +942,222 @@ struct BackendRepo {
     #[serde(default)]
     topics: Option<Vec<String>>,
     #[serde(default)]
+    topic_codes: Option<Vec<String>>,
+    #[serde(default)]
     pushed_at: Option<String>,
     #[serde(default)]
+    updated_at: Option<String>,
+    #[serde(default)]
     latest_release_date: Option<String>,
+    #[serde(default)]
+    trending_score: Option<f64>,
+    #[serde(default)]
+    popularity_score: Option<f64>,
+}
+
+impl BackendRepo {
+    fn into_repo(self) -> Option<Repo> {
+        if self.full_name.trim().is_empty() {
+            return None;
+        }
+        let pushed = self
+            .pushed_at
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| self.updated_at.filter(|s| !s.trim().is_empty()))
+            .or_else(|| self.latest_release_date.clone())
+            .unwrap_or_default();
+        let html_url = if self.html_url.trim().is_empty() {
+            format!("https://github.com/{}", self.full_name)
+        } else {
+            self.html_url
+        };
+        Some(Repo {
+            id: self.id,
+            full_name: self.full_name.clone(),
+            name: if self.name.trim().is_empty() {
+                self.full_name.split('/').nth(1).unwrap_or("").to_string()
+            } else {
+                self.name
+            },
+            description: self.description.unwrap_or_default().replace('\n', " "),
+            html_url,
+            stars: self.stargazers_count,
+            language: self.language.unwrap_or_default(),
+            topics: self.topics.unwrap_or_default(),
+            topic_codes: self.topic_codes.unwrap_or_default(),
+            pushed_at: pushed,
+        })
+    }
+}
+
+fn parse_backend_repos(v: &serde_json::Value) -> Vec<BackendRepo> {
+    v.as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|it| serde_json::from_value::<BackendRepo>(it).ok())
+        .filter(|r| !r.full_name.trim().is_empty())
+        .collect()
+}
+
+/// 原版 Komi Store 发现流一页：后台 `/feed`（原版按推荐顺序返回，不是 GitHub 按星标排序），
+/// 平台由后台按「有无该平台安装包」过滤；分类按后台返回的 topicCodes 在前端本地筛选
+fn backend_feed_page(
+    agent: &ureq::Agent,
+    platform: FeedPlatform,
+    category: FeedCategory,
+    page: usize,
+) -> Result<(Vec<Repo>, bool), String> {
+    let page = page.max(1);
+    let mut url = format!("{}/feed?page={}&limit=20", BACKEND, page);
+    if let Some(slug) = platform.slug() {
+        url.push_str(&format!("&platform={}", slug));
+    }
+    let v = call_json(agent.get(&url).set("Accept", "application/json"))?;
+    let has_more = v.get("hasMore").and_then(|x| x.as_bool()).unwrap_or(false);
+    let items = v.get("items").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+    let mut out = Vec::new();
+    for it in items {
+        let Ok(raw) = serde_json::from_value::<BackendRepo>(it) else {
+            continue;
+        };
+        if raw.full_name.trim().is_empty() {
+            continue;
+        }
+        if !category.matches_codes(raw.topic_codes.as_deref().unwrap_or(&[])) {
+            continue;
+        }
+        if let Some(repo) = raw.into_repo() {
+            out.push(repo);
+        }
+    }
+    Ok((out, has_more))
+}
+
+/// 发现流一页（后台不可用时才回退 GitHub 搜索兜底）
+pub fn feed_page(
+    agent: &ureq::Agent,
+    platform: FeedPlatform,
+    category: FeedCategory,
+    token: &str,
+    page: usize,
+) -> Result<(Vec<Repo>, bool), String> {
+    match backend_feed_page(agent, platform, category, page) {
+        Ok(r) => Ok(r),
+        Err(_) => {
+            let q = feed_query(platform, category, "");
+            search_page(agent, &q, token, "stars", page)
+        }
+    }
+}
+
+/// 原版 Komi Store 排行榜榜单接口：`/categories/{slug}/{platform}`
+fn chart_slug(chart: RankChart) -> &'static str {
+    match chart {
+        RankChart::Trending => "trending",
+        RankChart::Releases => "new-releases",
+        RankChart::Popular => "most-popular",
+    }
+}
+
+fn backend_chart_list(
+    agent: &ureq::Agent,
+    chart: RankChart,
+    platform_slug: &str,
+) -> Result<Vec<BackendRepo>, String> {
+    let url = format!("{}/categories/{}/{}", BACKEND, chart_slug(chart), platform_slug);
+    let v = call_json(agent.get(&url).set("Accept", "application/json"))?;
+    if !v.is_array() {
+        return Err("榜单响应格式异常".into());
+    }
+    Ok(parse_backend_repos(&v))
+}
+
+fn merge_backend_repo(
+    merged: &mut Vec<BackendRepo>,
+    index: &mut std::collections::HashMap<String, usize>,
+    item: BackendRepo,
+) {
+    let key = if item.id != 0 {
+        format!("id:{}", item.id)
+    } else {
+        format!("name:{}", item.full_name.to_ascii_lowercase())
+    };
+    if let Some(&i) = index.get(&key) {
+        let cur = &mut merged[i];
+        cur.trending_score = match (cur.trending_score, item.trending_score) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+        cur.popularity_score = match (cur.popularity_score, item.popularity_score) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+        cur.latest_release_date = match (cur.latest_release_date.clone(), item.latest_release_date) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+    } else {
+        index.insert(key, merged.len());
+        merged.push(item);
+    }
+}
+
+/// 原版 HomeRepository 榜单：单平台直接取后台顺序；全部平台时合并四平台，
+/// 按 trendingScore ↓ → popularityScore ↓ → latestReleaseDate ↓ 排序（与原版一致）
+fn backend_chart_repos(
+    agent: &ureq::Agent,
+    chart: RankChart,
+    platform: FeedPlatform,
+) -> Result<Vec<Repo>, String> {
+    if let Some(slug) = platform.slug() {
+        let list = backend_chart_list(agent, chart, slug)?;
+        if list.is_empty() {
+            return Err("榜单为空".into());
+        }
+        return Ok(list.into_iter().filter_map(|r| r.into_repo()).collect());
+    }
+    let mut merged: Vec<BackendRepo> = Vec::new();
+    let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for slug in ["android", "windows", "macos", "linux"] {
+        let list = backend_chart_list(agent, chart, slug)?;
+        for item in list {
+            merge_backend_repo(&mut merged, &mut index, item);
+        }
+    }
+    if merged.is_empty() {
+        return Err("榜单为空".into());
+    }
+    merged.sort_by(|a, b| {
+        b.trending_score
+            .partial_cmp(&a.trending_score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| {
+                b.popularity_score
+                    .partial_cmp(&a.popularity_score)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| b.latest_release_date.cmp(&a.latest_release_date))
+    });
+    Ok(merged.into_iter().filter_map(|r| r.into_repo()).collect())
+}
+
+/// 排行榜一页：优先原版后台榜单（单平台顺序 / 全平台合并排序均与原版一致），
+/// 后台不可用时才回退 GitHub Search 的榜单查询
+pub fn rank_page(
+    agent: &ureq::Agent,
+    chart: RankChart,
+    platform: FeedPlatform,
+    token: &str,
+    page: usize,
+) -> Result<(Vec<Repo>, bool), String> {
+    match backend_chart_repos(agent, chart, platform) {
+        Ok(repos) if !repos.is_empty() => Ok((repos, false)),
+        _ => {
+            let q = rank_query(chart, platform);
+            search_page(agent, &q, token, rank_sort(chart), page)
+        }
+    }
 }
 
 /// 原版 Komi Store 后台索引搜索一页：平台按「有无该平台安装包」过滤（不是 GitHub topic），
@@ -901,6 +1169,7 @@ fn backend_search_page(
     token: &str,
     page: usize,
     per_page: usize,
+    sort: &str,
 ) -> Result<(Vec<Repo>, bool), String> {
     let offset = (page.max(1) - 1) * per_page;
     let mut url = format!(
@@ -912,6 +1181,9 @@ fn backend_search_page(
     );
     if let Some(slug) = platform.slug() {
         url.push_str(&format!("&platform={}", slug));
+    }
+    if !sort.trim().is_empty() {
+        url.push_str(&format!("&sort={}", sort.trim()));
     }
     let mut req = agent.get(&url).set("Accept", "application/json");
     let t = token.trim();
@@ -926,31 +1198,140 @@ fn backend_search_page(
         let Ok(raw) = serde_json::from_value::<BackendRepo>(it) else {
             continue;
         };
-        if raw.full_name.trim().is_empty() {
-            continue;
+        if let Some(repo) = raw.into_repo() {
+            out.push(repo);
         }
-        let pushed = raw
-            .pushed_at
-            .filter(|s| !s.trim().is_empty())
-            .or(raw.latest_release_date)
-            .unwrap_or_default();
-        out.push(Repo {
-            full_name: raw.full_name,
-            name: raw.name,
-            description: raw.description.unwrap_or_default().replace('\n', " "),
-            html_url: raw.html_url,
-            stars: raw.stargazers_count,
-            language: raw.language.unwrap_or_default(),
-            topics: raw.topics.unwrap_or_default(),
-            pushed_at: pushed,
-        });
     }
-    let has_more = !out.is_empty() && offset + out.len() < total;
+    let has_more = offset + out.len() < total;
     Ok((out, has_more))
 }
 
+const BLOCKED_TERMS: &[&str] = &[
+    "nsfw", "porn", "pornography", "hentai", "e-hentai", "ehentai", "adult", "adult-content", "xxx",
+    "erotic", "erotica", "sex", "nude", "nudes", "nudity", "lewd", "r18", "r-18", "rule34", "rule-34",
+    "booru", "gelbooru", "danbooru", "nhentai", "hanime", "ecchi", "yaoi", "yuri", "doujin", "doujinshi",
+    "onlyfans", "fansly", "chaturbate", "xvideos", "pornhub", "xhamster", "xnxx", "redtube", "cam-girl",
+    "camgirl", "fetish", "bdsm", "harem", "waifu", "18+",
+];
+
+fn has_blocked_term(query: &str) -> bool {
+    let lower = query.to_lowercase();
+    BLOCKED_TERMS.iter().any(|t| lower.contains(t))
+}
+
+/// 原版 `needsGithubHits`：后台索引这一页不满，或前排仓库没有任何一个提到查询词时，追加 GitHub 搜索命中
+fn needs_github_hits(query: &str, repos: &[Repo], full_page_size: usize) -> bool {
+    if has_blocked_term(query) {
+        return false;
+    }
+    if repos.len() < full_page_size {
+        return true;
+    }
+    !repos.iter().any(|r| repo_mentions_query(r, query))
+}
+
+fn repo_mentions_query(repo: &Repo, query: &str) -> bool {
+    let words: Vec<String> = query
+        .to_lowercase()
+        .split(|c: char| c.is_whitespace() || matches!(c, '/' | '_' | '.' | '-' | '"'))
+        .filter(|w| !w.is_empty())
+        .map(|w| w.to_string())
+        .collect();
+    if words.is_empty() {
+        return true;
+    }
+    let text = format!(
+        "{} {} {}",
+        repo.full_name,
+        repo.description,
+        repo.topics.join(" ")
+    )
+    .to_lowercase();
+    words.iter().all(|w| text.contains(w.as_str()))
+}
+
+fn asset_matches_platform(name: &str, platform: FeedPlatform) -> bool {
+    let n = name.to_lowercase();
+    let win = [".msi", ".exe", ".msixbundle", ".msix"].iter().any(|e| n.ends_with(e));
+    match platform {
+        FeedPlatform::All => {
+            n.ends_with(".apk")
+                || win
+                || n.ends_with(".dmg")
+                || n.ends_with(".pkg")
+                || n.ends_with(".appimage")
+                || n.ends_with(".deb")
+                || n.ends_with(".rpm")
+                || n.ends_with(".pkg.tar.zst")
+                || n.ends_with(".ipa")
+        }
+        FeedPlatform::Android => n.ends_with(".apk"),
+        FeedPlatform::Windows => win,
+        FeedPlatform::Macos => n.ends_with(".dmg") || n.ends_with(".pkg"),
+        FeedPlatform::Linux => {
+            n.ends_with(".appimage")
+                || n.ends_with(".deb")
+                || n.ends_with(".rpm")
+                || n.ends_with(".pkg.tar.zst")
+        }
+    }
+}
+
+/// 原版 `verifyBatch` 的单个仓库校验：取最新一个稳定版 Release，检查资产里是否有目标平台安装包
+fn release_has_installer(
+    agent: &ureq::Agent,
+    full_name: &str,
+    platform: FeedPlatform,
+    token: &str,
+    via_backend: bool,
+) -> bool {
+    let url = if via_backend {
+        format!("{}/releases/{}?page=1&per_page=5", BACKEND, full_name)
+    } else {
+        format!("{}/repos/{}/releases?per_page=5", API, full_name)
+    };
+    let mut req = agent
+        .get(&url)
+        .set("Accept", "application/json")
+        .timeout(Duration::from_secs(3));
+    req = if via_backend {
+        let t = token.trim();
+        if t.is_empty() {
+            req
+        } else {
+            req.set("X-GitHub-Token", t)
+        }
+    } else {
+        with_auth(req, token)
+    };
+    let Ok(v) = call_json(req) else {
+        return false;
+    };
+    let Some(arr) = v.as_array() else {
+        return false;
+    };
+    let Some(rel) = arr.iter().find(|r| {
+        !r.get("draft").and_then(|x| x.as_bool()).unwrap_or(false)
+            && !r.get("prerelease").and_then(|x| x.as_bool()).unwrap_or(false)
+    }) else {
+        return false;
+    };
+    let assets = rel
+        .get("assets")
+        .and_then(|x| x.as_array())
+        .cloned()
+        .unwrap_or_default();
+    assets.iter().any(|a| {
+        a.get("name")
+            .and_then(|x| x.as_str())
+            .map(|n| asset_matches_platform(n, platform))
+            .unwrap_or(false)
+    })
+}
+
 /// 关键词搜索一页（复刻原版 Komi Store 搜索页）：
-/// 先走原版后台索引搜索，接口不可用时回退 GitHub Search 的整词查询。
+/// 先走原版后台索引搜索（默认 relevance，每页 20 条），索引命中不足时在原版同样的条件下
+/// 追加 GitHub 搜索到的、带对应平台安装包的仓库；后台不可用时回退 GitHub 搜索的最佳匹配。
 pub fn keyword_search_page(
     agent: &ureq::Agent,
     query: &str,
@@ -959,8 +1340,32 @@ pub fn keyword_search_page(
     page: usize,
 ) -> Result<(Vec<Repo>, bool), String> {
     let page = page.max(1);
-    match backend_search_page(agent, query, platform, token, page, 24) {
-        Ok((repos, more)) => {
+    match backend_search_page(agent, query, platform, token, page, 20, "relevance") {
+        Ok((mut repos, more)) => {
+            if page == 1 && needs_github_hits(query, &repos, 20) {
+                let q = keyword_query(query);
+                if let Ok((items, _)) = github_search_page(agent, &q, token, None, 1, 30) {
+                    let mut known: std::collections::HashSet<String> =
+                        repos.iter().map(|r| r.full_name.to_ascii_lowercase()).collect();
+                    let mut added = 0usize;
+                    for cand in items {
+                        if added >= 10 {
+                            break;
+                        }
+                        let key = cand.full_name.to_ascii_lowercase();
+                        if key.is_empty() || has_blocked_term(&format!("{} {}", key, cand.description.to_lowercase())) {
+                            continue;
+                        }
+                        if !known.insert(key) {
+                            continue;
+                        }
+                        if release_has_installer(agent, &cand.full_name, platform, token, true) {
+                            repos.push(cand);
+                            added += 1;
+                        }
+                    }
+                }
+            }
             if repos.is_empty() && !more && page == 1 {
                 Err("没有搜到仓库，换个关键词或切换平台试试".into())
             } else {
@@ -969,7 +1374,7 @@ pub fn keyword_search_page(
         }
         Err(_) => {
             let q = keyword_query(query);
-            search_page(agent, &q, token, "stars", page)
+            github_search_page(agent, &q, token, None, page, 24)
         }
     }
 }
@@ -1385,16 +1790,73 @@ pub fn fmt_stars(n: u64) -> String {
 mod tests {
     use super::*;
 
-    /// 关键词搜索的兜底查询串必须整词加引号、包含 fork、且不叠加星标 / topic 门槛
+    /// 关键词搜索的兜底查询串与原版 `buildGithubSearchQuery` 一致：不加引号、包含 fork、不叠星标 / topic 门槛
     #[test]
     fn keyword_query_quotes_phrase_and_keeps_forks() {
         let q = keyword_query("  Wireless-Device-Battery-Monitor-CN ");
         assert_eq!(
             q,
-            "\"Wireless-Device-Battery-Monitor-CN\" in:name,description archived:false fork:true"
+            "Wireless-Device-Battery-Monitor-CN in:name,description archived:false fork:true"
         );
         assert!(!q.contains("stars:"));
         assert!(!q.contains("topic:"));
+    }
+
+    /// 分类匹配与原版 FeedCategory.topicCodes 一致
+    #[test]
+    fn category_matches_topic_codes_like_original() {
+        let codes = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(FeedCategory::All.matches_codes(&[]));
+        assert!(FeedCategory::Privacy.matches_codes(&codes(&["security"])));
+        assert!(FeedCategory::Networking.matches_codes(&codes(&["messaging"])));
+        assert!(FeedCategory::Media.matches_codes(&codes(&["photo"])));
+        assert!(FeedCategory::Reading.matches_codes(&codes(&["notes"])));
+        assert!(FeedCategory::Tools.matches_codes(&codes(&["self-hosted"])));
+        assert!(!FeedCategory::Ai.matches_codes(&codes(&["privacy"])));
+        assert!(!FeedCategory::Social.matches_codes(&[]));
+    }
+
+    /// 实网回归：发现流 / 排行榜顺序必须与原版后台一致（分类只是本地按 topicCodes 筛选，不改变顺序）
+    #[test]
+    #[ignore = "需要联网访问 api.github-store.org"]
+    fn live_feed_and_rank_follow_backend_order() {
+        let ag = agent();
+        let raw = call_json(
+            ag.get(&format!("{}/feed?page=1&limit=20&platform=windows", BACKEND))
+                .set("Accept", "application/json"),
+        )
+        .expect("后台 feed 应返回");
+        let raw_items = raw["items"].as_array().expect("items 数组");
+        let (feed, more) = feed_page(&ag, FeedPlatform::Windows, FeedCategory::All, "", 1).expect("发现流应返回");
+        assert!(!feed.is_empty());
+        assert_eq!(feed[0].full_name, raw_items[0]["fullName"].as_str().unwrap());
+        assert_eq!(more, raw.get("hasMore").and_then(|x| x.as_bool()).unwrap_or(false));
+        let (privacy, _) = feed_page(&ag, FeedPlatform::Windows, FeedCategory::Privacy, "", 1).expect("分类筛选应返回");
+        let expected: Vec<String> = raw_items
+            .iter()
+            .filter(|it| FeedCategory::Privacy.matches_codes(
+                &it.get("topicCodes")
+                    .and_then(|x| x.as_array())
+                    .cloned()
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                    .collect::<Vec<_>>(),
+            ))
+            .filter_map(|it| it.get("fullName").and_then(|x| x.as_str()).map(|s| s.to_string()))
+            .collect();
+        assert_eq!(privacy.iter().map(|r| r.full_name.clone()).collect::<Vec<_>>(), expected);
+
+        let raw_rank = call_json(
+            ag.get(&format!("{}/categories/most-popular/windows", BACKEND))
+                .set("Accept", "application/json"),
+        )
+        .expect("后台榜单应返回");
+        let (rank, _) = rank_page(&ag, RankChart::Popular, FeedPlatform::Windows, "", 1).expect("排行榜应返回");
+        assert!(!rank.is_empty());
+        assert_eq!(rank[0].full_name, raw_rank[0]["fullName"].as_str().unwrap());
+        let (all_rank, _) = rank_page(&ag, RankChart::Trending, FeedPlatform::All, "", 1).expect("全平台榜单应返回");
+        assert!(!all_rank.is_empty());
     }
 
     /// 实网回归：该关键词在 Windows 平台应像原版 Komi Store 一样返回一批仓库并支持翻页

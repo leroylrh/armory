@@ -16,6 +16,14 @@ use winit::platform::android::activity::AndroidApp;
 static SHARED_TEXT: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 /// (JavaVM 指针, Activity jobject 指针)
 static TARGET: OnceLock<(usize, usize)> = OnceLock::new();
+static JNI_TARGET: Mutex<Option<(usize, usize)>> = Mutex::new(None);
+
+/// 普通 Activity（非 NativeActivity）通过 `System.loadLibrary` 加载后注入 JavaVM / Activity 全局引用。
+pub fn set_jni_target(vm: usize, act: usize) {
+    if let Ok(mut g) = JNI_TARGET.lock() {
+        *g = Some((vm, act));
+    }
+}
 /// 已经消费过的 Intent 文本，用于判断是否来了新分享
 static LAST_SEEN: OnceLock<Mutex<String>> = OnceLock::new();
 
@@ -29,6 +37,11 @@ fn last_seen() -> &'static Mutex<String> {
 
 /// 当前 Activity 的 (JavaVM 指针, jobject 指针)，供其他 JNI 模块复用
 pub fn target() -> Option<(usize, usize)> {
+    if let Ok(g) = JNI_TARGET.lock() {
+        if let Some(t) = *g {
+            return Some(t);
+        }
+    }
     TARGET.get().copied()
 }
 

@@ -49,6 +49,16 @@ impl JobStatus {
 #[derive(Clone, Serialize, Deserialize)]
 pub enum Payload {
     Winget { args: Vec<String> },
+    /// 本机软件更新：先用 winget 解析官方安装包信息，再用 YunX 多线程/断点续传下载安装包，
+    /// 校验 SHA256 后静默安装；解析失败、安装器类型不支持或下载失败时自动回退 winget 原生更新。
+    WingetUpdate {
+        winget: String,
+        name: String,
+        threads: usize,
+        mirrors: Vec<String>,
+        auto_mirror: bool,
+        opts: DownloadOpts,
+    },
     Cmd { line: String },
     Env { items: Vec<EnvItem>, only: Option<HashSet<String>> },
     GhDownload {
@@ -109,7 +119,8 @@ impl Payload {
     pub fn is_download(&self) -> bool {
         matches!(
             self,
-            Payload::GhDownload { .. }
+            Payload::WingetUpdate { .. }
+                | Payload::GhDownload { .. }
                 | Payload::UrlDownload { .. }
                 | Payload::YunxDownload { .. }
                 | Payload::HlsDownload { .. }
@@ -117,6 +128,36 @@ impl Payload {
     }
     pub fn is_upload(&self) -> bool {
         matches!(self, Payload::DriveUpload { .. })
+    }
+    pub fn is_app_update(&self) -> bool {
+        matches!(self, Payload::WingetUpdate { .. })
+    }
+    /// 下载任务判重键：直链/YunX/HLS 按保存文件名（写入同一目录同一文件名即视为同一文件），
+    /// GitHub 加速下载在任务内才解析真实资产地址，按仓库 + 资产正则判重。
+    pub fn download_key(&self) -> Option<String> {
+        match self {
+            Payload::UrlDownload { name, .. } => {
+                let n = name.trim().to_lowercase();
+                if n.is_empty() { None } else { Some(format!("url-file:{}", n)) }
+            }
+            Payload::YunxDownload { name, url, .. } => {
+                let n = name.trim().to_lowercase();
+                if !n.is_empty() {
+                    Some(format!("yunx-file:{}", n))
+                } else {
+                    let u = url.trim();
+                    if u.is_empty() { None } else { Some(format!("yunx-url:{}", u)) }
+                }
+            }
+            Payload::HlsDownload { name, .. } => {
+                let n = name.trim().to_lowercase();
+                if n.is_empty() { None } else { Some(format!("hls-file:{}", n)) }
+            }
+            Payload::GhDownload { github, pattern, .. } => {
+                Some(format!("gh:{}|{}", github.trim().to_lowercase(), pattern.trim().to_lowercase()))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -270,6 +311,14 @@ impl Job {
             .lock()
             .ok()
             .and_then(|p| p.as_ref().map(|x| x.is_upload()))
+            .unwrap_or(false)
+    }
+    /// 是否为本机软件更新任务（完成后不再提供「打开」安装包按钮，避免误触重复运行安装器）
+    pub fn is_app_update(&self) -> bool {
+        self.payload
+            .lock()
+            .ok()
+            .and_then(|p| p.as_ref().map(|x| x.is_app_update()))
             .unwrap_or(false)
     }
     /// 上传任务的目标（平台, 目录 id），用于完成后刷新对应网盘目录
@@ -459,6 +508,39 @@ impl Jobs {
     }
 
     pub fn submit(&self, title: impl Into<String>, subtitle: impl Into<String>, payload: Payload, progress: Option<Arc<DlProgress>>) -> Arc<Job> {
+        match self.submit_unique(title, subtitle, payload, progress) {
+            Ok(job) | Err(job) => job,
+        }
+    }
+
+    /// 原子判重入队：若相同下载键已有排队中 / 进行中 / 已暂停的任务，则不新建任务并返回 Err(已存在任务)。
+    /// 已完成 / 失败 / 已取消的任务不拦截，允许用户重新下载。在同一 list 锁内完成检查与入队，连点不会并发漏判。
+    pub fn submit_unique(
+        &self,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        payload: Payload,
+        progress: Option<Arc<DlProgress>>,
+    ) -> Result<Arc<Job>, Arc<Job>> {
+        let dkey = payload.download_key();
+        let mut list = self.list.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(key) = &dkey {
+            for j in list.iter() {
+                let st = j.status();
+                if matches!(st, JobStatus::Queued | JobStatus::Running | JobStatus::Paused) {
+                    let dup = j
+                        .payload
+                        .lock()
+                        .ok()
+                        .and_then(|p| p.as_ref().and_then(Payload::download_key))
+                        .as_deref()
+                        == Some(key.as_str());
+                    if dup {
+                        return Err(j.clone());
+                    }
+                }
+            }
+        }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let job = Arc::new(Job {
             id,
@@ -479,11 +561,12 @@ impl Jobs {
             out_path: Mutex::new(None),
         });
         job.log(format!("任务已创建: {}", job.title));
-        self.list.lock().unwrap().push(job.clone());
+        list.push(job.clone());
+        drop(list);
         self.queue.lock().unwrap().push_back(job.clone());
         self.cv.notify_all();
         self.persist();
-        job
+        Ok(job)
     }
 
     pub fn cancel(&self, job: &Arc<Job>) {
@@ -904,6 +987,9 @@ impl Jobs {
         let payload = job.payload.lock().unwrap().clone();
         let result: Result<String, String> = match payload {
             Some(Payload::Winget { args }) => run_winget(job, &args),
+            Some(Payload::WingetUpdate { winget, name, threads, mirrors, auto_mirror, opts }) => {
+                run_winget_update(job, &winget, &name, threads, &mirrors, auto_mirror, &opts)
+            }
             Some(Payload::Cmd { line }) => run_cmd(job, &line),
             Some(Payload::Env { items, only }) => {
                 let (fixed, logs) = state::apply_env(&items, only.as_ref());
@@ -1073,6 +1159,588 @@ fn run_winget(job: &Arc<Job>, args: &[String]) -> Result<String, String> {
         } else {
             format!("winget 退出码 {}（{}）", code, hint)
         })
+    }
+}
+
+// ----------------------------------------------------------------------------
+// 本机软件更新：YunX 多线程下载 + 静默安装
+// ----------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WingetInstallerMeta {
+    version: String,
+    kind: String,
+    url: String,
+    sha256: String,
+}
+
+#[derive(Default)]
+struct MetaBlock {
+    kind: String,
+    url: String,
+    sha256: String,
+}
+
+/// 解析 `winget show --output-locale en-US` 输出中的版本与安装器元数据。
+/// winget 会按控制台宽度折行（长 URL 可能在任意位置断行，连缩进都没有），
+/// 这里把紧随字段后的非 `Key:` 行视为上一字段的续行拼接。
+fn parse_winget_show(text: &str) -> Option<WingetInstallerMeta> {
+    let clean = strip_ansi(text);
+    let mut version = String::new();
+    let mut blocks: Vec<MetaBlock> = Vec::new();
+    let mut in_installer = false;
+    let mut cur: Option<MetaBlock> = None;
+    let mut field = "";
+    let key_re = regex::Regex::new(r"^\s*([A-Za-z][A-Za-z0-9 /]*):\s*(.*)$").ok()?;
+    for raw in clean.lines() {
+        let line = raw.trim_end_matches('\r');
+        let trimmed = line.trim();
+        if !in_installer {
+            if let Some(v) = trimmed.strip_prefix("Version:") {
+                version = v.trim().to_string();
+            } else if trimmed == "Installer:" {
+                in_installer = true;
+                cur = Some(MetaBlock::default());
+                field = "";
+            }
+            continue;
+        }
+        if trimmed.is_empty() {
+            field = "";
+            continue;
+        }
+        if trimmed == "Installer:" {
+            if let Some(b) = cur.take() {
+                blocks.push(b);
+            }
+            cur = Some(MetaBlock::default());
+            field = "";
+            continue;
+        }
+        if let Some(caps) = key_re.captures(line) {
+            let key = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+            let val = caps.get(2).map(|m| m.as_str().trim()).unwrap_or("");
+            // 同一 Installer 段里若重复出现 Installer Type / Installer Url，视为下一个安装器条目
+            let dup = cur.as_ref().map(|b| match key {
+                "Installer Type" => !b.kind.is_empty(),
+                "Installer Url" => !b.url.is_empty(),
+                _ => false,
+            }).unwrap_or(false);
+            if dup {
+                if let Some(old) = cur.take() {
+                    blocks.push(old);
+                }
+            }
+            let block = cur.get_or_insert_with(MetaBlock::default);
+            match key {
+                "Installer Type" => {
+                    block.kind = val.to_lowercase();
+                    field = "kind";
+                }
+                "Installer Url" => {
+                    block.url = val.to_string();
+                    field = "url";
+                }
+                "Installer SHA256" => {
+                    block.sha256 = val.to_string();
+                    field = "sha256";
+                }
+                _ => field = "",
+            }
+            continue;
+        }
+        if let Some(block) = cur.as_mut() {
+            match field {
+                "url" => block.url.push_str(trimmed),
+                "sha256" => block.sha256.push_str(trimmed),
+                "kind" => block.kind.push_str(trimmed),
+                _ => {}
+            }
+        }
+    }
+    if let Some(b) = cur.take() {
+        blocks.push(b);
+    }
+    let score = |b: &MetaBlock| -> i32 {
+        let mut s = 0;
+        if b.url.starts_with("http://") || b.url.starts_with("https://") {
+            s += 4;
+        }
+        if b.sha256.len() == 64 && b.sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+            s += 4;
+        }
+        if install_kind(&b.kind).is_some() {
+            s += 6;
+        }
+        s
+    };
+    let best = blocks
+        .iter()
+        .filter(|b| !b.url.is_empty() && b.sha256.len() == 64)
+        .max_by_key(|b| score(b))?;
+    Some(WingetInstallerMeta {
+        version,
+        kind: best.kind.trim().to_string(),
+        url: best.url.trim().to_string(),
+        sha256: best.sha256.trim().to_lowercase(),
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InstallKind {
+    Msi,
+    Inno,
+    Nsis,
+    Burn,
+}
+
+fn install_kind(raw: &str) -> Option<InstallKind> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "wix" | "msi" => Some(InstallKind::Msi),
+        "inno" => Some(InstallKind::Inno),
+        "nsis" | "nullsoft" => Some(InstallKind::Nsis),
+        "burn" => Some(InstallKind::Burn),
+        _ => None,
+    }
+}
+
+fn winget_upgrade_args(id: &str) -> Vec<String> {
+    vec![
+        "upgrade".into(),
+        "--id".into(),
+        id.to_string(),
+        "-e".into(),
+        "--accept-package-agreements".into(),
+        "--accept-source-agreements".into(),
+        "--disable-interactivity".into(),
+    ]
+}
+
+/// 带取消能力的子进程输出捕获（winget show 元数据解析用）
+fn run_capture_job(job: &Arc<Job>, program: &str, args: &[String]) -> Result<String, String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW);
+    let mut child = cmd.spawn().map_err(|e| format!("无法启动 {}: {}", program, e))?;
+    let out_t = child.stdout.take().map(|mut r| {
+        thread::spawn(move || {
+            let mut b = Vec::new();
+            let _ = r.read_to_end(&mut b);
+            b
+        })
+    });
+    let err_t = child.stderr.take().map(|mut r| {
+        thread::spawn(move || {
+            let mut b = Vec::new();
+            let _ = r.read_to_end(&mut b);
+            b
+        })
+    });
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if job.cancel.load(Ordering::Relaxed) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("已取消".into());
+                }
+                thread::sleep(Duration::from_millis(60));
+            }
+            Err(e) => return Err(format!("等待 {} 失败: {}", program, e)),
+        }
+    };
+    let mut text = String::new();
+    if let Some(t) = out_t {
+        if let Ok(b) = t.join() {
+            text.push_str(&String::from_utf8_lossy(&b));
+        }
+    }
+    if let Some(t) = err_t {
+        if let Ok(b) = t.join() {
+            let s = String::from_utf8_lossy(&b);
+            if !s.trim().is_empty() {
+                text.push('\n');
+                text.push_str(&s);
+            }
+        }
+    }
+    if !status.success() && text.trim().is_empty() {
+        return Err(format!("{} 退出码 {}", program, status.code().unwrap_or(-1)));
+    }
+    Ok(text)
+}
+
+fn file_sha256(path: &Path) -> Result<String, String> {
+    use std::fs::File;
+    let mut f = File::open(path).map_err(|e| format!("打开文件失败: {}", e))?;
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf).map_err(|e| format!("读取文件失败: {}", e))?;
+        if n == 0 {
+            break;
+        }
+        ctx.update(&buf[..n]);
+    }
+    let d = ctx.finish();
+    Ok(d.as_ref().iter().map(|b| format!("{:02x}", b)).collect())
+}
+
+fn quote_win_arg(a: &str) -> String {
+    if a.is_empty() {
+        return "\"\"".into();
+    }
+    if a.contains(' ') || a.contains('\t') || a.contains('"') {
+        format!("\"{}\"", a.replace('"', "\\\""))
+    } else {
+        a.to_string()
+    }
+}
+
+fn is_user_an_admin() -> bool {
+    #[link(name = "shell32")]
+    extern "system" {
+        fn IsUserAnAdmin() -> i32;
+    }
+    unsafe { IsUserAnAdmin() != 0 }
+}
+
+fn run_elevated(job: &Arc<Job>, exe: &str, params: &str, dir: Option<&Path>) -> Result<i32, String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    fn wide(s: &str) -> Vec<u16> {
+        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    }
+    #[repr(C)]
+    struct ShellExecuteInfoW {
+        cb_size: u32,
+        f_mask: u32,
+        hwnd: *mut core::ffi::c_void,
+        lp_verb: *const u16,
+        lp_file: *const u16,
+        lp_parameters: *const u16,
+        lp_directory: *const u16,
+        n_show: i32,
+        h_inst_app: isize,
+        lp_id_list: *mut core::ffi::c_void,
+        lp_class: *const u16,
+        hkey_class: isize,
+        dw_hot_key: u32,
+        h_icon_or_monitor: isize,
+        h_process: isize,
+    }
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteExW(info: *mut ShellExecuteInfoW) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn WaitForSingleObject(h: isize, ms: u32) -> u32;
+        fn CloseHandle(h: isize) -> i32;
+        fn GetExitCodeProcess(h: isize, code: *mut u32) -> i32;
+        fn TerminateProcess(h: isize, code: u32) -> i32;
+    }
+    let verb = wide("runas");
+    let file_w = wide(exe);
+    let params_w = wide(params);
+    let dir_w = dir.map(|d| wide(&d.to_string_lossy()));
+    let mut info = ShellExecuteInfoW {
+        cb_size: std::mem::size_of::<ShellExecuteInfoW>() as u32,
+        f_mask: 0x0000_0040, // SEE_MASK_NOCLOSEPROCESS
+        hwnd: std::ptr::null_mut(),
+        lp_verb: verb.as_ptr(),
+        lp_file: file_w.as_ptr(),
+        lp_parameters: if params.is_empty() { std::ptr::null() } else { params_w.as_ptr() },
+        lp_directory: dir_w.as_ref().map(|w| w.as_ptr()).unwrap_or(std::ptr::null()),
+        n_show: 0, // SW_HIDE
+        h_inst_app: 0,
+        lp_id_list: std::ptr::null_mut(),
+        lp_class: std::ptr::null(),
+        hkey_class: 0,
+        dw_hot_key: 0,
+        h_icon_or_monitor: 0,
+        h_process: 0,
+    };
+    let ok = unsafe { ShellExecuteExW(&mut info) };
+    if ok == 0 {
+        let e = std::io::Error::last_os_error();
+        if e.raw_os_error() == Some(1223) {
+            return Err("已取消 UAC 提权，更新未执行".into());
+        }
+        return Err(format!("无法以管理员权限启动安装程序: {}", e));
+    }
+    let h = info.h_process;
+    if h == 0 {
+        return Err("安装程序已启动但无法等待其结束".into());
+    }
+    loop {
+        let r = unsafe { WaitForSingleObject(h, 100) };
+        if r == 0 {
+            break;
+        }
+        if job.cancel.load(Ordering::Relaxed) {
+            unsafe {
+                TerminateProcess(h, 1);
+                WaitForSingleObject(h, 3000);
+                CloseHandle(h);
+            }
+            return Err("已取消".into());
+        }
+    }
+    let mut code: u32 = 1;
+    unsafe {
+        GetExitCodeProcess(h, &mut code);
+        CloseHandle(h);
+    }
+    Ok(code as i32)
+}
+
+struct InstallInvocation {
+    exe: String,
+    args: Vec<String>,
+}
+
+fn install_invocation(kind: InstallKind, dest: &Path) -> InstallInvocation {
+    let d = dest.display().to_string();
+    match kind {
+        InstallKind::Msi => InstallInvocation {
+            exe: "msiexec.exe".into(),
+            args: vec!["/i".into(), d, "/qn".into(), "/norestart".into()],
+        },
+        InstallKind::Inno => InstallInvocation {
+            exe: d,
+            args: vec!["/VERYSILENT".into(), "/SUPPRESSMSGBOXES".into(), "/NORESTART".into(), "/SP-".into()],
+        },
+        InstallKind::Nsis => InstallInvocation {
+            exe: d,
+            args: vec!["/S".into()],
+        },
+        InstallKind::Burn => InstallInvocation {
+            exe: d,
+            args: vec!["/quiet".into(), "/norestart".into()],
+        },
+    }
+}
+
+fn install_code_ok(code: i32) -> bool {
+    matches!(code, 0 | 3010 | 1641)
+}
+
+fn install_code_hint(kind: InstallKind, code: i32) -> &'static str {
+    match code {
+        2 | 5 if matches!(kind, InstallKind::Inno | InstallKind::Nsis) => "（用户取消了安装）",
+        1602 | 1223 => "（用户取消了安装）",
+        1603 => "（安装失败，可能缺少管理员权限或安装包不兼容）",
+        1618 => "（另一个安装程序正在运行，请稍后重试）",
+        1925 => "（需要管理员权限）",
+        _ => "",
+    }
+}
+
+fn run_installer(job: &Arc<Job>, dest: &Path, kind: InstallKind) -> Result<i32, String> {
+    let inv = install_invocation(kind, dest);
+    let params_line = inv.args.iter().map(|a| quote_win_arg(a)).collect::<Vec<_>>().join(" ");
+    job.log(format!("执行安装程序: {} {}", inv.exe, params_line));
+    let mut cmd = Command::new(&inv.exe);
+    cmd.args(&inv.args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW);
+    if !matches!(kind, InstallKind::Msi) {
+        if let Some(p) = dest.parent() {
+            cmd.current_dir(p);
+        }
+    }
+    match cmd.spawn() {
+        Ok(mut child) => {
+            if let Some(o) = child.stdout.take() {
+                pump_reader(o, job.clone());
+            }
+            if let Some(e) = child.stderr.take() {
+                pump_reader(e, job.clone());
+            }
+            let code = wait_child(job, &mut child)?;
+            if install_code_ok(code) {
+                return Ok(code);
+            }
+            // MSI 的清单不带 requireAdministrator，非提权进程安装 per-machine 包会返回 1925/1603，需再提权重试
+            if matches!(kind, InstallKind::Msi) && !is_user_an_admin() && matches!(code, 1603 | 1925 | 1625) {
+                job.log(format!("安装程序需要管理员权限（退出码 {}），正在请求 UAC 提权…", code));
+                return run_elevated(job, &inv.exe, &params_line, dest.parent());
+            }
+            Err(format!("安装程序退出码 {}{}", code, install_code_hint(kind, code)))
+        }
+        Err(e) if matches!(e.raw_os_error(), Some(740) | Some(1223)) => {
+            job.log("安装程序需要管理员权限，正在请求 UAC 提权…");
+            run_elevated(job, &inv.exe, &params_line, dest.parent())
+        }
+        Err(e) => Err(format!("无法启动安装程序: {}", e)),
+    }
+}
+
+fn winget_update_fallback(job: &Arc<Job>, winget_id: &str, reason: &str) -> Result<String, String> {
+    job.log(format!("{}，回退到 winget 原生更新", reason));
+    if let Some(p) = &job.progress {
+        p.reset();
+        p.set_msg("正在使用 winget 原生更新…");
+    }
+    run_winget(job, &winget_upgrade_args(winget_id))
+}
+
+fn run_winget_update(
+    job: &Arc<Job>,
+    winget_id: &str,
+    name: &str,
+    threads: usize,
+    mirrors: &[String],
+    auto_mirror: bool,
+    opts: &DownloadOpts,
+) -> Result<String, String> {
+    let agent = download::new_agent();
+    if let Some(p) = &job.progress {
+        p.set_msg("正在解析 winget 安装包信息…");
+    }
+    job.log(format!("更新 {} · winget ID: {}", name, winget_id));
+    let show_args: Vec<String> = vec![
+        "show".into(),
+        "--id".into(),
+        winget_id.to_string(),
+        "-e".into(),
+        "--source".into(),
+        "winget".into(),
+        "--accept-source-agreements".into(),
+        "--disable-interactivity".into(),
+        "--output-locale".into(),
+        "en-US".into(),
+    ];
+    let show_out = match run_capture_job(job, "winget", &show_args) {
+        Ok(s) => s,
+        Err(e) if e == "已取消" => return Err(e),
+        Err(e) => {
+            job.log(format!("winget show 执行失败: {}", e));
+            return winget_update_fallback(job, winget_id, "winget show 执行失败");
+        }
+    };
+    let Some(meta) = parse_winget_show(&show_out) else {
+        job.log("未能从 winget show 解析出安装包地址与 SHA256");
+        return winget_update_fallback(job, winget_id, "无法解析官方安装包信息");
+    };
+    let Some(kind) = install_kind(&meta.kind) else {
+        job.log(format!(
+            "安装器类型 {} 暂不支持自动静默安装",
+            if meta.kind.is_empty() { "unknown" } else { &meta.kind }
+        ));
+        return winget_update_fallback(job, winget_id, "安装器类型不支持静默安装");
+    };
+    let ver = if meta.version.is_empty() { "最新版本".to_string() } else { meta.version.clone() };
+    job.log(format!("最新版本: {} · 安装器类型: {}", ver, meta.kind));
+    let fname = download::file_name_of(&meta.url);
+    let dir = crate::util::download_root().join("Updates");
+    let dest = dir.join(&fname);
+    job.set_out_path(&dest);
+    let prog = job.progress.clone().unwrap_or_else(DlProgress::new);
+    if let Some(p) = &job.progress {
+        p.set_msg("正在检查本地安装包…");
+    }
+    let already = dest.is_file() && file_sha256(&dest).map(|h| h == meta.sha256).unwrap_or(false);
+    let size: u64;
+    if already {
+        size = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+        job.log(format!("本地安装包已存在且 SHA256 校验通过，跳过下载: {}", dest.display()));
+        prog.total.store(size, Ordering::Relaxed);
+        prog.done.store(size, Ordering::Relaxed);
+    } else {
+        let cands = download::candidates_for(&meta.url, mirrors);
+        let ordered = if auto_mirror && cands.len() > 1 {
+            if let Some(p) = &job.progress {
+                p.set_msg("正在并发测速候选通道…");
+            }
+            job.log(format!("共 {} 个候选通道，正在并发测速…", cands.len()));
+            let o = download::order_candidates(&agent, cands);
+            job.log(format!("测速结果（按速度排序）:\n  {}", o.join("\n  ")));
+            o
+        } else {
+            cands
+        };
+        let n_threads = threads.clamp(1, 32);
+        job.log(format!("下载地址: {}", meta.url));
+        job.log(format!(
+            "保存到: {} · {} 线程 · 失败重试 {} 次{}",
+            dest.display(),
+            n_threads,
+            opts.retry_count.min(10),
+            if opts.speed_limit_bps > 0 { format!(" · 限速 {}", fmt_speed(opts.speed_limit_bps as f64)) } else { String::new() }
+        ));
+        if let Some(p) = &job.progress {
+            p.set_msg("正在下载安装包…");
+        }
+        if let Err(e) = crate::yunx::download_resume_opts(&agent, &ordered, &dest, n_threads, &prog, &job.cancel, &[], opts) {
+            if job.cancel.load(Ordering::Relaxed) {
+                return Err(e);
+            }
+            job.log(format!("YunX 多线程下载失败: {}", e));
+            let _ = std::fs::remove_file(&dest);
+            let _ = std::fs::remove_file(meta_path_of(&dest));
+            return winget_update_fallback(job, winget_id, "YunX 多线程下载失败");
+        }
+        if job.cancel.load(Ordering::Relaxed) {
+            return Err("已取消".into());
+        }
+        let el = prog.elapsed().as_secs_f64().max(0.001);
+        size = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+        job.log(format!(
+            "下载完成: {} · 用时 {:.1}s · 平均 {}（分片断点续传）",
+            fmt_bytes(size),
+            el,
+            fmt_speed(size as f64 / el)
+        ));
+        if let Some(p) = &job.progress {
+            p.set_msg("正在校验 SHA256…");
+        }
+        let got = file_sha256(&dest).unwrap_or_default();
+        if got != meta.sha256 {
+            job.log(format!("SHA256 校验失败: 期望 {} · 实际 {}", meta.sha256, if got.is_empty() { "读取失败" } else { &got }));
+            let _ = std::fs::remove_file(&dest);
+            return winget_update_fallback(job, winget_id, "下载文件 SHA256 校验失败");
+        }
+        job.log(format!("SHA256 校验通过: {}", got));
+    }
+
+    if let Some(p) = &job.progress {
+        p.total.store(0, Ordering::Relaxed);
+        p.done.store(0, Ordering::Relaxed);
+        p.set_msg("正在安装更新（如弹出 UAC 请确认）…");
+    }
+    job.log(format!("开始静默安装 {}…", fname));
+    match run_installer(job, &dest, kind) {
+        Ok(code) => {
+            prog.total.store(size, Ordering::Relaxed);
+            prog.done.store(size, Ordering::Relaxed);
+            if matches!(code, 3010 | 1641) {
+                job.log("安装完成，需要重启电脑后生效");
+                Ok(format!("已更新到 {}（需要重启后生效）", ver))
+            } else {
+                job.log("安装完成");
+                Ok(format!("已更新到 {}", ver))
+            }
+        }
+        Err(e) => {
+            prog.total.store(size, Ordering::Relaxed);
+            prog.done.store(size, Ordering::Relaxed);
+            if e == "已取消" || job.cancel.load(Ordering::Relaxed) || job.paused.load(Ordering::Relaxed) {
+                return Err(e);
+            }
+            if e.contains("取消") {
+                return Err(e);
+            }
+            job.log(format!("静默安装失败: {}", e));
+            winget_update_fallback(job, winget_id, "静默安装失败")
+        }
     }
 }
 
@@ -1555,4 +2223,46 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
+    #[test]
+    fn parse_winget_show_supports_wrapped_url_and_sha() {
+        let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let text = format!(
+            "Found Demo App [Demo.App]\nVersion: 1.2.3\nDescription: line one\n  wrapped description\nInstaller:\n  Installer Type: inno\n  Installer Locale: en-US\n  Installer Url: https://github.com/demo/app/releases/download/v1.2.3/Demo-Setup\n-1.2.3.exe\n  Installer SHA256: {}\n  Release Date: 2026-01-01\n",
+            sha
+        );
+        let m = parse_winget_show(&text).expect("parse installer meta");
+        assert_eq!(m.version, "1.2.3");
+        assert_eq!(m.kind, "inno");
+        assert_eq!(m.url, "https://github.com/demo/app/releases/download/v1.2.3/Demo-Setup-1.2.3.exe");
+        assert_eq!(m.sha256, sha);
+    }
+
+    #[test]
+    fn parse_winget_show_prefers_silent_supported_installer() {
+        let sha_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let sha_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let text = format!(
+            "Version: 2.0\nInstaller:\n  Installer Type: exe\n  Installer Url: https://example.com/setup.exe\n  Installer SHA256: {}\nInstaller:\n  Installer Type: wix\n  Installer Url: https://example.com/setup.msi\n  Installer SHA256: {}\n",
+            sha_a, sha_b
+        );
+        let m = parse_winget_show(&text).unwrap();
+        assert_eq!(m.kind, "wix");
+        assert_eq!(m.url, "https://example.com/setup.msi");
+        assert_eq!(m.sha256, sha_b);
+        assert_eq!(install_kind(&m.kind), Some(InstallKind::Msi));
+        assert_eq!(install_kind("exe"), None);
+    }
+
+    #[test]
+    fn winget_update_payload_is_download_job() {
+        let p = Payload::WingetUpdate {
+            winget: "Demo.App".into(),
+            name: "Demo".into(),
+            threads: 8,
+            mirrors: vec![],
+            auto_mirror: false,
+            opts: DownloadOpts::default(),
+        };
+        assert!(p.is_download());
+    }
 }

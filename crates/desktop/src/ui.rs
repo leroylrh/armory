@@ -231,6 +231,24 @@ enum KomiGhFeed {
     Done(Result<(Vec<komi::Repo>, bool), String>),
 }
 
+/// Komi 发现流 / 排行榜列表缓存快照（切页签/平台/分类再切回时恢复列表与滚动位置）
+#[derive(Clone)]
+struct KomiFeedSnap {
+    repos: Vec<komi::Repo>,
+    page: usize,
+    has_more: bool,
+    scroll_y: f32,
+}
+
+/// Komi「我的 · 星标 / 仓库」列表缓存快照
+#[derive(Clone)]
+struct KomiGhSnap {
+    repos: Vec<komi::Repo>,
+    page: usize,
+    has_more: bool,
+    scroll_y: f32,
+}
+
 /// Komi 卡片列表触底自动加载下一页的触发距离：距底部 ≤ 该像素即请求下一页
 const KOMI_AUTOLOAD_GAP: f32 = 240.0;
 
@@ -403,6 +421,12 @@ pub struct App {
     link_cache: std::collections::HashMap<String, state::LinkInfo>,
     /// 正在后台查询的键
     link_pending: HashSet<String>,
+    /// 手动「重新查找主页 / GitHub」结果通道与状态（按条目 id 跟踪，绕过旧缓存）
+    relink_tx: Sender<(String, Result<state::LinkInfo, String>)>,
+    relink_rx: Receiver<(String, Result<state::LinkInfo, String>)>,
+    relink_pending: HashSet<String>,
+    relink_form_entry: Option<String>,
+    relink_form_msg: Option<String>,
 
     jobs: Arc<Jobs>,
     jobs_open: bool,
@@ -483,6 +507,17 @@ pub struct App {
     komi_gh_page: [usize; 2],
     komi_gh_more_busy: [bool; 2],
     komi_gh_gen: [u64; 2],
+    /// 星标/仓库触底自动加载：上次触发偏移锁定与失败重试标记
+    komi_gh_auto_more_y: [Option<f32>; 2],
+    komi_gh_more_failed: [bool; 2],
+    /// Komi 子页签/平台/分类切换时的列表缓存与滚动位置保存/恢复
+    komi_feed_cache: std::collections::HashMap<KomiKey, KomiFeedSnap>,
+    komi_gh_cache: [Option<KomiGhSnap>; 2],
+    komi_scroll_y: f32,
+    komi_scroll_restore: Option<f32>,
+    /// Komi 详情 Release / README 缓存（key 为小写 full_name；只缓存成功结果，重开先秒显再后台刷新）
+    komi_rel_cache: std::collections::HashMap<String, Vec<komi::Release>>,
+    komi_readme_cache: std::collections::HashMap<String, String>,
     /// 仅用于截图验证触底自动加载：强制把列表滚到底，直到加载到该页（0 = 关闭）
     komi_demo_bottom: usize,
     komi_tr_rx: Option<Receiver<(String, String, Result<String, String>)>>,
@@ -1115,6 +1150,7 @@ impl App {
         let jobs = Jobs::with_store(settings.concurrency, rescan_flag.clone(), dir.join("jobs.json"));
         let (scan_tx, scan_rx) = channel();
         let (link_tx, link_rx) = channel();
+        let (relink_tx, relink_rx) = channel();
         let link_cache: std::collections::HashMap<String, state::LinkInfo> =
             std::fs::read_to_string(dir.join("link_cache.json"))
                 .ok()
@@ -1206,6 +1242,11 @@ impl App {
             link_rx,
             link_cache,
             link_pending: HashSet::new(),
+            relink_tx,
+            relink_rx,
+            relink_pending: HashSet::new(),
+            relink_form_entry: None,
+            relink_form_msg: None,
             jobs,
             jobs_open: false,
             last_jobs_save: Instant::now(),
@@ -1255,6 +1296,14 @@ impl App {
             komi_gh_page: [0, 0],
             komi_gh_more_busy: [false, false],
             komi_gh_gen: [0, 0],
+            komi_gh_auto_more_y: [None, None],
+            komi_gh_more_failed: [false, false],
+            komi_feed_cache: std::collections::HashMap::new(),
+            komi_gh_cache: [None, None],
+            komi_scroll_y: 0.0,
+            komi_scroll_restore: None,
+            komi_rel_cache: std::collections::HashMap::new(),
+            komi_readme_cache: std::collections::HashMap::new(),
             komi_demo_bottom: 0,
             komi_tr_rx: None,
             komi_tr_busy: HashSet::new(),
@@ -2201,23 +2250,31 @@ impl App {
         format!("name:{}", n)
     }
 
-    /// 把链接信息写到对应键的自动发现条目上（只在条目还没有任何链接时补，不覆盖用户填写的内容）
+    /// 把链接信息写到对应键的自动发现条目上（只补缺失的槽位，不覆盖已有主页或用户填写的内容）
     fn apply_link_to_entries(&mut self, key: &str, info: &state::LinkInfo) -> bool {
         let mut changed = false;
         for e in self.custom.entries.iter_mut() {
-            if !e.auto || !(e.download.is_empty() && e.github.is_empty()) {
+            if !e.auto {
+                continue;
+            }
+            let need_home = e.download.trim().is_empty();
+            let need_gh = e.github.trim().is_empty();
+            if !(need_home || need_gh) {
                 continue;
             }
             if Self::link_cache_key(e) != key {
                 continue;
             }
             let mut hit = false;
-            if !info.homepage.is_empty() {
-                e.download = info.homepage.clone();
-                hit = true;
+            if need_home {
+                let hp = if !info.homepage.trim().is_empty() { info.homepage.trim() } else { info.github.trim() };
+                if !hp.is_empty() {
+                    e.download = hp.to_string();
+                    hit = true;
+                }
             }
-            if !info.github.is_empty() {
-                e.github = info.github.clone();
+            if need_gh && !info.github.trim().is_empty() {
+                e.github = info.github.trim().to_string();
                 hit = true;
             }
             changed |= hit;
@@ -2249,7 +2306,7 @@ impl App {
         // 2) 收集待查询条目（每个键只查一次）
         let mut jobs: Vec<(String, String, String)> = Vec::new();
         for e in &self.custom.entries {
-            if !e.auto || !(e.download.is_empty() && e.github.is_empty()) {
+            if !e.auto || (!e.download.trim().is_empty() && !e.github.trim().is_empty()) {
                 continue;
             }
             let key = Self::link_cache_key(e);
@@ -2292,6 +2349,43 @@ impl App {
         }
     }
 
+    /// 手动重新查找单个应用的主页 / GitHub 链接：不受旧缓存与「必须两个都空」限制，只补缺失槽位。
+    /// from_form = true 表示从编辑弹窗触发（同步把查到的链接填回弹窗空输入框并显示行内结果）。
+    fn start_rediscover_links(&mut self, ctx: &egui::Context, e: &Entry, from_form: bool) {
+        if self.relink_pending.contains(&e.id) {
+            return;
+        }
+        self.relink_pending.insert(e.id.clone());
+        if from_form {
+            self.relink_form_entry = Some(e.id.clone());
+            self.relink_form_msg = Some("正在查找主页 / GitHub 链接…".into());
+        }
+        self.toast_visible(format!("正在查找「{}」的主页 / GitHub 链接…", e.name), ToastKind::Info);
+        let id = e.id.clone();
+        let name = e.name.clone();
+        let winget = e.winget.trim().to_string();
+        let token = self.settings.github_token.trim().to_string();
+        let tx = self.relink_tx.clone();
+        let rctx = ctx.clone();
+        std::thread::spawn(move || {
+            let agent = ureq::AgentBuilder::new()
+                .timeout_connect(std::time::Duration::from_secs(6))
+                .timeout_read(std::time::Duration::from_secs(10))
+                .timeout(std::time::Duration::from_secs(15))
+                .user_agent("Armory-LinkLookup/1.0")
+                .build();
+            let meta = if winget.is_empty() { state::WingetMeta::default() } else { state::winget_meta(&winget) };
+            let info = state::infer_links(&agent, &name, &winget, &meta, &token);
+            let res = if info.checked {
+                Ok(info)
+            } else {
+                Err("GitHub 查询限流或网络失败，请稍后重试".to_string())
+            };
+            let _ = tx.send((id, res));
+            rctx.request_repaint();
+        });
+    }
+
     fn save_custom(&self) {
         let p = util::appdata_dir().join("custom.json");
         if let Ok(s) = serde_json::to_string_pretty(&self.custom) {
@@ -2321,7 +2415,15 @@ impl App {
         if matches!(kind, ToastKind::Ok | ToastKind::Info) {
             return;
         }
-        let text = text.into();
+        self.push_toast(text.into(), kind);
+    }
+
+    /// 用户主动点击操作（如手动重查主页/GitHub）的结果提示：成功/无变化也明确展示，不受静默过滤影响
+    fn toast_visible(&mut self, text: impl Into<String>, kind: ToastKind) {
+        self.push_toast(text.into(), kind);
+    }
+
+    fn push_toast(&mut self, text: String, kind: ToastKind) {
         // 同样内容的提示不重复堆叠：刷新已有那一条的计时与类型，并移到最新位置
         if let Some(pos) = self.toasts.iter().position(|t| t.text == text) {
             let mut t = self.toasts.remove(pos);
@@ -2379,6 +2481,28 @@ impl App {
         self.submit_winget_job(title, args);
     }
 
+    /// 本机软件更新：先用 winget 解析官方安装包信息，再走 YunX 多线程分片/断点续传下载并校验安装；
+    /// 安装器类型不支持或下载失败时任务内部会自动回退到 winget 原生更新
+    fn submit_update(&mut self, name: &str, winget_id: &str) {
+        let prog = DlProgress::new();
+        let mirrors = self.settings.active_mirrors();
+        let threads = self.settings.threads;
+        self.jobs.submit(
+            format!("更新 {}", name),
+            format!("YunX 多线程下载 · {} 线程 · {} 个镜像", threads, mirrors.len()),
+            Payload::WingetUpdate {
+                winget: winget_id.to_string(),
+                name: name.to_string(),
+                threads,
+                mirrors,
+                auto_mirror: self.settings.auto_mirror,
+                opts: self.settings.download_opts(),
+            },
+            Some(prog),
+        );
+        self.jobs_open = true;
+    }
+
     /// 卸载：
 /// - 默认（`task_uninstall = false`）交给 Windows 系统：用 ShellExecuteEx 调起注册表 UninstallString
 ///   （或安装目录里的卸载程序），找不到系统卸载入口时打开 Windows「安装的应用」页面；
@@ -2427,7 +2551,7 @@ impl App {
     fn submit_gh(&mut self, e: &Entry) {
         let prog = DlProgress::new();
         let mirrors = self.settings.active_mirrors();
-        self.jobs.submit(
+        let res = self.jobs.submit_unique(
             format!("下载 {}", e.name),
             format!("GitHub 多线程下载 · {} 线程 · {} 个镜像", self.settings.threads, mirrors.len()),
             Payload::GhDownload {
@@ -2440,7 +2564,11 @@ impl App {
             },
             Some(prog),
         );
-        self.jobs_open = true;
+        if res.is_ok() {
+            self.jobs_open = true;
+        } else {
+            self.toast(format!("该文件已在下载任务中，未重复添加：{}", e.name), ToastKind::Warn);
+        }
     }
 
     /// 后台查询 Gitee 最新 Release / 标签（不阻塞 UI，完成后自动重绘）
@@ -2469,7 +2597,7 @@ impl App {
     /// 用多线程分块下载器下载自更新安装包；完成后任务队列会自动启动安装程序
     fn submit_url_download(&mut self, url: &str, name: &str, version: &str) {
         let prog = DlProgress::new();
-        self.jobs.submit(
+        let res = self.jobs.submit_unique(
             format!("更新 藏器 v{}", version),
             format!("Gitee Release 多线程下载 · {} 线程 · {}", self.settings.threads, name),
             Payload::UrlDownload {
@@ -2483,7 +2611,11 @@ impl App {
             },
             Some(prog),
         );
-        self.jobs_open = true;
+        if res.is_ok() {
+            self.jobs_open = true;
+        } else {
+            self.toast(format!("该文件已在下载任务中，未重复添加：{}", name), ToastKind::Warn);
+        }
     }
 
     // ------------------------------------------------------------------ Komi Store（内嵌）
@@ -2507,7 +2639,9 @@ impl App {
         }
         let kw = if tab == KOMI_TAB_RANK { String::new() } else { query.trim().to_string() };
         let plat = self.komi_platform;
-        let (q, sort, key) = self.komi_query_parts(tab, query);
+        let cat = self.komi_category;
+        let chart = self.komi_rank;
+        let key = self.komi_query_parts(tab, query).2;
         self.komi_key = key.clone();
         self.komi_feed = KomiFeed::Loading;
         self.komi_page = 1;
@@ -2519,10 +2653,13 @@ impl App {
         let ui = ctx.clone();
         std::thread::spawn(move || {
             let ag = komi::agent();
-            // 发现流带关键词：走原版 Komi Store 的搜索链路（后台索引优先 + GitHub 整词兜底）
-            let res = if kw.is_empty() {
-                komi::search_page(&ag, &q, &token, sort, 1)
+            let res = if tab == KOMI_TAB_RANK {
+                komi::rank_page(&ag, chart, plat, &token, 1)
+            } else if kw.is_empty() {
+                // 发现流：走原版 Komi Store 后台 /feed（顺序与原版一致），分类按 topicCodes 本地筛选
+                komi::feed_page(&ag, plat, cat, &token, 1)
             } else {
+                // 关键词搜索：原版后台索引（relevance + 每页 20）优先，命中不足时追加 GitHub 兜底
                 komi::keyword_search_page(&ag, &kw, plat, &token, 1)
             };
             let _ = tx.send(KomiRes::Feed { key, res });
@@ -2531,6 +2668,80 @@ impl App {
     }
 
     /// 卡片列表：加载下一页并追加到当前列表
+    /// 切子页签 / 平台 / 分类前保存当前列表内容与滚动位置到缓存
+    fn save_komi_list_snapshot(&mut self) {
+        if komi_is_feed_tab(self.komi_tab) {
+            if let KomiFeed::Done(Ok(list)) = &self.komi_feed {
+                if !list.is_empty() {
+                    if self.komi_feed_cache.len() > 40 {
+                        self.komi_feed_cache.clear();
+                    }
+                    self.komi_feed_cache.insert(
+                        self.komi_key.clone(),
+                        KomiFeedSnap {
+                            repos: list.clone(),
+                            page: self.komi_page.max(1),
+                            has_more: self.komi_has_more,
+                            scroll_y: self.komi_scroll_y,
+                        },
+                    );
+                }
+            }
+        }
+        if let Some(idx) = komi_gh_idx(self.komi_tab) {
+            if let KomiGhFeed::Done(Ok((list, has_more))) = &self.komi_gh_feed[idx] {
+                self.komi_gh_cache[idx] = Some(KomiGhSnap {
+                    repos: list.clone(),
+                    page: self.komi_gh_page[idx].max(1),
+                    has_more: *has_more,
+                    scroll_y: self.komi_scroll_y,
+                });
+            }
+        }
+    }
+
+    /// 切到发现 / 排行榜页签：命中缓存则恢复列表和滚动位置（不重新联网白屏），未命中走原拉取流程
+    fn komi_restore_feed_or_fetch(&mut self, ctx: &egui::Context, tab: usize, q: String) {
+        let key = self.komi_query_parts(tab, q.clone()).2;
+        self.komi_key = key.clone();
+        if let Some(snap) = self.komi_feed_cache.get(&key).cloned() {
+            self.komi_feed = KomiFeed::Done(Ok(snap.repos));
+            self.komi_page = snap.page;
+            self.komi_has_more = snap.has_more;
+            self.komi_more_loading = false;
+            self.komi_auto_more_y = None;
+            self.komi_list_scroll_top = false;
+            self.komi_scroll_restore = Some(snap.scroll_y);
+        } else {
+            self.komi_list_scroll_top = true;
+            self.komi_scroll_restore = None;
+            self.komi_fetch(ctx, tab, q);
+        }
+    }
+
+    /// 切到星标 / 仓库页签：命中缓存则恢复列表与滚动位置（不重新请求第 1 页），否则按原流程拉取
+    fn komi_restore_gh_or_fetch(&mut self, ctx: &egui::Context, tab: usize) {
+        let Some(idx) = komi_gh_idx(tab) else { return };
+        let has_token = !self.settings.github_token.trim().is_empty();
+        if has_token {
+            if let Some(snap) = self.komi_gh_cache[idx].clone() {
+                // 递增 gen，丢弃切走期间尚未回来的旧分页回包，避免污染恢复后的列表
+                self.komi_gh_gen[idx] = self.komi_gh_gen[idx].wrapping_add(1);
+                self.komi_gh_feed[idx] = KomiGhFeed::Done(Ok((snap.repos, snap.has_more)));
+                self.komi_gh_page[idx] = snap.page;
+                self.komi_gh_more_busy[idx] = false;
+                self.komi_gh_auto_more_y[idx] = None;
+                self.komi_gh_more_failed[idx] = false;
+                self.komi_list_scroll_top = false;
+                self.komi_scroll_restore = Some(snap.scroll_y);
+                return;
+            }
+        }
+        self.komi_list_scroll_top = true;
+        self.komi_scroll_restore = None;
+        self.komi_gh_fetch(ctx, tab);
+    }
+
     fn komi_fetch_more(&mut self, ctx: &egui::Context) {
         if !komi_is_feed_tab(self.komi_tab) || self.komi_more_loading || !self.komi_has_more {
             return;
@@ -2538,7 +2749,9 @@ impl App {
         let (tab, query) = (self.komi_tab, self.komi_query.clone());
         let kw = if tab == KOMI_TAB_RANK { String::new() } else { query.trim().to_string() };
         let plat = self.komi_platform;
-        let (q, sort, key) = self.komi_query_parts(tab, query);
+        let cat = self.komi_category;
+        let chart = self.komi_rank;
+        let key = self.komi_query_parts(tab, query).2;
         let page = self.komi_page + 1;
         self.komi_more_loading = true;
         let tx = self.komi_res_tx.clone();
@@ -2546,8 +2759,10 @@ impl App {
         let ui = ctx.clone();
         std::thread::spawn(move || {
             let ag = komi::agent();
-            let res = if kw.is_empty() {
-                komi::search_page(&ag, &q, &token, sort, page)
+            let res = if tab == KOMI_TAB_RANK {
+                komi::rank_page(&ag, chart, plat, &token, page)
+            } else if kw.is_empty() {
+                komi::feed_page(&ag, plat, cat, &token, page)
             } else {
                 komi::keyword_search_page(&ag, &kw, plat, &token, page)
             };
@@ -2564,6 +2779,8 @@ impl App {
         let gen = self.komi_gh_gen[idx];
         self.komi_gh_page[idx] = 0;
         self.komi_gh_more_busy[idx] = false;
+        self.komi_gh_auto_more_y[idx] = None;
+        self.komi_gh_more_failed[idx] = false;
         if token.is_empty() {
             self.komi_gh_feed[idx] = KomiGhFeed::NotLoggedIn;
             self.toast(
@@ -2604,6 +2821,7 @@ impl App {
         let page = self.komi_gh_page[idx] + 1;
         let gen = self.komi_gh_gen[idx];
         self.komi_gh_more_busy[idx] = true;
+        self.komi_gh_more_failed[idx] = false;
         let tx = self.komi_res_tx.clone();
         let ui = ctx.clone();
         std::thread::spawn(move || {
@@ -2690,7 +2908,7 @@ impl App {
             mirrors.len(),
             if download_only { " · 仅下载" } else { "" }
         );
-        let job = self.jobs.submit(
+        let job = match self.jobs.submit_unique(
             title,
             sub,
             Payload::UrlDownload {
@@ -2703,7 +2921,13 @@ impl App {
                 opts: self.settings.download_opts(),
             },
             Some(prog),
-        );
+        ) {
+            Ok(j) => j,
+            Err(_) => {
+                self.toast(format!("该文件已在下载任务中，未重复添加：{}", asset.name), ToastKind::Warn);
+                return;
+            }
+        };
         if !download_only {
             self.komi_pending.push((
                 job.id,
@@ -2727,12 +2951,20 @@ impl App {
     }
 
     /// 进入 Komi Store 详情页（整页，不是弹窗）并后台加载最新 Release（资产列表 / 更新说明）
+    /// 已有缓存时立即展示缓存内容（不转圈白屏），同时在后台静默拉最新数据刷新
     fn komi_open_detail(&mut self, ctx: &egui::Context, repo: komi::Repo) {
         self.komi_plat = komi::current_platform();
         self.komi_rel_idx = 0;
-        self.komi_readme = None;
+        let ck = repo.full_name.trim().to_lowercase();
+        let cached_rel = self.komi_rel_cache.get(&ck).cloned();
+        let cached_rd = self.komi_readme_cache.get(&ck).cloned();
+        self.komi_readme = cached_rd.map(Ok);
         self.komi_detail_scroll_top = true;
-        self.komi_detail = Some((repo.clone(), KomiDetailState::Loading));
+        let init_state = match cached_rel {
+            Some(r) => KomiDetailState::Done(Ok(r)),
+            None => KomiDetailState::Loading,
+        };
+        self.komi_detail = Some((repo.clone(), init_state));
         let tx = self.komi_res_tx.clone();
         let token = self.settings.github_token.clone();
         let full = repo.full_name.clone();
@@ -3101,22 +3333,27 @@ impl App {
     }
 
     fn yunx_submit_download(&mut self, name: &str, url: &str) {
-        self.yunx_submit_with_headers(name, url, Vec::new());
+        let _ = self.yunx_submit_with_headers(name, url, Vec::new());
     }
 
-    fn yunx_submit_with_headers(&mut self, name: &str, url: &str, headers: Vec<(String, String)>) {
-        self.yunx_submit_with_headers_ex(name, url, headers, true);
+    fn yunx_submit_with_headers(&mut self, name: &str, url: &str, headers: Vec<(String, String)>) -> bool {
+        let added = self.yunx_submit_with_headers_ex(name, url, headers, true);
+        if !added && !url.trim().is_empty() {
+            self.toast("该文件已在下载任务中，未重复添加", ToastKind::Warn);
+        }
+        added
     }
 
-    fn yunx_submit_with_headers_ex(&mut self, name: &str, url: &str, headers: Vec<(String, String)>, auto_open: bool) {
+    /// 提交 YunX 下载；返回 true 表示实际新建了任务，false 表示地址为空或同文件任务已在队列中（不弹重复提示，由调用方汇总）
+    fn yunx_submit_with_headers_ex(&mut self, name: &str, url: &str, headers: Vec<(String, String)>, auto_open: bool) -> bool {
         if url.trim().is_empty() {
             self.toast("没有可下载的地址", ToastKind::Warn);
-            return;
+            return false;
         }
         let prog = DlProgress::new();
         let mirrors = self.settings.active_mirrors();
         let fname = if name.trim().is_empty() { download::file_name_of(url) } else { name.trim().to_string() };
-        self.jobs.submit(
+        let res = self.jobs.submit_unique(
             format!("YunX 下载 {}", fname),
             format!("分片并发 + 断点续传 · {} 线程 · {} 个镜像", self.settings.threads, mirrors.len()),
             Payload::YunxDownload {
@@ -3131,15 +3368,24 @@ impl App {
             },
             Some(prog),
         );
-        self.jobs_open = true;
+        if res.is_ok() {
+            self.jobs_open = true;
+            true
+        } else {
+            false
+        }
     }
 
-    fn yunx_submit_spec(&mut self, name: &str, spec: &drive::DlSpec) {
-        self.yunx_submit_with_headers_ex(name, &spec.url, spec.headers.clone(), true);
+    fn yunx_submit_spec(&mut self, name: &str, spec: &drive::DlSpec) -> bool {
+        let added = self.yunx_submit_with_headers_ex(name, &spec.url, spec.headers.clone(), true);
+        if !added {
+            self.toast(format!("该文件已在下载任务中，未重复添加：{}", name.trim()), ToastKind::Warn);
+        }
+        added
     }
 
-    fn yunx_submit_spec_quiet(&mut self, name: &str, spec: &drive::DlSpec) {
-        self.yunx_submit_with_headers_ex(name, &spec.url, spec.headers.clone(), false);
+    fn yunx_submit_spec_quiet(&mut self, name: &str, spec: &drive::DlSpec) -> bool {
+        self.yunx_submit_with_headers_ex(name, &spec.url, spec.headers.clone(), false)
     }
 
     /// 提交一个视频平台解析出的媒体（普通直链走多线程分片，HLS 走分片合并）
@@ -3155,7 +3401,7 @@ impl App {
             } else {
                 m.file_name.clone()
             };
-            self.jobs.submit(
+            let res = self.jobs.submit_unique(
                 format!("YunX 视频 {}", fname),
                 format!("HLS 分片合并 · {}", m.quality),
                 Payload::HlsDownload {
@@ -3166,13 +3412,17 @@ impl App {
                 },
                 Some(prog),
             );
-            self.jobs_open = true;
+            if res.is_ok() {
+                self.jobs_open = true;
+            } else {
+                self.toast(format!("该文件已在下载任务中，未重复添加：{}", m.file_name), ToastKind::Warn);
+            }
             return;
         }
         let title = format!("YunX 视频 {}", m.file_name);
         let prog = DlProgress::new();
         let mirrors = self.settings.active_mirrors();
-        self.jobs.submit(
+        let res = self.jobs.submit_unique(
             title,
             format!("视频解析下载 · {}", m.quality),
             Payload::YunxDownload {
@@ -3187,7 +3437,11 @@ impl App {
             },
             Some(prog),
         );
-        self.jobs_open = true;
+        if res.is_ok() {
+            self.jobs_open = true;
+        } else {
+            self.toast(format!("该文件已在下载任务中，未重复添加：{}", m.file_name), ToastKind::Warn);
+        }
     }
 
     fn yunx_leave_drive(&mut self) {
@@ -4328,37 +4582,48 @@ impl App {
             self.cat = c;
         }
         if let Some(i) = new_komi_tab {
+            let changed = i != self.komi_tab;
+            let had_detail = self.komi_detail.is_some();
+            if changed {
+                self.save_komi_list_snapshot();
+            }
             self.komi_detail = None;
             self.komi_tab = i;
-            if komi_is_feed_tab(i) {
-                self.komi_list_scroll_top = true;
-                let q = if i == 0 { self.komi_query.clone() } else { String::new() };
-                self.komi_fetch(ctx, i, q);
-            } else if komi_gh_idx(i).is_some() {
-                self.komi_list_scroll_top = true;
-                self.komi_gh_fetch(ctx, i);
+            if changed {
+                if komi_is_feed_tab(i) {
+                    let q = if i == 0 { self.komi_query.clone() } else { String::new() };
+                    self.komi_restore_feed_or_fetch(ctx, i, q);
+                } else if komi_gh_idx(i).is_some() {
+                    self.komi_restore_gh_or_fetch(ctx, i);
+                } else {
+                    self.komi_list_scroll_top = false;
+                    self.komi_scroll_restore = Some(0.0);
+                }
+            } else if had_detail {
+                self.komi_list_scroll_top = false;
+                self.komi_scroll_restore = Some(self.komi_scroll_y);
             }
         }
         if let Some(p) = new_komi_platform {
+            self.save_komi_list_snapshot();
             self.komi_detail = None;
             self.komi_platform = p;
-            self.komi_list_scroll_top = true;
             if self.komi_tab == KOMI_TAB_RANK {
-                // 排行榜上切换平台：留在排行榜，按新平台重新拉榜单
-                self.komi_fetch(ctx, KOMI_TAB_RANK, String::new());
+                // 排行榜上切换平台：留在排行榜，按新平台重新拉榜单（命中该平台缓存则直接恢复）
+                self.komi_restore_feed_or_fetch(ctx, KOMI_TAB_RANK, String::new());
             } else {
                 self.komi_tab = 0;
                 let q = self.komi_query.clone();
-                self.komi_fetch(ctx, 0, q);
+                self.komi_restore_feed_or_fetch(ctx, 0, q);
             }
         }
         if let Some(c) = new_komi_category {
+            self.save_komi_list_snapshot();
             self.komi_detail = None;
             self.komi_tab = 0;
-            self.komi_list_scroll_top = true;
             self.komi_category = c;
             let q = self.komi_query.clone();
-            self.komi_fetch(ctx, 0, q);
+            self.komi_restore_feed_or_fetch(ctx, 0, q);
         }
         if let Some(t) = new_yunx_tab {
             self.yunx_tab = t;
@@ -4514,8 +4779,11 @@ impl App {
                                     );
                                     if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                                         // 搜索走「发现」流（在 已安装 / 收藏 / 排行榜 页签里回车同样跳到发现）
+                                        self.save_komi_list_snapshot();
+                                        self.komi_detail = None;
                                         self.komi_tab = 0;
                                         self.komi_list_scroll_top = true;
+                                        self.komi_scroll_restore = None;
                                         let q = self.komi_query.clone();
                                         self.komi_fetch(ctx, 0, q);
                                     }
@@ -4569,7 +4837,7 @@ impl App {
             .collect();
         for e in list {
             if !e.winget.is_empty() {
-                self.submit_winget(format!("更新 {}", e.name), winget_args("upgrade", &e.winget, false));
+                self.submit_update(&e.name, &e.winget);
                 k += 1;
             }
         }
@@ -4696,7 +4964,12 @@ impl App {
         let mut gh_primary = false;
         if updatable {
             if !e.winget.is_empty() {
-                acts.push(("更新".into(), Btn::Primary, 0, None));
+                acts.push((
+                    "更新".into(),
+                    Btn::Primary,
+                    0,
+                    Some(format!("YunX 多线程下载安装包（{} 线程）并静默更新，失败自动回退 winget", self.settings.threads)),
+                ));
             } else if !e.github.is_empty() && !e.gh_asset.is_empty() {
                 acts.push(("多线程下载".into(), Btn::Primary, 3, None));
                 gh_primary = true;
@@ -4733,12 +5006,26 @@ impl App {
             };
             acts.push(("加速下载".into(), Btn::Ghost, 3, Some(tip)));
         }
-        if !e.download.is_empty() || !e.github.is_empty() {
-            acts.push(("主页 ↗".into(), Btn::Ghost, 8, None));
+        // 主页就是 GitHub（或与 GitHub 链接相同）时不重复显示「主页」按钮，只保留一个 GitHub 入口
+        let home_trim = e.download.trim();
+        let gh_trim = e.github.trim();
+        let norm_u = |s: &str| s.trim().trim_end_matches('/').to_lowercase();
+        let home_on_gh = home_trim.to_lowercase().contains("github.com/");
+        let same_as_gh = !home_trim.is_empty() && !gh_trim.is_empty() && norm_u(home_trim) == norm_u(gh_trim);
+        let hide_home = home_on_gh || same_as_gh;
+        let gh_btn_url = if !gh_trim.is_empty() {
+            gh_trim.to_string()
+        } else if home_on_gh {
+            home_trim.to_string()
+        } else {
+            String::new()
+        };
+        if !home_trim.is_empty() && !hide_home {
+            acts.push(("主页 ↗".into(), Btn::Ghost, 8, Some(home_trim.to_string())));
         }
-        // 自动发现条目：主页和 GitHub 仓库分别给出按钮，两个链接都能直接点开
-        if e.auto && !e.download.is_empty() && !e.github.is_empty() {
-            acts.push(("GitHub ↗".into(), Btn::Ghost, 12, Some(e.github.clone())));
+        // 自动发现条目（或主页被去重收起时）：给出 GitHub 仓库入口按钮，直接点开仓库
+        if !gh_btn_url.is_empty() && (e.auto || hide_home || home_trim.is_empty()) {
+            acts.push(("GitHub ↗".into(), Btn::Ghost, 12, Some(gh_btn_url)));
         }
         if has_env {
             acts.push(("环境变量".into(), Btn::Ghost, 6, None));
@@ -5022,7 +5309,7 @@ impl App {
                     Some(0) => {
                         let name = e.name.clone();
                         let id = e.winget.clone();
-                        self.submit_winget(format!("更新 {}", name), winget_args("upgrade", &id, false));
+                        self.submit_update(&name, &id);
                     }
                     Some(1) => {
                         let name = e.name.clone();
@@ -5043,7 +5330,9 @@ impl App {
                         }
                     }
                     Some(12) => {
-                        if !e.github.is_empty() {
+                        if let Some(u) = acts.iter().find(|a| a.2 == 12).and_then(|a| a.3.clone()) {
+                            util::open_url(&u);
+                        } else if !e.github.is_empty() {
                             util::open_url(&e.github);
                         }
                     }
@@ -5109,6 +5398,17 @@ impl App {
                 egui::StrokeKind::Inside,
             );
         }
+        // 右键菜单：不占用底部单行按钮位置，提供单应用重新查找缺失的主页 / GitHub
+        let mut card_resp = card_frame.response;
+        card_resp.context_menu(|ui| {
+            ui.set_min_width(180.0);
+            let busy = self.relink_pending.contains(&e.id);
+            let label = if busy { "正在查找主页 / GitHub…" } else { "重新查找主页 / GitHub" };
+            if ui.add_enabled(!busy, egui::Button::new(label)).clicked() {
+                ui.close_menu();
+                self.start_rediscover_links(ui.ctx(), e, false);
+            }
+        });
     }
 
 // ------------------------------------------------------------------ Komi Store（内嵌）
@@ -5127,9 +5427,9 @@ impl App {
         });
         if let Some(c) = pick {
             if self.komi_rank != c {
+                self.save_komi_list_snapshot();
                 self.komi_rank = c;
-                self.komi_list_scroll_top = true;
-                self.komi_fetch(ctx, KOMI_TAB_RANK, String::new());
+                self.komi_restore_feed_or_fetch(ctx, KOMI_TAB_RANK, String::new());
             }
         }
     }
@@ -5160,7 +5460,10 @@ impl App {
             ui.add_space(8.0);
         }
         let mut sa = ScrollArea::vertical().auto_shrink([false; 2]).id_salt("komi_scroll");
-        if self.komi_list_scroll_top {
+        if let Some(y) = self.komi_scroll_restore.take() {
+            sa = sa.vertical_scroll_offset(y);
+            self.komi_list_scroll_top = false;
+        } else if self.komi_list_scroll_top {
             sa = sa.vertical_scroll_offset(self.demo_scroll);
             self.komi_list_scroll_top = false;
         }
@@ -5320,6 +5623,7 @@ impl App {
             }
         });
 
+        self.komi_scroll_y = out.state.offset.y;
         // 触底自动加载下一页：滚动到距底部 KOMI_AUTOLOAD_GAP 以内时自动请求下一页（底部「加载更多」按钮保留作兜底）
         if komi_is_feed_tab(self.komi_tab) && matches!(self.komi_feed, KomiFeed::Done(Ok(_))) {
             let y = out.state.offset.y;
@@ -5334,6 +5638,25 @@ impl App {
             if near_bottom && self.komi_has_more && !self.komi_more_loading && self.komi_auto_more_y.is_none() && !demo_hold {
                 self.komi_auto_more_y = Some(y);
                 self.komi_fetch_more(ctx);
+            }
+        }
+        // 星标 / 仓库页签：同样支持触底自动加载下一页（失败后锁定当前滚动位置，手动重试或继续滚动后再触发）
+        if let Some(idx) = komi_gh_idx(self.komi_tab) {
+            if let KomiGhFeed::Done(Ok((_, has_more))) = &self.komi_gh_feed[idx] {
+                let has_more = *has_more;
+                let y = out.state.offset.y;
+                if let Some(ty) = self.komi_gh_auto_more_y[idx] {
+                    if (y - ty).abs() > 1.0 {
+                        self.komi_gh_auto_more_y[idx] = None;
+                        self.komi_gh_more_failed[idx] = false;
+                    }
+                }
+                let max_y = (out.content_size.y - out.inner_rect.height()).max(0.0);
+                let near_bottom = max_y > 0.0 && y >= max_y - KOMI_AUTOLOAD_GAP;
+                if near_bottom && has_more && !self.komi_gh_more_busy[idx] && self.komi_gh_auto_more_y[idx].is_none() {
+                    self.komi_gh_auto_more_y[idx] = Some(y);
+                    self.komi_gh_fetch_more(ctx, self.komi_tab);
+                }
             }
         }
     }
@@ -5534,16 +5857,28 @@ impl App {
                 } else if let Some(repo) = self.komi_repo_grid(ctx, ui, pal, &repos, false) {
                     self.komi_open_detail(ctx, repo);
                 }
-                if has_more {
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        let more_busy = self.komi_gh_more_busy[idx];
-                        let label = if more_busy { "加载中…" } else { "加载更多" };
-                        if button_w(ui, pal, label, Btn::Soft, 96.0).clicked() && !more_busy {
-                            self.komi_gh_fetch_more(ctx, tab);
-                        }
-                        ui.label(reg(format!("已加载 {} 个仓库", repos.len()), 11.5, pal.muted));
-                    });
+                if let Some(idx) = komi_gh_idx(tab) {
+                    let more_busy = self.komi_gh_more_busy[idx];
+                    let failed = self.komi_gh_more_failed[idx];
+                    // 触底自动加载为主：加载中 / 加载失败重试 / 已全部加载完才在底部显示一行轻提示
+                    if more_busy || failed || !has_more {
+                        ui.add_space(4.0);
+                        ui.vertical_centered(|ui| {
+                            if more_busy {
+                                ui.horizontal(|ui| {
+                                    pill(ui, "加载中", pal.sky_bg, pal.sky);
+                                    ui.label(reg("正在加载下一页…", 12.5, pal.muted));
+                                });
+                            } else if failed {
+                                if button_w(ui, pal, "加载失败，点击重试", Btn::Soft, 168.0).clicked() {
+                                    self.komi_gh_auto_more_y[idx] = None;
+                                    self.komi_gh_fetch_more(ctx, tab);
+                                }
+                            } else {
+                                ui.label(reg(format!("已加载全部 {} 个仓库", repos.len()), 11.5, pal.muted));
+                            }
+                        });
+                    }
                 }
             }
         }
@@ -6374,7 +6709,7 @@ impl App {
                                     }
                                     JobStatus::Done => {
                                         if let Some(p) = &out_path {
-                                            if p.is_file() {
+                                            if p.is_file() && !job.is_app_update() {
                                                 btns.push((
                                                     "打开".into(),
                                                     Btn::Primary,
@@ -6724,6 +7059,8 @@ impl App {
             error: None,
         };
         self.edit_id = Some(e.id.clone());
+        self.relink_form_entry = None;
+        self.relink_form_msg = None;
         self.add_open = true;
     }
 
@@ -6731,6 +7068,8 @@ impl App {
         let keep = self.add.category.clone();
         self.add_open = false;
         self.edit_id = None;
+        self.relink_form_entry = None;
+        self.relink_form_msg = None;
         self.add = AddForm::default();
         if self.categories.iter().any(|c| c.id == keep) {
             self.add.category = keep;
@@ -6764,6 +7103,7 @@ impl App {
         };
         let mut submit = false;
         let mut cancel = false;
+        let mut relink_clicked = false;
 
         let mr = egui::Modal::new(egui::Id::new("add_modal")).show(ctx, |ui| {
             ui.set_width(720.0);
@@ -6866,6 +7206,21 @@ impl App {
                                 form_cols(ui, 12.0, 1, |ui, _, w| {
                                     form_field(ui, &pal, "下载页 / 官网", false, w, &mut self.add.download, "https://…");
                                 });
+                                if editing.is_some() {
+                                    ui.horizontal(|ui| {
+                                        let busy = origin
+                                            .as_ref()
+                                            .map(|e| self.relink_pending.contains(&e.id))
+                                            .unwrap_or(false);
+                                        let label = if busy { "查找中…" } else { "重新查找主页 / GitHub" };
+                                        if !busy && button_w(ui, &pal, label, Btn::Ghost, 176.0).clicked() {
+                                            relink_clicked = true;
+                                        }
+                                        if let Some(m) = self.relink_form_msg.clone() {
+                                            ui.label(reg(m, 11.5, pal.muted));
+                                        }
+                                    });
+                                }
                             },
                         );
 
@@ -6967,6 +7322,13 @@ impl App {
             let res = if self.edit_id.is_some() { self.save_edit() } else { self.save_add() };
             if let Err(e) = res {
                 self.add.error = Some(e);
+            }
+        }
+        if relink_clicked {
+            if let Some(id) = self.edit_id.clone() {
+                if let Some(e) = self.entries.iter().find(|x| x.id == id).cloned() {
+                    self.start_rediscover_links(ctx, &e, true);
+                }
             }
         }
     }
@@ -7915,6 +8277,13 @@ impl App {
         let komi_n = self.komi_file.favorites.len();
         let fav_n = self.yunx_favs.len();
         let cookie_n: usize = self.pan_login.accounts.values().map(|v| v.len()).sum();
+        let secret_n = [
+            !self.settings.github_token.trim().is_empty(),
+            !self.settings.gitee_token.trim().is_empty(),
+        ]
+        .iter()
+        .filter(|x| **x)
+        .count();
 
         section_title(ui, pal, "同步与导出范围");
         settings_card(ui, pal, |ui| {
@@ -7924,6 +8293,7 @@ impl App {
                 ("Komi Store 收藏", komi_n),
                 ("YunX 收藏", fav_n),
                 ("Cookie 账号", cookie_n),
+                ("GitHub / Gitee 密钥", secret_n),
             ] {
                 ui.horizontal(|ui| {
                     let row_h = 24.0;
@@ -7964,7 +8334,7 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 if button_w(ui, pal, "导出到文件夹…", Btn::Primary, 126.0)
-                    .on_hover_text("选择保存目录，导出上述四类数据的加密 JSON 备份（使用上方加密密码，文件名自动带时间戳）")
+                    .on_hover_text("选择保存目录，导出上述数据的加密 JSON 备份（使用上方加密密码，文件名自动带时间戳）")
                     .clicked()
                 {
                     if self.settings.sync_password.trim().is_empty() {
@@ -8191,6 +8561,16 @@ impl App {
         self.komi_file = komi::load();
         self.yunx_favs = yunx::load_favs();
         self.pan_login = yunx::load_login();
+        // 同步 / 导入可能更新了 GitHub / Gitee 密钥：从磁盘重新读取令牌
+        // （设置弹窗里有未保存修改时不覆盖，避免冲掉正在编辑的内容）
+        if !self.settings.dirty {
+            if let Ok(txt) = std::fs::read_to_string(util::appdata_dir().join("settings.json")) {
+                if let Ok(s) = serde_json::from_str::<Settings>(&txt) {
+                    self.settings.github_token = s.github_token;
+                    self.settings.gitee_token = s.gitee_token;
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------------ 发现新版本
@@ -8866,7 +9246,7 @@ impl App {
                 } else {
                     md.clone()
                 };
-                let shown = md_preview(&text);
+                let shown = md_preview_readme(&text);
                 egui::Frame::new()
                     .fill(pal.panel)
                     .stroke(Stroke::new(1.0, pal.border))
@@ -11874,6 +12254,15 @@ fn card_button(ui: &mut Ui, pal: &Palette, label: &str, kind: Btn, w: f32) -> eg
 /// Komi Store 卡片：统一尺寸（信息区 112 + 2×2 等宽按钮），返回点击动作
 /// README Markdown 的轻量纯文本预览：去掉图片行、HTML 标签与多余空行，保留标题/正文
 fn md_preview(md: &str) -> String {
+    md_preview_capped(md, true)
+}
+
+/// README 专用预览：同样去图片/HTML 标签等噪音，但不设 420 行硬截断，完整正文在限高滚动框内查看
+fn md_preview_readme(md: &str) -> String {
+    md_preview_capped(md, false)
+}
+
+fn md_preview_capped(md: &str, cap_lines: bool) -> String {
     // 翻译接口会保留 HTML 实体（如 &#10; 换行），先还原成换行再逐行预览
     let md = md
         .replace("&#10;", "\n")
@@ -11914,7 +12303,7 @@ fn md_preview(md: &str) -> String {
         if is_heading {
             out.push(String::new());
         }
-        if out.len() > 420 {
+        if cap_lines && out.len() > 420 {
             out.push("…（内容较长，仅预览前 420 行，完整内容请查看原文）".into());
             break;
         }
@@ -12880,6 +13269,86 @@ impl eframe::App for App {
             self.rebuild_entries();
             ctx.request_repaint();
         }
+        // 2.2) 手动「重新查找主页 / GitHub」结果：只补缺失槽位并持久化，同步回填打开中的编辑弹窗
+        let mut relink_dirty_cache = false;
+        while let Ok((entry_id, res)) = self.relink_rx.try_recv() {
+            self.relink_pending.remove(&entry_id);
+            let orig = self.entries.iter().find(|x| x.id == entry_id).cloned();
+            let (msg, kind) = match (&res, &orig) {
+                (Err(err), _) => (format!("查找失败：{}", err), ToastKind::Err),
+                (Ok(_), None) => ("该条目已不存在，无法写入链接".to_string(), ToastKind::Warn),
+                (Ok(info), Some(orig_e)) => {
+                    let mut added: Vec<&str> = Vec::new();
+                    let mut new_download = orig_e.download.clone();
+                    let mut new_github = orig_e.github.clone();
+                    if new_download.trim().is_empty() {
+                        let hp = if !info.homepage.trim().is_empty() { info.homepage.trim() } else { info.github.trim() };
+                        if !hp.is_empty() {
+                            new_download = hp.to_string();
+                            added.push("主页");
+                        }
+                    }
+                    if new_github.trim().is_empty() && !info.github.trim().is_empty() {
+                        new_github = info.github.trim().to_string();
+                        added.push("GitHub");
+                    }
+                    if !added.is_empty() {
+                        let mut e = orig_e.clone();
+                        e.download = new_download.clone();
+                        e.github = new_github.clone();
+                        if let Some(pos) = self.custom.entries.iter().position(|x| x.id == e.id) {
+                            self.custom.entries[pos] = e;
+                        } else {
+                            self.custom.entries.push(e);
+                        }
+                        self.save_custom();
+                        self.rebuild_entries();
+                    }
+                    // 更新链接缓存（保留缓存里已有的非空字段）
+                    let ck = Self::link_cache_key(orig_e);
+                    let entry_c = self.link_cache.entry(ck).or_default();
+                    if entry_c.homepage.is_empty() {
+                        entry_c.homepage = info.homepage.clone();
+                    }
+                    if entry_c.github.is_empty() {
+                        entry_c.github = info.github.clone();
+                    }
+                    entry_c.checked = info.checked;
+                    relink_dirty_cache = true;
+
+                    if !added.is_empty() {
+                        (format!("已为「{}」找到{}链接", orig_e.name, added.join("和")), ToastKind::Ok)
+                    } else if !new_download.trim().is_empty() && !new_github.trim().is_empty() {
+                        (format!("「{}」主页与 GitHub 链接已齐全", orig_e.name), ToastKind::Info)
+                    } else {
+                        (format!("「{}」暂未找到缺失的主页 / GitHub 链接", orig_e.name), ToastKind::Warn)
+                    }
+                }
+            };
+            // 若编辑弹窗仍开着同一条目：把查到的链接回填进空输入框并显示行内结果
+            if self.relink_form_entry.as_deref() == Some(entry_id.as_str())
+                && self.edit_id.as_deref() == Some(entry_id.as_str())
+                && self.add_open
+            {
+                if let Ok(info) = &res {
+                    if self.add.download.trim().is_empty() {
+                        let hp = if !info.homepage.trim().is_empty() { info.homepage.trim() } else { info.github.trim() };
+                        if !hp.is_empty() {
+                            self.add.download = hp.to_string();
+                        }
+                    }
+                    if self.add.github.trim().is_empty() && !info.github.trim().is_empty() {
+                        self.add.github = info.github.trim().to_string();
+                    }
+                }
+                self.relink_form_msg = Some(msg.clone());
+            }
+            self.toast_visible(msg, kind);
+            ctx.request_repaint();
+        }
+        if relink_dirty_cache {
+            self.save_link_cache();
+        }
         if self.rescan_flag.swap(false, Ordering::Relaxed) {
             self.trigger_scan();
         }
@@ -13025,6 +13494,15 @@ impl eframe::App for App {
                     if key == self.komi_key {
                         match res {
                             Ok((repos, more)) => {
+                                self.komi_feed_cache.insert(
+                                    key.clone(),
+                                    KomiFeedSnap {
+                                        repos: repos.clone(),
+                                        page: 1,
+                                        has_more: more,
+                                        scroll_y: 0.0,
+                                    },
+                                );
                                 self.komi_feed = KomiFeed::Done(Ok(repos));
                                 self.komi_page = 1;
                                 self.komi_has_more = more;
@@ -13036,6 +13514,20 @@ impl eframe::App for App {
                             }
                         }
                         self.komi_more_loading = false;
+                    } else if let Ok((repos, more)) = &res {
+                        // 切走后第 1 页才返回：仍写入缓存，切回时直接命中，不落灰白屏
+                        if self.komi_feed_cache.len() > 40 {
+                            self.komi_feed_cache.clear();
+                        }
+                        self.komi_feed_cache.insert(
+                            key.clone(),
+                            KomiFeedSnap {
+                                repos: repos.clone(),
+                                page: 1,
+                                has_more: *more,
+                                scroll_y: 0.0,
+                            },
+                        );
                     }
                 }
                 KomiRes::More { key, page, res } => {
@@ -13070,17 +13562,47 @@ impl eframe::App for App {
                 }
                 KomiRes::Release { full_name, res } => self.komi_apply_release(full_name, res),
                 KomiRes::Detail { full_name, res } => {
-                    if let Some((repo, _)) = &self.komi_detail {
+                    if let Ok(rels) = &res {
+                        let ck = full_name.to_lowercase();
+                        if self.komi_rel_cache.len() > 80 {
+                            self.komi_rel_cache.clear();
+                        }
+                        self.komi_rel_cache.insert(ck, rels.clone());
+                    }
+                    if let Some((repo, cur)) = &self.komi_detail {
                         if repo.full_name.eq_ignore_ascii_case(&full_name) {
-                            self.komi_detail = Some((repo.clone(), KomiDetailState::Done(res)));
-                            self.komi_rel_idx = 0;
+                            // 后台静默刷新失败且当前已有缓存内容：保留已展示内容不清空
+                            let keep_cached = res.is_err() && matches!(cur, KomiDetailState::Done(Ok(_)));
+                            if !keep_cached {
+                                self.komi_detail = Some((repo.clone(), KomiDetailState::Done(res)));
+                            }
+                            // 保留用户已选择的版本下标（越界时才归 0）
+                            if self.komi_rel_idx > 0 {
+                                if let Some((_, st)) = &self.komi_detail {
+                                    if let KomiDetailState::Done(Ok(rels)) = st {
+                                        if self.komi_rel_idx >= rels.len() {
+                                            self.komi_rel_idx = 0;
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
                 KomiRes::Readme { full_name, res } => {
+                    if let Ok(md) = &res {
+                        let ck = full_name.to_lowercase();
+                        if self.komi_readme_cache.len() > 80 {
+                            self.komi_readme_cache.clear();
+                        }
+                        self.komi_readme_cache.insert(ck, md.clone());
+                    }
                     if let Some((repo, _)) = &self.komi_detail {
                         if repo.full_name.eq_ignore_ascii_case(&full_name) {
-                            self.komi_readme = Some(res);
+                            let keep_cached = res.is_err() && matches!(self.komi_readme, Some(Ok(_)));
+                            if !keep_cached {
+                                self.komi_readme = Some(res);
+                            }
                         }
                     }
                 }
@@ -13156,12 +13678,15 @@ impl eframe::App for App {
                         if page <= 1 {
                             self.komi_gh_page[idx] = 1;
                             self.komi_gh_more_busy[idx] = false;
+                            self.komi_gh_auto_more_y[idx] = None;
+                            self.komi_gh_more_failed[idx] = false;
                             self.komi_gh_feed[idx] = KomiGhFeed::Done(res);
                         } else {
                             self.komi_gh_more_busy[idx] = false;
                             match res {
                                 Ok((repos, more)) => {
                                     self.komi_gh_page[idx] = page;
+                                    let mut more_keep = false;
                                     if let KomiGhFeed::Done(Ok((list, has_more))) = &mut self.komi_gh_feed[idx] {
                                         let before = list.len();
                                         for r in repos {
@@ -13170,9 +13695,18 @@ impl eframe::App for App {
                                             }
                                         }
                                         *has_more = more && list.len() > before;
+                                        more_keep = *has_more;
+                                    }
+                                    self.komi_gh_more_failed[idx] = false;
+                                    // 追加到新条目后仍贴近底部则允许继续自动加载；整页无增长则保持锁定避免空转
+                                    if more_keep {
+                                        self.komi_gh_auto_more_y[idx] = None;
                                     }
                                 }
-                                Err(e) => self.toast(format!("加载更多失败：{}", e), ToastKind::Err),
+                                Err(e) => {
+                                    self.komi_gh_more_failed[idx] = true;
+                                    self.toast(format!("加载更多失败：{}", e), ToastKind::Err);
+                                }
                             }
                         }
                     }
@@ -13481,18 +14015,22 @@ impl eframe::App for App {
                     let is_batch = open_dir.is_some();
                     let total = items.len();
                     let mut ok_n = 0usize;
+                    let mut skip_n = 0usize;
                     let mut fail_n = 0usize;
                     let mut first_err: Option<String> = None;
                     for (name, r) in items {
                         match r {
                             Ok(spec) => {
-                                if is_batch {
-                                    self.yunx_submit_spec_quiet(&name, &spec);
+                                let added = if is_batch {
+                                    self.yunx_submit_spec_quiet(&name, &spec)
                                 } else {
-                                    self.yunx_submit_spec(&name, &spec);
-                                    self.toast(format!("已获取直链，开始下载 {}", name), ToastKind::Ok);
+                                    self.yunx_submit_spec(&name, &spec)
+                                };
+                                if added {
+                                    ok_n += 1;
+                                } else {
+                                    skip_n += 1;
                                 }
-                                ok_n += 1;
                             }
                             Err(e) => {
                                 fail_n += 1;
@@ -13515,6 +14053,14 @@ impl eframe::App for App {
                         }
                     }
                     if is_batch {
+                        if skip_n > 0 && first_err.is_none() {
+                            let msg = if ok_n > 0 {
+                                format!("已添加 {} 个下载任务，跳过 {} 个重复任务", ok_n, skip_n)
+                            } else {
+                                format!("所选 {} 个文件已在下载任务中，未重复添加", skip_n)
+                            };
+                            self.toast(msg, ToastKind::Warn);
+                        }
                         if let Some(err) = first_err {
                             let msg = if fail_n > 1 {
                                 format!("{}（另有 {} 项获取失败）", err, fail_n - 1)

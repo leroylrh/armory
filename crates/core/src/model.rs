@@ -163,9 +163,9 @@ pub struct Settings {
     pub mirrors: Vec<String>,
     /// 重新扫描时把本机 winget list 里未收录的条目自动加入清单（分类：自动发现）
     pub auto_discover: bool,
-    /// Gitee 私人令牌（可选）：私有仓库读取 Release / 提高 API 限额；只保存在本机 settings.json
+    /// Gitee 私人令牌（可选）：私有仓库读取 Release / 提高 API 限额；保存在本机 settings.json，可随加密同步 / 导出迁移
     pub gitee_token: String,
-    /// GitHub 令牌（可选）：内嵌 Komi Store 访问 GitHub API 时提高限额；只保存在本机 settings.json
+    /// GitHub 令牌（可选）：内嵌 Komi Store 访问 GitHub API 时提高限额；保存在本机 settings.json，可随加密同步 / 导出迁移
     #[serde(default)]
     pub github_token: String,
     /// Komi Store 自动翻译：简介与 README 自动译为中文（需在设置中开启）

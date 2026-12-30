@@ -5,7 +5,7 @@
 //! 只把桌面端的横向排布改为竖屏自适应（按钮行自动换行，弹窗宽度随屏宽收窄）。
 
 use crate::ui::{
-    btn_width, btn_fit_width, chip_flow_icons, flow_row, fmt_local_time, pill, progress_bar, shorten_chars, small_btn,
+    btn_width, btn_fit_width, flow_row, fmt_local_time, pill, progress_bar, shorten_chars, small_btn,
     NavIcon, StoredEntry, TaskResume, ACCENT, ACCENT_BG, ACCENT_TEXT, BODY, BORDER, CARD, MUTED, OK, OK_BG, SKY, SKY_BG,
     TEXT, TRACK, WARN, WARN_BG,
 };
@@ -2002,11 +2002,14 @@ impl YunxUi {
                 );
             });
         } else {
-            let items = vec![
-                ("解析下载".to_string(), NavIcon::Download, self.tab == 0),
-                ("账号".to_string(), NavIcon::Account, self.tab == 1),
+            // 窄屏页头：大标题 + 下划线页签（替代顶栏与分段胶囊）
+            ui.label(RichText::new("YunX 下载").size(24.0).strong().color(TEXT()));
+            ui.add_space(4.0);
+            let labels: Vec<(String, bool)> = vec![
+                ("解析下载".to_string(), self.tab == 0),
+                ("账号".to_string(), self.tab == 1),
             ];
-            if let Some(i) = chip_flow_icons(ui, &items, avail) {
+            if let Some(i) = crate::ui::underline_tab_rail(ui, "yunx_top_tabs", &labels) {
                 let t = i as u8;
                 if t == 0 && matches!(self.stage, Stage::Drive(_)) {
                     self.yunx_leave_drive();
@@ -2038,6 +2041,7 @@ impl YunxUi {
     /// 主内容区：顶部「解析下载 / 账号」入口在窄屏固定于滚动区上方，仅下方内容独立滚动
     fn page_main(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, actions: &mut Vec<YunxAction>) {
         let scroll_id = if self.tab == 1 { "yunx_accounts_scroll" } else { "yunx_parse_scroll" };
+        crate::ui::take_fling_delta(ui);
         egui::ScrollArea::vertical()
             .id_salt(scroll_id)
             .auto_shrink([false, false])
@@ -2095,14 +2099,16 @@ impl YunxUi {
             }
             ui.add_space(4.0);
         }
-        Self::section_title(ui, "粘贴分享文本或直链");
+        ui.label(RichText::new("粘贴分享文本或直链").size(12.0).color(MUTED()));
+        ui.add_space(4.0);
         let mut faved = self.yunx_is_fav(&self.input);
         let mut start_parse = false;
         let mut clear = false;
         let mut toggle_fav = false;
-        crate::ui::card(ui, |ui| {
+        crate::ui::hero_card(ui, |ui| {
             ui.add(
                 egui::TextEdit::multiline(&mut self.input)
+                    .frame(false)
                     .hint_text(
                         RichText::new("例如：https://pan.quark.cn/s/xxxx 提取码：abcd\n或：https://www.bilibili.com/video/BV... / 抖音 / 快手 / 小红书 / 微博 / AcFun / Pixiv 分享链接")
                             .size(12.5)
@@ -2111,16 +2117,25 @@ impl YunxUi {
                     .desired_rows(3)
                     .desired_width(f32::INFINITY),
             );
-            ui.add_space(4.0);
-            let fav_label = if faved { "★ 已收藏" } else { "★ 收藏" };
-            let btns: Vec<(&str, u8)> = vec![("解析", 1), ("清空", 2), (fav_label, if faved { 2 } else { 0 })];
-            if let Some(i) = btn_row(ui, avail - 28.0, &btns) {
-                match i {
-                    0 => start_parse = true,
-                    1 => clear = true,
-                    _ => toggle_fav = true,
+            ui.add_space(8.0);
+            let (line, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), egui::Sense::hover());
+            ui.painter().rect_filled(line, 0.0, BORDER());
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if crate::ui::pill_btn(ui, "清空", false) {
+                    clear = true;
                 }
-            }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if crate::ui::pill_btn(ui, "解析", true) {
+                        start_parse = true;
+                    }
+                    let fav_label = if faved { "★ 已收藏" } else { "★ 收藏" };
+                    if crate::ui::pill_btn(ui, fav_label, false) {
+                        toggle_fav = true;
+                    }
+                });
+            });
         });
         if clear {
             self.input.clear();

@@ -8,10 +8,11 @@
     · dist\Armory-<版本>-x64.msi      WiX v5 安装包（按机器安装，需管理员）
     · dist\Armory-Setup-<版本>.exe    Inno Setup 6 安装向导（按用户安装，免管理员）
 
-  版本号以 Cargo.toml 为准，需要同步的 5 处：
-    Cargo.toml / build.rs / src\ui.rs（VERSION）/ installer.iss / installer.wxs
-  · 不传 -Version：只校验这 5 处是否一致，不一致直接报错并列出差异；
-  · 传 -Version：先把这 5 处全部同步成目标版本号，再校验、编译、打包。
+  版本号以 Cargo.toml 的 [workspace.package].version 为准，需要同步的 4 处：
+    Cargo.toml / crates\desktop\build.rs / installer.iss / installer.wxs
+    （运行期 VERSION 由 armory_core 从 Cargo.toml 派生，无需单独同步）
+  · 不传 -Version：只校验这 4 处是否一致，不一致直接报错并列出差异；
+  · 传 -Version：先把这 4 处全部同步成目标版本号，再校验、编译、打包。
 
 .PARAMETER Version
   可选。目标版本号（如 1.18.12）。不传则使用 Cargo.toml 当前版本。
@@ -75,15 +76,14 @@ function Replace-Once([string]$text, [string]$pattern, [string]$replacement, [st
 }
 
 function Get-CargoVersion {
-    return Get-TextMatch (Read-Text 'Cargo.toml') '(?ms)^\[package\][^\[]*?^version\s*=\s*"([^"]+)"' 'Cargo.toml [package].version'
+    return Get-TextMatch (Read-Text 'Cargo.toml') '(?ms)^\[workspace\.package\][^\[]*?^version\s*=\s*"([^"]+)"' 'Cargo.toml [workspace.package].version'
 }
 
 function Get-VersionState {
     $st = [ordered]@{}
     $st['Cargo.toml']                      = Get-CargoVersion
-    $st['build.rs ProductVersion']         = Get-TextMatch (Read-Text 'build.rs') 'ProductVersion",\s*"([^"]+)"' 'build.rs ProductVersion'
-    $st['build.rs FileVersion']            = Get-TextMatch (Read-Text 'build.rs') 'FileVersion",\s*"([^"]+)"' 'build.rs FileVersion'
-    $st['src\ui.rs VERSION']               = Get-TextMatch (Read-Text 'src\ui.rs') 'pub const VERSION: &str = "([^"]+)"' 'src\ui.rs VERSION'
+    $st['crates\desktop\build.rs ProductVersion'] = Get-TextMatch (Read-Text 'crates\desktop\build.rs') 'ProductVersion",\s*"([^"]+)"' 'crates\desktop\build.rs ProductVersion'
+    $st['crates\desktop\build.rs FileVersion']    = Get-TextMatch (Read-Text 'crates\desktop\build.rs') 'FileVersion",\s*"([^"]+)"' 'crates\desktop\build.rs FileVersion'
     $st['installer.iss MyAppVersion']      = Get-TextMatch (Read-Text 'installer.iss') '#define MyAppVersion "([^"]+)"' 'installer.iss MyAppVersion'
     $st['installer.iss VersionInfoVersion'] = Get-TextMatch (Read-Text 'installer.iss') 'VersionInfoVersion=([0-9.]+)' 'installer.iss VersionInfoVersion'
     $st['installer.wxs Version']           = Get-TextMatch (Read-Text 'installer.wxs') '(?s)<Package\b[^>]*?\bVersion="([^"]+)"' 'installer.wxs Package Version'
@@ -94,7 +94,7 @@ function Test-VersionState([string]$ver) {
     $st = Get-VersionState
     $diffs = @()
     foreach ($k in $st.Keys) {
-        $want = if ($k -in @('build.rs FileVersion', 'installer.iss VersionInfoVersion')) { "$ver.0" } else { $ver }
+        $want = if ($k -in @('crates\desktop\build.rs FileVersion', 'installer.iss VersionInfoVersion')) { "$ver.0" } else { $ver }
         if ($st[$k] -ne $want) { $diffs += "  $k = $($st[$k])  （应为 $want）" }
     }
     return $diffs
@@ -105,16 +105,12 @@ function Sync-Version([string]$ver) {
     $changed = @()
 
     $p = 'Cargo.toml'; $t = Read-Text $p
-    $n = Replace-Once $t '(?ms)^(\[package\][^\[]*?^version\s*=\s*")[^"]+(")' ('${1}' + $ver + '${2}') "$p [package].version"
+    $n = Replace-Once $t '(?ms)^(\[workspace\.package\][^\[]*?^version\s*=\s*")[^"]+(")' ('${1}' + $ver + '${2}') "$p [workspace.package].version"
     if ($n -ne $t) { Write-Text $p $n; $changed += $p }
 
-    $p = 'build.rs'; $t = Read-Text $p
+    $p = 'crates\desktop\build.rs'; $t = Read-Text $p
     $n = Replace-Once $t '(ProductVersion",\s*")[^"]+(")' ('${1}' + $ver + '${2}') "$p ProductVersion"
     $n = Replace-Once $n '(FileVersion",\s*")[^"]+(")' ('${1}' + $ver + '.0${2}') "$p FileVersion"
-    if ($n -ne $t) { Write-Text $p $n; $changed += $p }
-
-    $p = 'src\ui.rs'; $t = Read-Text $p
-    $n = Replace-Once $t '(pub const VERSION: &str = ")[^"]+(")' ('${1}' + $ver + '${2}') "$p VERSION"
     if ($n -ne $t) { Write-Text $p $n; $changed += $p }
 
     $p = 'installer.iss'; $t = Read-Text $p
@@ -128,7 +124,7 @@ function Sync-Version([string]$ver) {
     if ($n -ne $t) { Write-Text $p $n; $changed += $p }
 
     if ($changed.Count -eq 0) {
-        Info "5 处版本号已经是 $ver，无需改动"
+        Info "4 处版本号已经是 $ver，无需改动"
     } else {
         foreach ($f in $changed) { Info "已更新 $f" }
     }
@@ -172,7 +168,7 @@ function Find-Iscc {
 Step '1/4 版本号'
 if ($Version) {
     $Version = $Version.Trim().TrimStart('v', 'V')
-    Step "同步 5 处版本号 → $Version"
+    Step "同步 4 处版本号 → $Version"
     Sync-Version $Version
 }
 $ver = Get-CargoVersion
@@ -180,9 +176,9 @@ Info "目标版本：$ver"
 
 $diffs = @(Test-VersionState $ver)
 if ($diffs.Count -gt 0) {
-    Fail ("5 处版本号不一致：`n" + ($diffs -join "`n") + "`n请运行 pwsh -File tools\package.ps1 -Version $ver 自动同步")
+    Fail ("4 处版本号不一致：`n" + ($diffs -join "`n") + "`n请运行 pwsh -File tools\package.ps1 -Version $ver 自动同步")
 }
-Info '校验通过：Cargo.toml / build.rs / src\ui.rs / installer.iss / installer.wxs'
+Info '校验通过：Cargo.toml / crates\desktop\build.rs / installer.iss / installer.wxs'
 
 # ---------------------------------------------------------------- 2. 编译
 $exe = Join-Path $Root 'target\release\software-hub.exe'
@@ -190,8 +186,8 @@ if (-not $SkipBuild) {
     Step '2/4 cargo build --release'
     $cargo = Find-Cargo
     Info "cargo: $cargo"
-    & $cargo build --release
-    if ($LASTEXITCODE -ne 0) { Fail "cargo build --release 失败（exit $LASTEXITCODE）" }
+    & $cargo build --release -p software-hub
+    if ($LASTEXITCODE -ne 0) { Fail "cargo build --release -p software-hub 失败（exit $LASTEXITCODE）" }
 } else {
     Step '2/4 跳过编译（-SkipBuild）'
     if (-not (Test-Path -LiteralPath $exe)) { Fail "找不到已编译的 $exe，不能用 -SkipBuild；请去掉该参数重新编译" }

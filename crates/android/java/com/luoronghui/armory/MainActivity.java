@@ -4,62 +4,556 @@ import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 继承系统 NativeActivity（原生渲染仍由 android-activity + eframe 驱动）。
- * 唯一目的：NativeActivity 不会转发 onNewIntent，这里把新 Intent 写回 getIntent()，
- * Rust 侧（share.rs）轮询 getIntent() 即可在应用驻留后台时收到新的分享 / 打开链接。
- * 另提供本机软件页所需的 PackageManager 能力（列表 / 打开 / 应用信息 / 卸载）。
+ * 原生 Android 外壳：普通 Activity + 原生 View，彻底接入系统 IME / 剪贴板 / 字体缩放。
+ * Rust 核心通过 RustBridge JNI 提供数据与下载任务能力。
  */
-public class MainActivity extends android.app.NativeActivity {
-    /** 系统返回键事件：Java 侧只记录，由 Rust 决定页面返回 / 二次确认退出 */
-    private volatile boolean backPending = false;
+public class MainActivity extends android.app.Activity {
+    public Handler ui;
+    private FrameLayout contentFrame;
+    private LinearLayout rootColumn;
+    private LinearLayout tabBar;
+    private LinearLayout[] tabPills = new LinearLayout[4];
+    private android.widget.ImageView[] tabIcons = new android.widget.ImageView[4];
+    private Ui.LineIconDrawable gearIconDrawable = null;
+    private final TextView[] tabViews = new TextView[4];
+    private Page[] pages = new Page[4];
+    private int currentTab = 0;
+    private final Map<String, Cb> pending = new ConcurrentHashMap<>();
+    private final List<Button> taskButtons = new java.util.concurrent.CopyOnWriteArrayList<>();
+    public long lastTasksRev = 0;
+    public JSONArray lastTasks = new JSONArray();
+    public int runningTasks = 0;
+    public JSONObject settingsCache = null;
+    public boolean bridgeReady = false;
+    private JobsDialog jobsDialog = null;
+    private long lastBackMs = 0;
+    private final Runnable tickRunnable = new Runnable() {
+        @Override public void run() {
+            runTick();
+            ui.postDelayed(this, 300);
+        }
+    };
 
-    private void requestBack() {
-        backPending = true;
-        android.util.Log.i("ArmoryBack", "requestBack");
-    }
+    public interface Cb { void done(boolean ok, Object data, String err); }
 
-    /**
-     * NativeActivity 会把按键直接交给 native 输入队列，系统默认的 onBackPressed 不一定会触发；
-     * 因此在 dispatchKeyEvent 里拦截返回键，同时给 Android 13+ 手势返回注册回调。
-     */
     @Override
-    protected void onCreate(android.os.Bundle savedInstanceState) {
+    protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        if (android.os.Build.VERSION.SDK_INT >= 33) {
-            try {
-                getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
-                        android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
-                        new android.window.OnBackInvokedCallback() {
-                            @Override
-                            public void onBackInvoked() {
-                                requestBack();
-                            }
-                        });
-            } catch (Throwable ignored) {
+        ui = new Handler(Looper.getMainLooper());
+        Ui.init(this);
+        Ui.setDark("1".equals(isSystemDark()));
+        applyWindowTheme();
+
+        String filesDir = getFilesDir().getAbsolutePath();
+        File extF = getExternalFilesDir(null);
+        String extDir = extF != null ? extF.getAbsolutePath() : filesDir;
+        String shareText = RustBridge.extractShareText(getIntent());
+        String initErr;
+        try {
+            initErr = RustBridge.nativeInit(this, filesDir, extDir, shareText == null ? "" : shareText);
+        } catch (Throwable t) {
+            initErr = t.toString();
+        }
+        bridgeReady = (initErr == null || initErr.length() == 0);
+        if (bridgeReady) {
+            settingsCache = syncData("settings.get", Ui.kv());
+            if (settingsCache != null) {
+                JSONObject s = settingsCache.optJSONObject("settings");
+                applyThemeColors(s != null ? s.optString("theme", "system") : "system");
+            }
+        }
+
+        rootColumn = Ui.vBox(this);
+        rootColumn.setBackgroundColor(Ui.bg);
+        contentFrame = new FrameLayout(this);
+        rootColumn.addView(contentFrame, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        tabBar = Ui.hBox(this);
+        tabBar.setGravity(Gravity.CENTER);
+        tabBar.setBackground(Ui.shapeStroke(Ui.card, Ui.border, 0));
+        tabBar.setPadding(Ui.dp(6), Ui.dp(4), Ui.dp(6), Ui.dp(5));
+        String[] names = {"本机软件", "Komi Store", "YunX 下载", "设置"};
+        String[] iconRes = {"nav_local", "nav_komi", "nav_yunx", null};
+        for (int i = 0; i < 4; i++) {
+            final int idx = i;
+            LinearLayout pill = Ui.vBox(this);
+            pill.setGravity(Gravity.CENTER);
+            android.widget.ImageView icon = new android.widget.ImageView(this);
+            icon.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+            if (iconRes[i] != null) {
+                icon.setImageBitmap(Ui.loadDrawableBitmap(this, iconRes[i]));
+            } else {
+                gearIconDrawable = new Ui.LineIconDrawable(Ui.LineIconDrawable.KIND_GEAR, Ui.text2, Ui.dp(20));
+                icon.setImageDrawable(gearIconDrawable);
+            }
+            pill.addView(icon);
+            tabIcons[i] = icon;
+
+            TextView t = new TextView(this);
+            t.setText(names[i]);
+            t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            t.setGravity(Gravity.CENTER);
+            t.setSingleLine(true);
+            pill.addView(t);
+
+            pill.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { switchTab(idx); }
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) lp.leftMargin = Ui.dp(4);
+            tabBar.addView(pill, lp);
+            tabPills[i] = pill;
+            tabViews[i] = t;
+        }
+        rootColumn.addView(tabBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        setContentView(rootColumn);
+        applyWindowTheme();
+
+        pages[0] = new LocalScreen(this);
+        pages[1] = new KomiScreen(this);
+        pages[2] = new YunxScreen(this);
+        pages[3] = new SettingsScreen(this);
+        for (int i = 0; i < 4; i++) {
+            View v = pages[i].build();
+            pages[i].view = v;
+            v.setVisibility(i == 0 ? View.VISIBLE : View.GONE);
+            contentFrame.addView(v, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        updateTabStyles();
+        applyTabBarMetrics();
+        applyWindowTheme();
+        rootColumn.getViewTreeObserver().addOnGlobalLayoutListener(new android.view.ViewTreeObserver.OnGlobalLayoutListener() {
+            @Override public void onGlobalLayout() { applyLandscapeCutoutPadding(); }
+        });
+        if (pendingResumeTab >= 0) {
+            int t = pendingResumeTab;
+            int sec = pendingResumeSection;
+            pendingResumeTab = -1;
+            pendingResumeSection = -1;
+            switchTab(t);
+            if (sec >= 0 && pages[3] instanceof SettingsScreen) {
+                ((SettingsScreen) pages[3]).openSectionByIndex(sec);
+            }
+        }
+        if (!bridgeReady) {
+            armoryShowToast("核心初始化失败：" + initErr);
+        }
+    }
+
+    private static int pendingResumeTab = -1;
+    private static int pendingResumeSection = -1;
+
+    private void applyThemeColors(String mode) {
+        boolean d;
+        if ("dark".equals(mode)) d = true;
+        else if ("light".equals(mode)) d = false;
+        else d = "1".equals(isSystemDark());
+        Ui.setDark(d);
+        applyWindowTheme();
+    }
+
+    public void applyWindowTheme() {
+        try {
+            Window w = getWindow();
+            w.setStatusBarColor(Ui.bg);
+            w.setNavigationBarColor(Ui.bg);
+            w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Ui.bg));
+            w.getDecorView().setBackgroundColor(Ui.bg);
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                WindowManager.LayoutParams lp = w.getAttributes();
+                lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                w.setAttributes(lp);
+            }
+            setLightStatusBar(!Ui.dark);
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                int flags = w.getDecorView().getSystemUiVisibility();
+                if (!Ui.dark) flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                else flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                w.getDecorView().setSystemUiVisibility(flags);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    /** 保存设置后由 SettingsScreen 调用：若深浅色变化则重建 Activity 原生界面。 */
+    public void onThemeApplied(JSONObject newSettings) {
+        String mode = newSettings != null ? newSettings.optString("theme", "system") : "system";
+        boolean before = Ui.dark;
+        applyThemeColors(mode);
+        settingsCache = syncData("settings.get", Ui.kv());
+        if (Ui.dark != before) {
+            pendingResumeTab = currentTab;
+            pendingResumeSection = (pages[3] instanceof SettingsScreen) ? ((SettingsScreen) pages[3]).getSectionIdx() : -1;
+            try { recreate(); } catch (Throwable ignored) {}
+        } else {
+            // 即使主题未变，也刷新状态栏/导航栏颜色
+            applyWindowTheme();
+        }
+    }
+
+    public void switchTab(int idx) {
+        if (idx < 0 || idx >= pages.length) return;
+        currentTab = idx;
+        for (int i = 0; i < 4; i++) {
+            if (pages[i] != null && pages[i].view != null) {
+                pages[i].view.setVisibility(i == idx ? View.VISIBLE : View.GONE);
+            }
+        }
+        updateTabStyles();
+        if (pages[idx] != null) {
+            pages[idx].onShow();
+            // 离开输入页时收起软键盘，避免遮挡其他页签
+            if (idx != 2) Ui.hideKeyboard(this, pages[idx].view);
+        }
+    }
+
+    private void updateTabStyles() {
+        for (int i = 0; i < 4; i++) {
+            boolean sel = i == currentTab;
+            if (tabPills[i] != null) {
+                tabPills[i].setBackground(Ui.pressableBg(sel ? Ui.accent : Ui.card, sel ? Ui.accent : 0, 12));
+            }
+            if (tabViews[i] != null) {
+                tabViews[i].setTextColor(sel ? Ui.accentText : Ui.text2);
+                tabViews[i].setTypeface(sel ? android.graphics.Typeface.DEFAULT_BOLD : android.graphics.Typeface.DEFAULT);
+            }
+            if (i == 3 && gearIconDrawable != null) {
+                gearIconDrawable.setColor(sel ? Ui.accentText : Ui.text2);
+                if (tabIcons[i] != null) tabIcons[i].invalidate();
             }
         }
     }
 
-    @Override
-    public boolean dispatchKeyEvent(android.view.KeyEvent event) {
-        if (event != null && event.getKeyCode() == android.view.KeyEvent.KEYCODE_BACK) {
-            if (event.getAction() == android.view.KeyEvent.ACTION_UP) {
-                requestBack();
-            }
-            return true;
+    private void applyTabBarMetrics() {
+        if (tabBar == null) return;
+        boolean land = Ui.isLandscape(this);
+        tabBar.setPadding(Ui.dp(6), Ui.dp(land ? 3 : 5), Ui.dp(6), Ui.dp(land ? 3 : 6));
+        for (int i = 0; i < 4; i++) {
+            LinearLayout pill = tabPills[i];
+            TextView t = tabViews[i];
+            android.widget.ImageView icon = tabIcons[i];
+            if (pill == null || t == null || icon == null) continue;
+            pill.setOrientation(land ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+            pill.setGravity(Gravity.CENTER);
+            pill.setMinimumHeight(Ui.dp(land ? 36 : 52));
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(Ui.dp(land ? 16 : 20), Ui.dp(land ? 16 : 20));
+            if (land) ilp.rightMargin = Ui.dp(6); else ilp.bottomMargin = Ui.dp(2);
+            icon.setLayoutParams(ilp);
+            t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, land ? 12f : 11.5f);
+            LinearLayout.LayoutParams tlp = (LinearLayout.LayoutParams) t.getLayoutParams();
+            tlp.width = ViewGroup.LayoutParams.WRAP_CONTENT;
+            t.setLayoutParams(tlp);
         }
-        return super.dispatchKeyEvent(event);
+    }
+
+    /** 横屏挖孔屏：背景铺满挖孔区避免黑边，同时对内容/底栏留出挖孔安全内边距。 */
+    private void applyLandscapeCutoutPadding() {
+        if (rootColumn == null || android.os.Build.VERSION.SDK_INT < 28) return;
+        try {
+            android.view.WindowInsets wi = rootColumn.getRootWindowInsets();
+            if (wi == null || wi.getDisplayCutout() == null) return;
+            android.view.DisplayCutout dc = wi.getDisplayCutout();
+            int l = Ui.isLandscape(this) ? dc.getSafeInsetLeft() : 0;
+            int r = Ui.isLandscape(this) ? dc.getSafeInsetRight() : 0;
+            if (rootColumn.getPaddingLeft() != l || rootColumn.getPaddingRight() != r) {
+                rootColumn.setPadding(l, 0, r, 0);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void applyTaggedMetrics(View v) {
+        if (v == null) return;
+        boolean land = Ui.isLandscape(this);
+        if ("pageHeader".equals(v.getTag()) && v instanceof LinearLayout) {
+            LinearLayout row = (LinearLayout) v;
+            row.setPadding(Ui.dp(land ? 12 : 14), Ui.dp(land ? 3 : 10), Ui.dp(12), Ui.dp(land ? 2 : 6));
+            for (int i = 0; i < row.getChildCount(); i++) {
+                View ch = row.getChildAt(i);
+                if ("pageHeaderTitle".equals(ch.getTag()) && ch instanceof TextView) {
+                    ((TextView) ch).setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, land ? 18 : 21);
+                } else if (ch instanceof Button) {
+                    Button b = (Button) ch;
+                    b.setSingleLine(true);
+                    b.setMinHeight(Ui.dp(land ? 32 : 38)); b.setMinimumHeight(Ui.dp(land ? 32 : 38));
+                    if (land) { b.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12.5f); b.setPadding(Ui.dp(9), Ui.dp(2), Ui.dp(9), Ui.dp(2)); }
+                    ViewGroup.LayoutParams lp = ch.getLayoutParams();
+                    if (lp != null && land) { lp.height = Ui.dp(34); ch.setLayoutParams(lp); }
+                    else if (lp != null && !land) { lp.height = ViewGroup.LayoutParams.WRAP_CONTENT; ch.setLayoutParams(lp); }
+                }
+            }
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) applyTaggedMetrics(g.getChildAt(i));
+        }
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        Ui.init(this);
+        String mode = "system";
+        if (settingsCache != null && settingsCache.optJSONObject("settings") != null) {
+            mode = settingsCache.optJSONObject("settings").optString("theme", "system");
+        }
+        applyThemeColors(mode);
+        applyTabBarMetrics();
+        applyTaggedMetrics(rootColumn);
+        applyLandscapeCutoutPadding();
+        for (Page p : pages) {
+            if (p != null) p.onOrientationChanged();
+        }
+        updateTabStyles();
+        // 任务队列窗口随横竖屏重算宽高（横屏居中宽框、竖屏高框）
+        if (jobsDialog != null && jobsDialog.isShowing()) {
+            try { jobsDialog.dismiss(); } catch (Throwable ignored) {}
+            jobsDialog = null;
+            showJobs();
+        }
+    }
+
+    /** 通用页头：左侧大标题 + 右侧附加控件 + 固定「任务」入口。 */
+    public LinearLayout pageHeader(String title, View... rightExtra) {
+        boolean land = Ui.isLandscape(this);
+        LinearLayout row = Ui.hBox(this);
+        row.setTag("pageHeader");
+        row.setPadding(Ui.dp(land ? 12 : 14), Ui.dp(land ? 3 : 10), Ui.dp(12), Ui.dp(land ? 2 : 6));
+        TextView t = Ui.h1(this, title);
+        t.setTag("pageHeaderTitle");
+        if (land) t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 18);
+        row.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (rightExtra != null) {
+            for (View r : rightExtra) {
+                if (r == null) continue;
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                lp.leftMargin = Ui.dp(6);
+                row.addView(r, lp);
+            }
+        }
+        Button jb = Ui.btn(this, "任务", Ui.BTN_NORMAL);
+        jb.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showJobs(); }
+        });
+        LinearLayout.LayoutParams jlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        jlp.leftMargin = Ui.dp(6);
+        row.addView(jb, jlp);
+        taskButtons.add(jb);
+        refreshTaskButtons();
+        return row;
+    }
+
+    private void refreshTaskButtons() {
+        String label = runningTasks > 0 ? "任务 " + runningTasks : "任务";
+        for (Button b : taskButtons) b.setText(label);
+    }
+
+    // ---------------- Bridge helpers ----------------
+    public JSONObject sync(String action, JSONObject args) {
+        String s;
+        try {
+            s = RustBridge.nativeCall(action, args == null ? "{}" : args.toString());
+        } catch (Throwable t) {
+            return Ui.kv("ok", false, "error", t.toString(), "data", JSONObject.NULL);
+        }
+        try {
+            return new JSONObject(s);
+        } catch (Throwable t) {
+            return Ui.kv("ok", false, "error", "返回数据解析失败", "data", JSONObject.NULL);
+        }
+    }
+
+    public JSONObject syncData(String action, JSONObject args) {
+        JSONObject env = sync(action, args);
+        if (env.optBoolean("ok", false)) {
+            Object d = env.opt("data");
+            return Ui.jo(d);
+        }
+        return null;
+    }
+
+    public String async(final String action, final JSONObject args, final Cb cb) {
+        final String id;
+        try {
+            id = RustBridge.nativeAsync(action, action, args == null ? "{}" : args.toString());
+        } catch (Throwable t) {
+            if (cb != null) ui.post(new Runnable() { @Override public void run() { cb.done(false, null, t.toString()); } });
+            return "";
+        }
+        if (id != null && id.length() > 0 && cb != null) pending.put(id, cb);
+        return id == null ? "" : id;
+    }
+
+    public void runSyncInBg(final String action, final JSONObject args, final Cb cb) {
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final JSONObject env = sync(action, args);
+                final boolean ok = env.optBoolean("ok", false);
+                final Object d = env.opt("data");
+                final String err = env.optString("error", "");
+                ui.post(new Runnable() {
+                    @Override public void run() { if (cb != null) cb.done(ok, d, err); }
+                });
+            }
+        }).start();
+    }
+
+    public void openUrl(String url) {
+        if (url == null || url.trim().isEmpty()) { armoryShowToast("链接为空"); return; }
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url.trim())));
+        } catch (Throwable t) {
+            armoryShowToast("无法打开链接：" + t.getMessage());
+        }
+    }
+
+    public void taskOp(long id, String op) {
+        JSONObject env = sync("task.op", Ui.kv("id", id, "op", op));
+        if (!env.optBoolean("ok", false)) armoryShowToast(env.optString("error", "操作失败"));
+    }
+
+    public void showJobs() {
+        if (jobsDialog != null && jobsDialog.isShowing()) return;
+        jobsDialog = new JobsDialog(this);
+        jobsDialog.setOnDismissListener(new android.content.DialogInterface.OnDismissListener() {
+            @Override public void onDismiss(android.content.DialogInterface dialog) { jobsDialog = null; }
+        });
+        jobsDialog.show();
+    }
+
+    /** 本机软件「在 Komi Store 中显示」：切到 Komi 页并直接打开对应 GitHub 仓库详情。 */
+    public void openKomiGithubRepo(String fullName, String htmlUrl) {
+        switchTab(1);
+        if (pages[1] instanceof KomiScreen) {
+            ((KomiScreen) pages[1]).openGithubRepo(fullName, htmlUrl);
+        }
+    }
+    public void openSettingsSection(int idx) {
+        switchTab(3);
+        if (pages[3] instanceof SettingsScreen) ((SettingsScreen) pages[3]).openSectionByIndex(idx);
+    }
+
+    private void runTick() {
+        if (!bridgeReady) return;
+        try {
+            String s = RustBridge.nativeCall("tick", Ui.kv("tasks_rev", lastTasksRev).toString());
+            JSONObject env = new JSONObject(s);
+            if (!env.optBoolean("ok", false)) return;
+            JSONObject t = env.optJSONObject("data");
+            if (t == null) return;
+
+            JSONArray notices = t.optJSONArray("notices");
+            if (notices != null) {
+                for (int i = 0; i < notices.length(); i++) {
+                    String n = notices.optString(i, "");
+                    if (n.length() > 0) armoryShowToast(n);
+                }
+            }
+            lastTasksRev = t.optLong("tasks_rev", lastTasksRev);
+            runningTasks = t.optInt("running_tasks", 0);
+            refreshTaskButtons();
+            JSONArray arr = t.optJSONArray("tasks");
+            if (arr != null) {
+                lastTasks = arr;
+                if (jobsDialog != null && jobsDialog.isShowing()) jobsDialog.onTasks(arr, t);
+            }
+            String sh = t.optString("share_text", "");
+            if (sh != null && sh.trim().length() > 0) {
+                switchTab(2);
+                if (pages[2] instanceof YunxScreen) ((YunxScreen) pages[2]).onSharedText(sh.trim());
+            }
+            JSONObject ops = t.optJSONObject("ops");
+            if (ops != null) {
+                JSONArray names = ops.names();
+                if (names != null) {
+                    for (int i = 0; i < names.length(); i++) {
+                        String key = names.optString(i);
+                        Cb cb = pending.remove(key);
+                        if (cb != null) {
+                            JSONObject item = ops.optJSONObject(key);
+                            if (item != null) {
+                                cb.done(item.optBoolean("ok", false), item.opt("data"), item.optString("error", ""));
+                            }
+                        }
+                    }
+                }
+            }
+            for (Page p : pages) {
+                if (p != null) p.onTick(t);
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("ArmoryTick", t.toString());
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        ui.removeCallbacks(tickRunnable);
+        ui.postDelayed(tickRunnable, 120);
+        if (pages[currentTab] != null) pages[currentTab].onShow();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        ui.removeCallbacks(tickRunnable);
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        ui.removeCallbacks(tickRunnable);
     }
 
     @Override
     public void onBackPressed() {
-        requestBack();
+        if (jobsDialog != null && jobsDialog.isShowing()) { jobsDialog.dismiss(); return; }
+        if (pages[currentTab] != null && pages[currentTab].onBack()) return;
+        if (currentTab != 0) { switchTab(0); return; }
+        long now = System.currentTimeMillis();
+        if (now - lastBackMs < 2000) {
+            try { finishAndRemoveTask(); } catch (Throwable t) { finish(); }
+        } else {
+            lastBackMs = now;
+            armoryShowToast("再按一次返回退出");
+        }
     }
 
+    @Override
+    public void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        String txt = RustBridge.extractShareText(intent);
+        if (txt != null && txt.length() > 0) {
+            RustBridge.nativeCall("share.push", Ui.kv("text", txt).toString());
+        }
+    }
     /** Rust 每帧轮询一次，取走待处理的返回事件 */
+    private volatile boolean backPending;
+    public void toast(String msg) { armoryShowToast(msg); }
     public boolean takeBackPressed() {
         boolean v = backPending;
         backPending = false;
@@ -356,12 +850,6 @@ public class MainActivity extends android.app.NativeActivity {
         }
     }
 
-    @Override
-    public void onNewIntent(Intent intent) {
-        super.onNewIntent(intent);
-        setIntent(intent);
-        android.util.Log.i("ArmoryShare", "onNewIntent: " + intent);
-    }
 
     private static String jsonEsc(String s) {
         if (s == null) return "";
@@ -431,59 +919,101 @@ public class MainActivity extends android.app.NativeActivity {
     public String listInstalledJson() {
         try {
             PackageManager pm = getPackageManager();
-            java.util.List<ApplicationInfo> apps = pm.getInstalledApplications(PackageManager.GET_META_DATA);
+            // 一次性查询所有可启动 Activity（同时拿到 Launcher Activity 的 meta-data），
+            // 再一次性取全部包信息，避免逐个应用调用 getLaunchIntentForPackage / getPackageInfo 的
+            // 数百次 Binder IPC（真机上会卡住 5~6 秒）。
+            Intent launchIntent = new Intent(Intent.ACTION_MAIN);
+            launchIntent.addCategory(Intent.CATEGORY_LAUNCHER);
+            java.util.Set<String> launchable = new java.util.HashSet<>();
+            java.util.Map<String, java.util.List<android.os.Bundle>> activityMeta = new java.util.HashMap<>();
+            boolean resolvedOk = true;
+            try {
+                java.util.List<ResolveInfo> resolved = pm.queryIntentActivities(launchIntent, PackageManager.GET_META_DATA);
+                if (resolved != null) {
+                    for (int i = 0; i < resolved.size(); i++) {
+                        ResolveInfo ri = resolved.get(i);
+                        if (ri == null || ri.activityInfo == null || ri.activityInfo.packageName == null) continue;
+                        String pkg = ri.activityInfo.packageName;
+                        launchable.add(pkg);
+                        if (ri.activityInfo.metaData != null) {
+                            java.util.List<android.os.Bundle> metas = activityMeta.get(pkg);
+                            if (metas == null) {
+                                metas = new java.util.ArrayList<>();
+                                activityMeta.put(pkg, metas);
+                            }
+                            metas.add(ri.activityInfo.metaData);
+                        }
+                    }
+                }
+            } catch (Throwable t) {
+                resolvedOk = false;
+            }
+            java.util.List<PackageInfo> packages = pm.getInstalledPackages(PackageManager.GET_META_DATA);
+            if (!resolvedOk) {
+                // 极端兼容回退：queryIntentActivities 失败时才逐包检查启动 Intent
+                if (packages != null) {
+                    for (int i = 0; i < packages.size(); i++) {
+                        PackageInfo pi = packages.get(i);
+                        if (pi == null || pi.applicationInfo == null || pi.applicationInfo.packageName == null) continue;
+                        try {
+                            if (pm.getLaunchIntentForPackage(pi.applicationInfo.packageName) != null) {
+                                launchable.add(pi.applicationInfo.packageName);
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            }
             StringBuilder sb = new StringBuilder();
             sb.append('[');
             boolean first = true;
-            for (int i = 0; i < apps.size(); i++) {
-                ApplicationInfo ai = apps.get(i);
-                if (ai == null || ai.packageName == null) continue;
-                if (pm.getLaunchIntentForPackage(ai.packageName) == null) continue;
-                String label = "";
-                try {
-                    CharSequence cs = pm.getApplicationLabel(ai);
-                    if (cs != null) label = cs.toString();
-                } catch (Throwable ignored) {
-                }
-                if (label == null || label.trim().isEmpty()) label = ai.packageName;
-                String version = "";
-                long updated = 0L;
-                boolean system = (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
-                java.util.List<String[]> metaLinks = new java.util.ArrayList<>();
-                try {
-                    // 仅非系统应用需要读取 meta-data / Activity 链接候选
-                    int piFlags = system ? 0 : (PackageManager.GET_META_DATA | PackageManager.GET_ACTIVITIES);
-                    PackageInfo pi = pm.getPackageInfo(ai.packageName, piFlags);
-                    if (pi.versionName != null) version = pi.versionName;
-                    updated = pi.lastUpdateTime;
+            if (packages != null) {
+                for (int i = 0; i < packages.size(); i++) {
+                    PackageInfo pi = packages.get(i);
+                    ApplicationInfo ai = pi != null ? pi.applicationInfo : null;
+                    if (ai == null || ai.packageName == null) continue;
+                    if (!launchable.contains(ai.packageName)) continue;
+                    String label = "";
+                    try {
+                        CharSequence cs = pm.getApplicationLabel(ai);
+                        if (cs != null) label = cs.toString();
+                    } catch (Throwable ignored) {
+                    }
+                    if (label == null || label.trim().isEmpty()) label = ai.packageName;
+                    String version = pi.versionName != null ? pi.versionName : "";
+                    long updated = pi.lastUpdateTime;
+                    boolean system = (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+                    java.util.List<String[]> metaLinks = new java.util.ArrayList<>();
                     if (!system) {
-                        collectMetaLinks(ai.metaData, metaLinks, 40);
-                        if (pi.applicationInfo != null) collectMetaLinks(pi.applicationInfo.metaData, metaLinks, 40);
-                        if (pi.activities != null) {
-                            for (int a = 0; a < pi.activities.length; a++) {
-                                if (pi.activities[a] != null) collectMetaLinks(pi.activities[a].metaData, metaLinks, 40);
+                        try {
+                            collectMetaLinks(ai.metaData, metaLinks, 40);
+                            java.util.List<android.os.Bundle> metas = activityMeta.get(ai.packageName);
+                            if (metas != null) {
+                                for (int m = 0; m < metas.size(); m++) {
+                                    collectMetaLinks(metas.get(m), metaLinks, 40);
+                                }
                             }
+                        } catch (Throwable ignored) {
                         }
                     }
-                } catch (Throwable ignored) {
-                }
-                if (!first) sb.append(',');
-                first = false;
-                sb.append("{\"package\":\"").append(jsonEsc(ai.packageName)).append("\"");
-                sb.append(",\"name\":\"").append(jsonEsc(label)).append("\"");
-                sb.append(",\"version\":\"").append(jsonEsc(version)).append("\"");
-                sb.append(",\"system\":").append(system ? "true" : "false");
-                sb.append(",\"updated_ms\":").append(updated);
-                if (!metaLinks.isEmpty()) {
-                    sb.append(",\"meta\":[");
-                    for (int m = 0; m < metaLinks.size(); m++) {
-                        if (m > 0) sb.append(',');
-                        String[] kv = metaLinks.get(m);
-                        sb.append("{\"k\":\"").append(jsonEsc(kv[0])).append("\",\"v\":\"").append(jsonEsc(kv[1])).append("\"}");
+                    if (!first) sb.append(',');
+                    first = false;
+                    sb.append("{\"package\":\"").append(jsonEsc(ai.packageName)).append("\"");
+                    sb.append(",\"name\":\"").append(jsonEsc(label)).append("\"");
+                    sb.append(",\"version\":\"").append(jsonEsc(version)).append("\"");
+                    sb.append(",\"system\":").append(system ? "true" : "false");
+                    sb.append(",\"updated_ms\":").append(updated);
+                    if (!metaLinks.isEmpty()) {
+                        sb.append(",\"meta\":[");
+                        for (int m = 0; m < metaLinks.size(); m++) {
+                            if (m > 0) sb.append(',');
+                            String[] kv = metaLinks.get(m);
+                            sb.append("{\"k\":\"").append(jsonEsc(kv[0])).append("\",\"v\":\"").append(jsonEsc(kv[1])).append("\"}");
+                        }
+                        sb.append(']');
                     }
-                    sb.append(']');
+                    sb.append('}');
                 }
-                sb.append('}');
             }
             sb.append(']');
             return sb.toString();

@@ -276,7 +276,7 @@ fn local_stamp(ms: i64) -> String {
 #[serde(default)]
 pub struct SyncItem {
     pub id: String,
-    /// app / ignore / komi / fav / cookie
+    /// app / ignore / komi / fav / cookie / secret
     pub kind: String,
     pub title: String,
     /// 最后修改时间（Unix 毫秒）
@@ -570,12 +570,80 @@ fn state_for_new_item(it: &SyncItem, prev: &TargetState, now: i64) -> SyncItem {
     out
 }
 
-/// 汇总本机所有可同步数据为条目表（纯函数，便于单元测试）
+/// GitHub / Gitee 令牌条目（写入 settings.json 的 github_token / gitee_token）
+pub const SECRET_PROVIDERS: [(&str, &str); 2] = [("github", "GitHub"), ("gitee", "Gitee")];
+
+fn secret_provider_label(provider: &str) -> Option<&'static str> {
+    SECRET_PROVIDERS
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(provider.trim()))
+        .map(|(_, label)| *label)
+}
+
+fn secret_title(provider: &str) -> String {
+    match secret_provider_label(provider) {
+        Some(label) => format!("{} 密钥", label),
+        None => format!("{} 密钥", provider),
+    }
+}
+
+/// 读取本机 settings.json（只读，不触发任何保存）
+fn read_settings_raw() -> Settings {
+    fs::read_to_string(crate::util::appdata_dir().join("settings.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn settings_token_field(provider: &str) -> Option<&'static str> {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "github" => Some("github_token"),
+        "gitee" => Some("gitee_token"),
+        _ => None,
+    }
+}
+
+/// 读取 settings.json 中某个令牌字段的当前值
+fn settings_json_token(field: &str) -> String {
+    fs::read_to_string(crate::util::appdata_dir().join("settings.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| v.get(field).and_then(|x| x.as_str()).map(|s| s.trim().to_string()))
+        .unwrap_or_default()
+}
+
+/// 只更新 settings.json 里对应的令牌字段，保留其它设置不动。
+/// 返回是否实际写入了新值。
+fn set_settings_token(provider: &str, token: &str) -> bool {
+    let Some(field) = settings_token_field(provider) else {
+        return false;
+    };
+    let path = crate::util::appdata_dir().join("settings.json");
+    let mut obj = fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    let cur = obj.get(field).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let token = token.trim();
+    if cur == token {
+        return false;
+    }
+    obj.insert(field.to_string(), Value::String(token.to_string()));
+    if let Ok(txt) = serde_json::to_string_pretty(&Value::Object(obj)) {
+        let _ = fs::write(&path, txt);
+        return true;
+    }
+    false
+}
+
+/// 把本机所有可同步数据为条目表（纯函数，便于单元测试）
 pub fn build_local_items(
     custom: &CustomFile,
     komi: &crate::komi::KomiFile,
     favs: &[FavItem],
     login: &PanLogin,
+    settings: &Settings,
     prev: &TargetState,
     now: i64,
 ) -> BTreeMap<String, SyncItem> {
@@ -734,6 +802,26 @@ pub fn build_local_items(
             out.entry(id).or_insert_with(|| state_for_new_item(&it, prev, now));
         }
     }
+    // 6) GitHub / Gitee 密钥（只同步已填写的令牌）
+    for (provider, token) in [
+        ("github", settings.github_token.trim()),
+        ("gitee", settings.gitee_token.trim()),
+    ] {
+        if token.is_empty() {
+            continue;
+        }
+        let id = format!("secret:{}", provider);
+        let it = SyncItem {
+            id: id.clone(),
+            kind: "secret".into(),
+            title: secret_title(provider),
+            updated_time: 0,
+            deleted: false,
+            is_conflict: false,
+            payload: serde_json::json!({ "provider": provider, "token": token }),
+        };
+        out.insert(id, state_for_new_item(&it, prev, now));
+    }
     out
 }
 
@@ -760,7 +848,8 @@ fn collect_local_items(prev: &TargetState, now: i64) -> BTreeMap<String, SyncIte
     let komi = crate::komi::load();
     let favs = crate::yunx::load_favs();
     let login = read_login_raw();
-    build_local_items(&custom, &komi, &favs, &login, prev, now)
+    let settings = read_settings_raw();
+    build_local_items(&custom, &komi, &favs, &login, &settings, prev, now)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -774,6 +863,12 @@ struct IgnorePayload {
     id: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct SecretPayload {
+    provider: String,
+    token: String,
+}
+
 /// 把远端 / 导入的条目应用到本地数据文件（不负责写同步状态）
 pub fn apply_items(
     applies: &[SyncItem],
@@ -785,7 +880,32 @@ pub fn apply_items(
     apply_komi_changes(applies, deletes)?;
     apply_fav_changes(applies, deletes)?;
     apply_cookie_changes(applies, deletes)?;
+    apply_secret_changes(applies, deletes)?;
     archive_conflicts(conflicts);
+    Ok(())
+}
+
+/// 应用 GitHub / Gitee 密钥条目：写入或清空 settings.json 中对应的令牌字段
+fn apply_secret_changes(applies: &[SyncItem], deletes: &[String]) -> Result<(), String> {
+    for it in applies.iter().filter(|i| !i.deleted && i.kind == "secret") {
+        let p: SecretPayload = serde_json::from_value(it.payload.clone())
+            .map_err(|e| format!("密钥条目 {} 无法解析：{}", it.id, e))?;
+        let provider = if p.provider.trim().is_empty() {
+            it.id.strip_prefix("secret:").unwrap_or("").to_string()
+        } else {
+            p.provider.trim().to_ascii_lowercase()
+        };
+        let token = p.token.replace(['\r', '\n'], " ").trim().to_string();
+        if token.is_empty() || settings_token_field(&provider).is_none() {
+            continue;
+        }
+        set_settings_token(&provider, &token);
+    }
+    for id in deletes {
+        if let Some(provider) = id.strip_prefix("secret:") {
+            set_settings_token(provider, "");
+        }
+    }
     Ok(())
 }
 
@@ -2356,6 +2476,8 @@ pub struct ExportSummary {
     pub komi: usize,
     pub favs: usize,
     pub cookies: usize,
+    /// GitHub / Gitee 密钥条目数
+    pub secrets: usize,
 }
 
 pub fn export_to_folder(folder: &Path, password: &str) -> Result<ExportSummary, String> {
@@ -2379,6 +2501,7 @@ pub fn export_to_folder(folder: &Path, password: &str) -> Result<ExportSummary, 
             "komi" => sum.komi += 1,
             "fav" => sum.favs += 1,
             "cookie" => sum.cookies += 1,
+            "secret" => sum.secrets += 1,
             _ => {}
         }
     }
@@ -2411,13 +2534,14 @@ pub fn export_to_folder(folder: &Path, password: &str) -> Result<ExportSummary, 
 impl ExportSummary {
     pub fn summary(&self) -> String {
         format!(
-            "已导出 {} 条（本地发现应用 {} · 忽略 {} · Komi 收藏 {} · YunX 收藏 {} · Cookie 账号 {}）→ {}",
+            "已导出 {} 条（本地发现应用 {} · 忽略 {} · Komi 收藏 {} · YunX 收藏 {} · Cookie 账号 {} · GitHub / Gitee 密钥 {}）→ {}",
             self.total,
             self.apps,
             self.ignores,
             self.komi,
             self.favs,
             self.cookies,
+            self.secrets,
             self.path.display()
         )
     }
@@ -2627,6 +2751,36 @@ pub fn import_file(path: &Path, password: &str) -> Result<ImportReport, String> 
                     }
                     report.added += 1;
                     dirty_login = true;
+                }
+            }
+            "secret" => {
+                let p: SecretPayload = serde_json::from_value(it.payload.clone())
+                    .map_err(|e| format!("备份条目 {} 无法解析：{}", it.id, e))?;
+                let provider = if p.provider.trim().is_empty() {
+                    it.id.strip_prefix("secret:").unwrap_or("").to_string()
+                } else {
+                    p.provider.trim().to_ascii_lowercase()
+                };
+                let token = p.token.replace(['\r', '\n'], " ").trim().to_string();
+                let Some(field) = settings_token_field(&provider) else {
+                    report.skipped += 1;
+                    continue;
+                };
+                if token.is_empty() {
+                    report.skipped += 1;
+                    continue;
+                }
+                let cur = settings_json_token(field);
+                if cur == token {
+                    report.unchanged += 1;
+                } else if set_settings_token(&provider, &token) {
+                    if cur.is_empty() {
+                        report.added += 1;
+                    } else {
+                        report.updated += 1;
+                    }
+                } else {
+                    report.unchanged += 1;
                 }
             }
             _ => report.skipped += 1,
@@ -2931,6 +3085,7 @@ mod tests {
             language: "Rust".into(),
             topics: vec!["windows".into()],
             pushed_at: "2026-12-01T00:00:00Z".into(),
+            ..Default::default()
         });
         crate::komi::save(&kf);
         let favs = vec![FavItem {
@@ -3164,6 +3319,124 @@ mod tests {
         assert_eq!(crate::komi::load().favorites.len(), 1);
         assert_eq!(crate::yunx::load_favs().len(), 1);
         assert_eq!(crate::yunx::load_login().accounts_of("baidu").len(), 1);
+
+        match orig_appdata {
+            Some(v) => std::env::set_var("APPDATA", v),
+            None => std::env::remove_var("APPDATA"),
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn secrets_sync_and_export_roundtrip() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let orig_appdata = std::env::var_os("APPDATA");
+        let base = std::env::temp_dir().join(format!(
+            "armory-sync-secret-e2e-{}",
+            hash_str(&format!("{}", now_ms()))[..10].to_string()
+        ));
+        let dev_a = base.join("appdata-a");
+        let dev_b = base.join("appdata-b");
+        let dev_c = base.join("appdata-c");
+        let target_dir = base.join("target");
+        let export_dir = base.join("export");
+        for d in [&dev_a, &dev_b, &dev_c] {
+            fs::create_dir_all(d).unwrap();
+        }
+
+        // ---- 设备 A：settings.json 中填写了 GitHub / Gitee 密钥 ----
+        std::env::set_var("APPDATA", &dev_a);
+        let sa = Settings {
+            theme: "dark".into(),
+            github_token: "ghp_secret_1".into(),
+            gitee_token: "gitee-secret-1".into(),
+            ..Default::default()
+        };
+        fs::write(
+            crate::util::appdata_dir().join("settings.json"),
+            serde_json::to_string_pretty(&sa).unwrap(),
+        )
+        .unwrap();
+        let cfg = SyncConfig {
+            kind: "folder".into(),
+            folder: target_dir.to_string_lossy().to_string(),
+            password: "device-pass".into(),
+            ..Default::default()
+        };
+        let rep_a = sync_now(&cfg).expect("A sync");
+        assert_eq!(rep_a.pushed, 2, "应上传 GitHub / Gitee 两条密钥");
+        for ent in fs::read_dir(target_dir.join("items")).unwrap().flatten() {
+            let txt = fs::read_to_string(ent.path()).unwrap();
+            assert!(!txt.contains("ghp_secret_1"), "远端不应出现 GitHub 密钥明文");
+            assert!(!txt.contains("gitee-secret-1"), "远端不应出现 Gitee 密钥明文");
+        }
+
+        // ---- 设备 B：已有其它设置，同步后只补入密钥，不覆盖其它字段 ----
+        std::env::set_var("APPDATA", &dev_b);
+        let sb = Settings {
+            theme: "light".into(),
+            concurrency: 7,
+            ..Default::default()
+        };
+        fs::write(
+            crate::util::appdata_dir().join("settings.json"),
+            serde_json::to_string_pretty(&sb).unwrap(),
+        )
+        .unwrap();
+        let rep_b = sync_now(&cfg).expect("B sync");
+        assert_eq!(rep_b.pulled, 2);
+        let rb = read_settings_raw();
+        assert_eq!(rb.github_token, "ghp_secret_1");
+        assert_eq!(rb.gitee_token, "gitee-secret-1");
+        assert_eq!(rb.theme, "light");
+        assert_eq!(rb.concurrency, 7);
+
+        // ---- B 更换 Gitee 密钥 → A 同步后跟随更新 ----
+        set_settings_token("gitee", "gitee-secret-2");
+        let rep_b2 = sync_now(&cfg).expect("B edit sync");
+        assert_eq!(rep_b2.pushed, 1);
+        std::env::set_var("APPDATA", &dev_a);
+        let rep_a2 = sync_now(&cfg).expect("A pull");
+        assert_eq!(rep_a2.pulled, 1);
+        let ra = read_settings_raw();
+        assert_eq!(ra.gitee_token, "gitee-secret-2");
+        assert_eq!(ra.theme, "dark", "同步密钥不应覆盖其它设置");
+
+        // ---- A 清空 GitHub 密钥 → 墓碑同步，B 端随之清空 ----
+        set_settings_token("github", "");
+        sync_now(&cfg).expect("A clear sync");
+        std::env::set_var("APPDATA", &dev_b);
+        sync_now(&cfg).expect("B apply clear");
+        let rb2 = read_settings_raw();
+        assert!(rb2.github_token.is_empty());
+        assert_eq!(rb2.gitee_token, "gitee-secret-2");
+
+        // ---- 导出 / 导入：密钥随加密备份迁移 ----
+        let sum = export_to_folder(&export_dir, "export-pass").expect("export");
+        assert_eq!(sum.secrets, 1);
+        assert!(sum.summary().contains("GitHub / Gitee 密钥 1"));
+        let raw = fs::read_to_string(&sum.path).unwrap();
+        assert!(!raw.contains("gitee-secret-2"), "导出文件不应包含密钥明文");
+
+        std::env::set_var("APPDATA", &dev_c);
+        let sc = Settings {
+            theme: "system".into(),
+            concurrency: 3,
+            ..Default::default()
+        };
+        fs::write(
+            crate::util::appdata_dir().join("settings.json"),
+            serde_json::to_string_pretty(&sc).unwrap(),
+        )
+        .unwrap();
+        let rep = import_file(&sum.path, "export-pass").expect("import");
+        assert_eq!((rep.total, rep.added), (1, 1));
+        let rc = read_settings_raw();
+        assert_eq!(rc.gitee_token, "gitee-secret-2");
+        assert_eq!(rc.theme, "system");
+        assert_eq!(rc.concurrency, 3);
+        let rep2 = import_file(&sum.path, "export-pass").expect("import again");
+        assert_eq!((rep2.added, rep2.updated, rep2.unchanged), (0, 0, 1));
 
         match orig_appdata {
             Some(v) => std::env::set_var("APPDATA", v),
