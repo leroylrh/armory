@@ -554,6 +554,61 @@ public class MainActivity extends android.app.Activity {
     /** Rust 每帧轮询一次，取走待处理的返回事件 */
     private volatile boolean backPending;
     public void toast(String msg) { armoryShowToast(msg); }
+    public void toastWarn(String msg) { armoryShowWarnToast(msg); }
+
+    private TextView activeWarnBanner;
+
+    /** 琥珀色警示浮窗（对应桌面 ToastKind::Warn：琥珀底 + 琥珀字，不抢焦点，2.8 秒自动消失） */
+    public void armoryShowWarnToast(final String msg) {
+        if (msg == null || msg.length() == 0) return;
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                try {
+                    android.view.ViewGroup root = (android.view.ViewGroup) getWindow().getDecorView();
+                    if (activeWarnBanner != null) {
+                        if (activeWarnBanner.getParent() instanceof android.view.ViewGroup) {
+                            ((android.view.ViewGroup) activeWarnBanner.getParent()).removeView(activeWarnBanner);
+                        }
+                        activeWarnBanner = null;
+                    }
+                    final TextView tv = new TextView(MainActivity.this);
+                    tv.setText(msg);
+                    tv.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13f);
+                    tv.setTextColor(Ui.warnFg);
+                    tv.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                    tv.setGravity(Gravity.CENTER);
+                    tv.setMaxLines(3);
+                    tv.setPadding(Ui.dp(14), Ui.dp(10), Ui.dp(14), Ui.dp(10));
+                    tv.setBackground(Ui.shapeStroke(Ui.warnBg, Ui.warnFg, 10));
+                    tv.setElevation(Ui.dp(8));
+                    tv.setClickable(false);
+                    tv.setFocusable(false);
+                    FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                            Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+                    lp.bottomMargin = Ui.dp(110);
+                    tv.setMaxWidth(getResources().getDisplayMetrics().widthPixels - Ui.dp(36));
+                    activeWarnBanner = tv;
+                    root.addView(tv, lp);
+                    tv.setAlpha(0f);
+                    tv.animate().alpha(1f).setDuration(160).start();
+                    tv.postDelayed(new Runnable() {
+                        @Override public void run() {
+                            if (tv.getParent() == null) return;
+                            tv.animate().alpha(0f).setDuration(200).withEndAction(new Runnable() {
+                                @Override public void run() {
+                                    if (tv.getParent() instanceof android.view.ViewGroup) {
+                                        ((android.view.ViewGroup) tv.getParent()).removeView(tv);
+                                    }
+                                    if (activeWarnBanner == tv) activeWarnBanner = null;
+                                }
+                            }).start();
+                        }
+                    }, 2800);
+                } catch (Throwable ignored) {}
+            }
+        });
+    }
     public boolean takeBackPressed() {
         boolean v = backPending;
         backPending = false;

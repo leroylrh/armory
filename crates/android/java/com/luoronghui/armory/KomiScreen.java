@@ -1367,8 +1367,13 @@ public class KomiScreen extends Page {
             JSONObject rel = Ui.jo(detailData.opt("release"));
             String relVer = rel != null ? Ui.s(rel, "ver", Ui.s(rel, "tag")) : "";
             String lang = Ui.s(currentRepo, "language");
-            String starsStr = "★ " + fmtStarsPlain(currentRepo.optLong("stars", 0)) + (lang.isEmpty() ? "" : ("  ·  " + lang));
-            TextView meta = Ui.sub(act, starsStr + (relVer.isEmpty() ? "" : ("  ·  最新 " + relVer)));
+            String starPart = "★ " + fmtStarsPlain(currentRepo.optLong("stars", 0));
+            String restStr = (lang.isEmpty() ? "" : ("  ·  " + lang)) + (relVer.isEmpty() ? "" : ("  ·  最新 " + relVer));
+            TextView meta = Ui.sub(act, starPart + restStr);
+            android.text.SpannableStringBuilder ssb = new android.text.SpannableStringBuilder(meta.getText());
+            ssb.setSpan(new android.text.style.ForegroundColorSpan(Ui.warnFg), 0, starPart.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            ssb.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD), 0, starPart.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            meta.setText(ssb);
             meta.setPadding(0, Ui.dp(4), 0, 0); c.addView(meta);
 
             String instVer = Ui.s(detailData, "installed_version");
@@ -1489,7 +1494,10 @@ public class KomiScreen extends Page {
             LinearLayout r1 = Ui.hBox(act);
             r1.setGravity(Gravity.CENTER_VERTICAL);
             TextView tag = isPick ? pill("★ 推荐") : pill(ap);
-            if (!isPick) tag.setTextColor(Ui.muted);
+            if (isPick) {
+                tag.setTextColor(Ui.warnFg);
+                tag.setBackground(Ui.shape(Ui.warnBg, 5));
+            } else tag.setTextColor(Ui.muted);
             r1.addView(tag);
             TextView nm = Ui.tv(act, name, 13.5f, Ui.text, true);
             Ui.oneLine(nm);
@@ -1837,9 +1845,9 @@ public class KomiScreen extends Page {
                 TextView t1 = Ui.tv(act, displayTitle, 14, Ui.text, true);
                 Ui.oneLine(t1);
                 topRow.addView(t1, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                TextView starTv = Ui.tv(act, "★ " + fmtStars(r.optLong("stars", 0)), 11f, Ui.text2, false);
+                TextView starTv = Ui.tv(act, "★ " + fmtStars(r.optLong("stars", 0)), 11f, Ui.warnFg, true);
                 starTv.setPadding(Ui.dp(6), Ui.dp(1), Ui.dp(6), Ui.dp(1));
-                starTv.setBackground(Ui.shape(Ui.accentBg, 6));
+                starTv.setBackground(Ui.shape(Ui.warnBg, 6));
                 Ui.oneLine(starTv);
                 LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 slp.leftMargin = Ui.dp(6);

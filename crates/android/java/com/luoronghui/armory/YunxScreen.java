@@ -49,7 +49,7 @@ public class YunxScreen extends Page {
     private int subTab = 0; // 0 解析下载 1 账号
 
     // 分享会话状态
-    private String shareSessionId = "", sharePlatformLabel = "";
+    private String shareSessionId = "", sharePlatformLabel = "", sharePasscode = "";
     private final List<String[]> shareTrail = new ArrayList<>();
     private final List<JSONObject> shareFiles = new ArrayList<>();
     private final Set<String> shareSelected = new HashSet<>();
@@ -611,6 +611,7 @@ public class YunxScreen extends Page {
     private void renderShareResult(JSONObject r) {
         shareSessionId = Ui.s(r, "session_id");
         sharePlatformLabel = Ui.s(r, "platform_label", "分享");
+        sharePasscode = Ui.s(r, "passcode", "");
         shareTrail.clear();
         shareTrail.add(new String[]{"", "根目录"});
         shareSelected.clear();
@@ -648,6 +649,13 @@ public class YunxScreen extends Page {
         }
         hsv.addView(crumbs);
         wrap.addView(hsv);
+
+        if (sharePasscode.length() > 0) {
+            TextView pwPill = Ui.warnPill(act, "提取码 " + sharePasscode);
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            plp.topMargin = Ui.dp(6);
+            wrap.addView(pwPill, plp);
+        }
 
         boolean allSel = shareFiles.size() > 0 && shareSelected.size() == shareFiles.size();
         wrap.addView(Ui.btnRow(act, Ui.BTN_NORMAL, new String[]{allSel ? "取消全选" : "全选", "下载所选", "转存"}, new View.OnClickListener[]{
@@ -707,8 +715,8 @@ public class YunxScreen extends Page {
                     JSONObject d = Ui.jo(data);
                     int c = d != null ? d.optInt("count", 0) : 0;
                     int sk = d != null ? d.optInt("skipped", 0) : 0;
-                    if (c == 0 && sk > 0) act.toast("所选文件已在下载任务中，未重复添加");
-                    else if (sk > 0) act.toast("已添加 " + c + " 个任务，跳过 " + sk + " 个重复任务");
+                    if (c == 0 && sk > 0) act.toastWarn("所选文件已在下载任务中，未重复添加");
+                    else if (sk > 0) act.toastWarn("已添加 " + c + " 个任务，跳过 " + sk + " 个重复任务");
                     else act.toast("已添加 " + c + " 个下载任务");
                 } else act.toast(err);
             }
@@ -1012,20 +1020,34 @@ public class YunxScreen extends Page {
             qRow.addView(capTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             col.addView(qRow);
         } else {
+            boolean acctInvalid = logged && pObj != null && pObj.optBoolean("invalid", false);
             String secondLine;
             if (logged) {
                 String pa = pObj != null ? Ui.s(pObj, "acct_text") : "";
-                boolean invalid = pObj != null && pObj.optBoolean("invalid", false);
                 String base = pa.length() > 0 ? pa : pn;
                 if (base.length() == 0) base = "已登录";
-                secondLine = base + (invalid ? " · 登录态失效" : (canDrive ? (quotaRefreshing ? " · 容量读取中…" : " · 点「更多」刷新容量") : ""));
+                secondLine = base + (acctInvalid ? "" : (canDrive ? (quotaRefreshing ? " · 容量读取中…" : " · 点「更多」刷新容量") : ""));
             } else {
                 secondLine = Ui.s(item, "desc", "登录后自动获取登录态");
             }
-            TextView stTv = Ui.tv(act, secondLine, 12, Ui.muted, false);
-            stTv.setMaxLines(3);
-            stTv.setPadding(0, Ui.dp(3), 0, 0);
-            col.addView(stTv);
+            if (acctInvalid) {
+                LinearLayout stRow = Ui.hBox(act);
+                stRow.setGravity(Gravity.CENTER_VERTICAL);
+                stRow.setPadding(0, Ui.dp(3), 0, 0);
+                TextView stTv = Ui.tv(act, secondLine, 12, Ui.muted, false);
+                stTv.setMaxLines(2);
+                stRow.addView(stTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                TextView invalidPill = Ui.warnPill(act, "登录态失效");
+                LinearLayout.LayoutParams iplp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                iplp.leftMargin = Ui.dp(6);
+                stRow.addView(invalidPill, iplp);
+                col.addView(stRow);
+            } else {
+                TextView stTv = Ui.tv(act, secondLine, 12, Ui.muted, false);
+                stTv.setMaxLines(3);
+                stTv.setPadding(0, Ui.dp(3), 0, 0);
+                col.addView(stTv);
+            }
         }
 
         LinearLayout.LayoutParams colp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -1532,8 +1554,8 @@ public class YunxScreen extends Page {
                     JSONObject d = Ui.jo(data);
                     int c = d != null ? d.optInt("count", 0) : 0;
                     int sk = d != null ? d.optInt("skipped", 0) : 0;
-                    if (c == 0 && sk > 0) act.toast("该文件已在下载任务中，未重复添加");
-                    else if (sk > 0) act.toast("已添加 " + c + " 个任务，跳过 " + sk + " 个重复任务");
+                    if (c == 0 && sk > 0) act.toastWarn("该文件已在下载任务中，未重复添加");
+                    else if (sk > 0) act.toastWarn("已添加 " + c + " 个任务，跳过 " + sk + " 个重复任务");
                     else act.toast("已添加 " + c + " 个下载任务");
                 } else act.toast(err);
             }

@@ -143,7 +143,18 @@ public class JobsDialog extends Dialog {
             }
         }
         String extra = concurrency > 0 ? (" · 并发 " + concurrency + " · 线程 " + threads) : "";
-        summaryTv.setText("进行中 " + r + " · 暂停 " + p + " · 结束 " + f + extra);
+        String summary = "进行中 " + r + " · 暂停 " + p + " · 结束 " + f + extra;
+        summaryTv.setText(summary);
+        if (p > 0) {
+            android.text.SpannableStringBuilder ssb = new android.text.SpannableStringBuilder(summary);
+            String seg = "暂停 " + p;
+            int s0 = summary.indexOf(seg);
+            if (s0 >= 0) {
+                ssb.setSpan(new android.text.style.ForegroundColorSpan(Ui.warnFg), s0, s0 + seg.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                ssb.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD), s0, s0 + seg.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            summaryTv.setText(ssb);
+        }
         lastSigHash = h;
         adapter.notifyDataSetChanged();
         boolean empty = items.isEmpty();
@@ -181,6 +192,8 @@ public class JobsDialog extends Dialog {
             r1.addView(Ui.oneLine(name), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             String badge = Ui.s(t, "badge");
             TextView badgeTv = Ui.tv(act, badge, 12, status == 4 ? Ui.warnFg : Ui.muted, true);
+            Ui.oneLine(badgeTv);
+            if (status == 4) Ui.applyWarnPill(badgeTv);
             LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             blp.leftMargin = Ui.dp(8);
             r1.addView(badgeTv, blp);

@@ -166,6 +166,20 @@ public final class Ui {
         return g;
     }
 
+    /** 琥珀语义胶囊（与桌面 pal.warn_bg / pal.warn 一致） */
+    public static TextView warnPill(Context c, String text) {
+        TextView t = tv(c, text, 11f, warnFg, true);
+        applyWarnPill(t);
+        t.setSingleLine(true);
+        return t;
+    }
+
+    public static void applyWarnPill(TextView t) {
+        t.setTextColor(warnFg);
+        t.setBackground(shape(warnBg, 6));
+        t.setPadding(dp(6), dp(2), dp(6), dp(2));
+    }
+
     public static android.graphics.drawable.Drawable ripple(DrawableSpec spec) {
         StateListDrawable states = new StateListDrawable();
         states.addState(new int[]{android.R.attr.state_pressed}, shape(spec.pressedColor, spec.radius));

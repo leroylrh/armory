@@ -39,6 +39,7 @@ public class SettingsScreen extends Page {
     private boolean dirty = false;
     private int saveSeq = 0;
     private boolean suppressEvents = false;
+    private String foundUpdateVer = "";
 
     private static final long AUTO_SAVE_DELAY_MS = 600L;
 
@@ -156,7 +157,16 @@ public class SettingsScreen extends Page {
     private View buildOverviewCard(final int idx) {
         LinearLayout card = Ui.card(act);
         card.setBackground(Ui.pressableBg(Ui.card, Ui.border, 10));
-        card.addView(Ui.tv(act, SECTIONS[idx][0], 15, Ui.text, true));
+        if (idx == 3 && foundUpdateVer.length() > 0) {
+            String tLabel = "●  " + SECTIONS[idx][0];
+            TextView titleTv = Ui.tv(act, tLabel, 15, Ui.text, true);
+            android.text.SpannableStringBuilder ssb = new android.text.SpannableStringBuilder(tLabel);
+            ssb.setSpan(new android.text.style.ForegroundColorSpan(Ui.warnFg), 0, 2, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            titleTv.setText(ssb);
+            card.addView(titleTv);
+        } else {
+            card.addView(Ui.tv(act, SECTIONS[idx][0], 15, Ui.text, true));
+        }
         TextView sub = Ui.sub(act, SECTIONS[idx][1]);
         sub.setPadding(0, Ui.dp(3), 0, Ui.dp(2));
         card.addView(sub);
@@ -215,7 +225,7 @@ public class SettingsScreen extends Page {
         detailView.setVisibility(View.VISIBLE);
         detailTitle.setText("设置 / " + SECTIONS[idx][0]);
         applyDetailTopBarMetrics();
-        autoSaveTv.setText("自动保存");
+        setAutoSaveStatus("自动保存", false);
         feedbackTv.setVisibility(View.GONE);
         buildDetail();
     }
@@ -225,6 +235,7 @@ public class SettingsScreen extends Page {
         sectionIdx = -1;
         detailView.setVisibility(View.GONE);
         overviewView.setVisibility(View.VISIBLE);
+        buildOverview();
         Ui.hideKeyboard(act, detailBox);
     }
 
@@ -262,10 +273,24 @@ public class SettingsScreen extends Page {
     }
 
     // ---------------- 自动保存 ----------------
+    private void setAutoSaveStatus(String text, boolean warnStyle) {
+        if (autoSaveTv == null) return;
+        autoSaveTv.setText(text);
+        if (warnStyle) {
+            Ui.applyWarnPill(autoSaveTv);
+            autoSaveTv.setSingleLine(true);
+        } else {
+            autoSaveTv.setTextColor(Ui.muted);
+            autoSaveTv.setBackground(null);
+            autoSaveTv.setPadding(0, 0, 0, 0);
+            autoSaveTv.setOnClickListener(null);
+        }
+    }
+
     private void scheduleAutoSave() {
         if (suppressEvents || draft == null) return;
         dirty = true;
-        if (autoSaveTv != null) autoSaveTv.setText("编辑中…");
+        setAutoSaveStatus("有未保存的更改", true);
         act.ui.removeCallbacks(autoSaveRunnable);
         act.ui.postDelayed(autoSaveRunnable, AUTO_SAVE_DELAY_MS);
     }
@@ -275,17 +300,17 @@ public class SettingsScreen extends Page {
         collectInputs();
         dirty = false;
         final int token = ++saveSeq;
-        if (autoSaveTv != null) autoSaveTv.setText("保存中…");
+        setAutoSaveStatus("保存中…", true);
         act.async("settings.save", Ui.kv("settings", draft), new MainActivity.Cb() {
             @Override public void done(boolean ok, Object data, String err) {
                 if (token != saveSeq) return;
                 if (ok) {
                     JSONObject d = Ui.jo(data);
                     if (d != null) act.settingsCache = d;
-                    if (autoSaveTv != null) autoSaveTv.setText("已自动保存");
+                    setAutoSaveStatus("已自动保存", false);
                 } else {
                     dirty = true;
-                    if (autoSaveTv != null) autoSaveTv.setText("保存失败，点按重试");
+                    setAutoSaveStatus("保存失败，点按重试", true);
                     if (autoSaveTv != null) {
                         autoSaveTv.setOnClickListener(new View.OnClickListener() {
                             @Override public void onClick(View v) { doAutoSaveAsync(); }
@@ -306,11 +331,16 @@ public class SettingsScreen extends Page {
         if (env.optBoolean("ok", false)) {
             JSONObject d = Ui.jo(env.opt("data"));
             if (d != null) act.settingsCache = d;
-            if (autoSaveTv != null) autoSaveTv.setText("已自动保存");
+            setAutoSaveStatus("已自动保存", false);
         } else {
             dirty = true;
             String err = env.optString("error", "保存失败");
-            if (autoSaveTv != null) autoSaveTv.setText("保存失败");
+            setAutoSaveStatus("保存失败，点按重试", true);
+            if (autoSaveTv != null) {
+                autoSaveTv.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { doAutoSaveAsync(); }
+                });
+            }
             setFeedback("保存失败：" + err, false);
         }
     }
@@ -1024,9 +1054,18 @@ public class SettingsScreen extends Page {
                             if (u == null) return;
                             String ver = Ui.s(u, "tag", Ui.s(u, "version"));
                             boolean newer = u.optBoolean("is_newer", false);
-                            TextView head = Ui.tv(act, (newer ? "发现新版本 " : "当前已是最新 ") + ver, 14, Ui.text, true);
-                            head.setPadding(0, Ui.dp(10), 0, Ui.dp(4));
-                            updateResultBox.addView(head);
+                            if (newer) {
+                                foundUpdateVer = ver;
+                                TextView head = Ui.warnPill(act, "发现新版本 " + ver);
+                                LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                                hlp.topMargin = Ui.dp(10);
+                                updateResultBox.addView(head, hlp);
+                                buildOverview();
+                            } else {
+                                TextView head = Ui.tv(act, "当前已是最新 " + ver, 14, Ui.text, true);
+                                head.setPadding(0, Ui.dp(10), 0, Ui.dp(4));
+                                updateResultBox.addView(head);
+                            }
                             String body = Ui.s(u, "body");
                             if (body.length() > 0) {
                                 TextView bt = Ui.selectable(Ui.tv(act, body, 12.5f, Ui.text2, false));
