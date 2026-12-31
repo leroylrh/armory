@@ -4,7 +4,51 @@ use super::{arg_s, Service};
 use armory_core::{model::Settings, sync};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+static STARTUP_AUTO_SYNC_KICKED: AtomicBool = AtomicBool::new(false);
+static AUTO_SYNC_GEN: AtomicU64 = AtomicU64::new(0);
+static AUTO_SYNC_RUNNING: AtomicBool = AtomicBool::new(false);
+static SYNC_MUTEX: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn sync_mutex() -> &'static Mutex<()> {
+    SYNC_MUTEX.get_or_init(|| Mutex::new(()))
+}
+
+fn sync_cfg_signature(s: &Settings) -> String {
+    format!(
+        "{}|{}|{}|{}|{}|{}",
+        s.sync_kind, s.sync_folder, s.sync_webdav_url, s.sync_webdav_user, s.sync_webdav_pass, s.sync_password
+    )
+}
+
+/// 自动同步调度：延迟 delay_secs 秒后在后台线程执行；期间再次调度会合并（防抖），同一时刻只跑一个同步任务
+fn schedule_auto_sync(delay_secs: u64) {
+    let gen = AUTO_SYNC_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(delay_secs));
+        if AUTO_SYNC_GEN.load(Ordering::SeqCst) != gen {
+            return;
+        }
+        if AUTO_SYNC_RUNNING.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let _guard = sync_mutex().lock();
+        let s = crate::settings::load();
+        let cfg = sync::SyncConfig::from_settings(&s);
+        if s.sync_auto && cfg.is_configured() && !(cfg.kind == "folder" && !crate::has_all_files_permission()) {
+            crate::settings::set_active(&s);
+            match sync::sync_now(&cfg) {
+                Ok(r) => crate::back_toast(&format!("自动同步完成：{}", r.summary())),
+                Err(e) => crate::back_toast(&format!("自动同步失败：{}", e)),
+            }
+        }
+        drop(_guard);
+        AUTO_SYNC_RUNNING.store(false, Ordering::SeqCst);
+    });
+}
 
 fn permissions_json() -> Value {
     json!({
@@ -155,13 +199,29 @@ pub fn handle(svc: &Arc<Service>, action: &str, a: &Value) -> Option<Result<Valu
                 .collect();
             Ok(json!({ "items": items, "timeout": false }))
         }
-        "settings.get" | "settings.apply" => Ok(settings_payload()),
+        "settings.get" => {
+            // 原生 Java 壳没有跑旧 egui 帧循环，这里补启动一次自动同步：首次读取设置时安排 5 秒后执行
+            if !STARTUP_AUTO_SYNC_KICKED.swap(true, Ordering::SeqCst) {
+                let s = crate::settings::load();
+                let cfg = sync::SyncConfig::from_settings(&s);
+                if s.sync_auto && cfg.is_configured() {
+                    schedule_auto_sync(5);
+                }
+            }
+            Ok(settings_payload())
+        }
+        "settings.apply" => Ok(settings_payload()),
         "settings.save" => {
             let val = a.get("settings").cloned().ok_or_else(|| "缺少设置数据".to_string());
             match val {
                 Ok(v) => match serde_json::from_value::<Settings>(v) {
                     Ok(mut s) => {
+                        let old_sig = sync_cfg_signature(&crate::settings::load());
                         crate::settings::save_to_disk(&mut s);
+                        if s.sync_auto && sync_cfg_signature(&s) != old_sig {
+                            // 同步相关配置修改后防抖 8 秒自动同步一次
+                            schedule_auto_sync(8);
+                        }
                         Ok(settings_payload())
                     }
                     Err(e) => Err(format!("设置数据格式错误：{}", e)),
@@ -181,9 +241,12 @@ pub fn handle(svc: &Arc<Service>, action: &str, a: &Value) -> Option<Result<Valu
             }
         }
         "sync.now" => {
+            // 手动同步与排队的自动同步去重，并与执行中的同步串行互斥
+            AUTO_SYNC_GEN.fetch_add(1, Ordering::SeqCst);
             let s = crate::settings::load();
             crate::settings::set_active(&s);
             let cfg = sync::SyncConfig::from_settings(&s);
+            let _guard = sync_mutex().lock();
             sync::sync_now(&cfg).map(|r| json!({"msg": r.summary(), "last_sync": sync::last_summary(&cfg)}))
         }
         "sync.test" => {

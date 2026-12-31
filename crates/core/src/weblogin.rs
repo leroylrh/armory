@@ -27,11 +27,12 @@ pub enum Probe {
 
 const SCRIPT_123: &str = r#"(function(){try{return String(localStorage.getItem('authorToken')||'');}catch(e){return '';}})()"#;
 
-// 阿里云盘网页端登录态保存在 localStorage（`token` 整段 JSON，含 access_token / refresh_token）
+// 阿里云盘网页端登录态保存在 localStorage / sessionStorage（`token` 整段 JSON，含 access_token / refresh_token）
 const SCRIPT_ALIYUN: &str = r#"(function(){try{
 var pick='';
-try{var direct=localStorage.getItem('token');if(direct){var d=JSON.parse(direct);if(d&&d.refresh_token)pick=direct;}}catch(e){}
-if(!pick){for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);if(!k)continue;var s=localStorage.getItem(k);if(!s||s.indexOf('refresh_token')<0)continue;try{var v=JSON.parse(s);if(v&&v.refresh_token){pick=s;break;}}catch(e){}}}
+function scan(st){if(!st)return '';try{var d0=st.getItem('token');if(d0){var d=JSON.parse(d0);if(d&&d.refresh_token)return d0;}}catch(e){}try{for(var i=0;i<st.length;i++){var k=st.key(i);if(!k)continue;var s=st.getItem(k);if(!s||s.indexOf('refresh_token')<0)continue;try{var v=JSON.parse(s);if(v&&v.refresh_token)return s;}catch(e){}}}catch(e){}return '';}
+try{pick=scan(localStorage);}catch(e){}
+if(!pick){try{pick=scan(sessionStorage);}catch(e){}}
 if(!pick)return '';
 var obj=JSON.parse(pick);
 if(!obj||typeof obj!=='object'||!obj.refresh_token)return '';
@@ -108,7 +109,7 @@ pub fn specs() -> &'static [LoginSpec] {
         LoginSpec {
             key: "aliyun",
             label: "阿里云盘",
-            url: "https://www.alipan.com/",
+            url: "https://www.alipan.com/sign/in",
             probe: Probe::Script { js: SCRIPT_ALIYUN, parse: parse_aliyun },
         },
         LoginSpec {
@@ -170,7 +171,7 @@ pub fn specs() -> &'static [LoginSpec] {
         LoginSpec {
             key: "guangya",
             label: "光鸭云盘",
-            url: "https://www.guangyapan.com/",
+            url: "https://www.guangyapan.com/oauth/login",
             probe: Probe::Script { js: SCRIPT_GUANGYA, parse: parse_guangya },
         },
         // ---- 视频账号（B 站 / 小红书 / Pixiv）：登录后自动抓取网页 Cookie ----

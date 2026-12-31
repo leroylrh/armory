@@ -260,8 +260,18 @@ public class SettingsScreen extends Page {
         feedbackTv.setVisibility(View.VISIBLE);
     }
 
+    private static String fmtLastSyncText(JSONObject meta) {
+        String raw = (meta != null && meta.opt("last_sync") != null && !meta.isNull("last_sync")) ? meta.optString("last_sync", "") : "";
+        raw = raw.trim();
+        if (raw.length() == 0) return "上次同步：从未同步";
+        // last_summary 本身已带「上次同步：」前缀，先剥掉避免叠出「上次同步：上次同步：」
+        while (raw.startsWith("上次同步：")) raw = raw.substring(5).trim();
+        return "上次同步：" + raw;
+    }
+
     private void setInlineActionFeedback(String msg) {
-        setFeedback(msg, true);
+        // 只更新卡片内的结果提示；外置的 feedbackTv 保持隐藏，避免同一条结果在卡片内外重复显示
+        if (feedbackTv != null) feedbackTv.setVisibility(View.GONE);
         if (actionInlineBox != null) {
             actionInlineBox.removeAllViews();
             if (msg != null && msg.length() > 0) {
@@ -377,6 +387,9 @@ public class SettingsScreen extends Page {
                 if (suppressEvents || draft == null) return;
                 Ui.put(draft, key, isChecked);
                 scheduleAutoSave();
+                if ("notify_download_progress".equals(key) && isChecked && !act.hasNotificationPermission()) {
+                    act.requestNotificationPermission();
+                }
             }
         });
         row.setOnClickListener(new View.OnClickListener() {
@@ -1004,6 +1017,39 @@ public class SettingsScreen extends Page {
             TextView note = Ui.sub(act, "点击主题卡片立即保存并应用；外观无需手动保存，所有修改均自动生效。");
             note.setPadding(0, Ui.dp(8), 0, 0);
             currentCard.addView(note);
+
+            addCardSection("默认主选项");
+            TextView defNote = Ui.sub(act, "下次打开应用时默认显示的页面；「YunX 网盘」进入 YunX 网盘平台页（账号子页）。");
+            defNote.setPadding(0, Ui.dp(6), 0, Ui.dp(4));
+            currentCard.addView(defNote);
+            final String[] dtKeys = {"local", "komi", "yunx_download", "yunx_drive"};
+            final String[] dtLabels = {"本机软件", "Komi Store", "YunX 下载", "YunX 网盘"};
+            final String curDt = draft.optString("default_main_tab", "local");
+            for (int r = 0; r < 2; r++) {
+                LinearLayout rowDt = Ui.hBox(act);
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rlp.topMargin = Ui.dp(6);
+                currentCard.addView(rowDt, rlp);
+                for (int c = 0; c < 2; c++) {
+                    final int idx = r * 2 + c;
+                    final String kv = dtKeys[idx];
+                    final boolean active = curDt.equals(kv);
+                    Button kb = Ui.btn(act, dtLabels[idx], Ui.BTN_NORMAL);
+                    kb.setTypeface(active ? android.graphics.Typeface.DEFAULT_BOLD : android.graphics.Typeface.DEFAULT);
+                    kb.setBackground(Ui.pressableBg(active ? Ui.accentBg : Ui.card, active ? Ui.accent : Ui.border, 10));
+                    kb.setOnClickListener(new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            if (active || suppressEvents) return;
+                            Ui.put(draft, "default_main_tab", kv);
+                            saveDraftSyncNow();
+                            buildDetail();
+                        }
+                    });
+                    LinearLayout.LayoutParams klp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                    if (c > 0) klp.leftMargin = Ui.dp(8);
+                    rowDt.addView(kb, klp);
+                }
+            }
         } else if (sectionIdx == 1) {
             addCardSection("下载位置与性能");
             JSONObject meta = act.settingsCache != null ? act.settingsCache.optJSONObject("meta") : null;
@@ -1013,7 +1059,9 @@ public class SettingsScreen extends Page {
             addText(currentCard, "retry_count", "失败自动重试次数", "0-10", true, false);
             addText(currentCard, "speed_limit_mbps", "下载限速（MB/s，0 为不限速）", "0", true, false);
             addSwitch(currentCard, "keep_awake", "下载时保持唤醒", "下载过程中防止 CPU 休眠", draft.optBoolean("keep_awake", true));
-            addSwitch(currentCard, "clipboard_detect", "识别剪贴板链接", "切到 YunX 时提示剪贴板中的分享或视频链接", draft.optBoolean("clipboard_detect", true));
+            addSwitch(currentCard, "auto_resume_download", "自动恢复下载", "下次打开应用时，自动恢复意外中断（如退出或进程被杀）的下载；手动暂停或已取消的任务不恢复", draft.optBoolean("auto_resume_download", true));
+            addSwitch(currentCard, "notify_download_progress", "通知栏下载进度", "下载时在系统通知栏显示进度与速度（Android 13 及以上需允许通知权限）", draft.optBoolean("notify_download_progress", true));
+            addSwitch(currentCard, "clipboard_detect", "识别剪贴板链接", "回到应用内时自动识别剪贴板中的分享或视频链接并弹窗提示", draft.optBoolean("clipboard_detect", true));
 
             addCardSection("GitHub 镜像加速");
             addMirrorSection(currentCard);
@@ -1146,7 +1194,7 @@ public class SettingsScreen extends Page {
             addSwitch(currentCard, "sync_auto", "自动同步", "应用启动或配置修改后自动同步", draft.optBoolean("sync_auto", false));
 
             JSONObject meta = act.settingsCache != null ? act.settingsCache.optJSONObject("meta") : null;
-            lastSyncTv = Ui.tv(act, "上次同步：" + (meta != null && meta.opt("last_sync") != null && !meta.isNull("last_sync") ? meta.optString("last_sync") : "从未同步"), 12, Ui.muted, false);
+            lastSyncTv = Ui.tv(act, fmtLastSyncText(meta), 12, Ui.muted, false);
             LinearLayout.LayoutParams lsp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             lsp.topMargin = Ui.dp(6);
             currentCard.addView(lastSyncTv, lsp);
@@ -1175,7 +1223,7 @@ public class SettingsScreen extends Page {
                 @Override public void onClick(View v) { act.requestInstallPermission(); }
             });
             if (act.notificationPermissionApplicable()) {
-                addPermRow(currentCard, "通知权限", "后台下载完成通知", act.hasNotificationPermission(), new View.OnClickListener() {
+                addPermRow(currentCard, "通知权限", "通知栏下载进度与完成提醒", act.hasNotificationPermission(), new View.OnClickListener() {
                     @Override public void onClick(View v) { act.requestNotificationPermission(); }
                 });
             }
@@ -1261,7 +1309,7 @@ public class SettingsScreen extends Page {
                 act.settingsCache = act.syncData("settings.get", Ui.kv());
                 JSONObject meta = act.settingsCache != null ? act.settingsCache.optJSONObject("meta") : null;
                 if (lastSyncTv != null && meta != null) {
-                    lastSyncTv.setText("上次同步：" + (meta.opt("last_sync") != null && !meta.isNull("last_sync") ? meta.optString("last_sync") : "从未同步"));
+                    lastSyncTv.setText(fmtLastSyncText(meta));
                 }
             }
         });

@@ -2358,9 +2358,9 @@ impl App {
         self.relink_pending.insert(e.id.clone());
         if from_form {
             self.relink_form_entry = Some(e.id.clone());
-            self.relink_form_msg = Some("正在查找主页 / GitHub 链接…".into());
+            self.relink_form_msg = Some("正在查找官网 / GitHub 链接…".into());
         }
-        self.toast_visible(format!("正在查找「{}」的主页 / GitHub 链接…", e.name), ToastKind::Info);
+        self.toast_visible(format!("正在查找「{}」的官网 / GitHub 链接…", e.name), ToastKind::Info);
         let id = e.id.clone();
         let name = e.name.clone();
         let winget = e.winget.trim().to_string();
@@ -5021,7 +5021,7 @@ impl App {
             String::new()
         };
         if !home_trim.is_empty() && !hide_home {
-            acts.push(("主页 ↗".into(), Btn::Ghost, 8, Some(home_trim.to_string())));
+            acts.push(("官网 ↗".into(), Btn::Ghost, 8, Some(home_trim.to_string())));
         }
         // 自动发现条目（或主页被去重收起时）：给出 GitHub 仓库入口按钮，直接点开仓库
         if !gh_btn_url.is_empty() && (e.auto || hide_home || home_trim.is_empty()) {
@@ -5403,7 +5403,7 @@ impl App {
         card_resp.context_menu(|ui| {
             ui.set_min_width(180.0);
             let busy = self.relink_pending.contains(&e.id);
-            let label = if busy { "正在查找主页 / GitHub…" } else { "重新查找主页 / GitHub" };
+            let label = if busy { "正在查找官网 / GitHub…" } else { "重新查找官网 / GitHub" };
             if ui.add_enabled(!busy, egui::Button::new(label)).clicked() {
                 ui.close_menu();
                 self.start_rediscover_links(ui.ctx(), e, false);
@@ -7212,7 +7212,7 @@ impl App {
                                             .as_ref()
                                             .map(|e| self.relink_pending.contains(&e.id))
                                             .unwrap_or(false);
-                                        let label = if busy { "查找中…" } else { "重新查找主页 / GitHub" };
+                                        let label = if busy { "查找中…" } else { "重新查找官网 / GitHub" };
                                         if !busy && button_w(ui, &pal, label, Btn::Ghost, 176.0).clicked() {
                                             relink_clicked = true;
                                         }
@@ -13285,7 +13285,7 @@ impl eframe::App for App {
                         let hp = if !info.homepage.trim().is_empty() { info.homepage.trim() } else { info.github.trim() };
                         if !hp.is_empty() {
                             new_download = hp.to_string();
-                            added.push("主页");
+                            added.push("官网");
                         }
                     }
                     if new_github.trim().is_empty() && !info.github.trim().is_empty() {
@@ -13319,9 +13319,9 @@ impl eframe::App for App {
                     if !added.is_empty() {
                         (format!("已为「{}」找到{}链接", orig_e.name, added.join("和")), ToastKind::Ok)
                     } else if !new_download.trim().is_empty() && !new_github.trim().is_empty() {
-                        (format!("「{}」主页与 GitHub 链接已齐全", orig_e.name), ToastKind::Info)
+                        (format!("「{}」官网与 GitHub 链接已齐全", orig_e.name), ToastKind::Info)
                     } else {
-                        (format!("「{}」暂未找到缺失的主页 / GitHub 链接", orig_e.name), ToastKind::Warn)
+                        (format!("「{}」暂未找到缺失的官网 / GitHub 链接", orig_e.name), ToastKind::Warn)
                     }
                 }
             };

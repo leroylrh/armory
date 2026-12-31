@@ -73,6 +73,9 @@ pub fn load() -> Settings {
     if s.sync_kind.trim().is_empty() {
         s.sync_kind = "folder".into();
     }
+    if !matches!(s.default_main_tab.as_str(), "local" | "komi" | "yunx_download" | "yunx_drive") {
+        s.default_main_tab = "local".into();
+    }
     // Android 默认下载期间保持唤醒（沿用原有行为）；仅首次创建设置时写入默认值
     if !exists {
         s.keep_awake = true;

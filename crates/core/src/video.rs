@@ -214,6 +214,158 @@ fn http_get(url: &str, headers: &[(String, String)]) -> Result<(String, String),
     }
 }
 
+fn info_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(6))
+        .timeout_read(Duration::from_secs(10))
+        .timeout_write(Duration::from_secs(10))
+        .build()
+}
+
+fn info_http_get(url: &str, cookie: &str, referer: &str) -> Result<String, String> {
+    let agent = info_agent();
+    let req = agent
+        .get(url)
+        .set("User-Agent", UA_CHROME)
+        .set("Accept-Language", "zh-CN,zh;q=0.9")
+        .set("Referer", referer)
+        .set("Cookie", cookie);
+    match req.call() {
+        Ok(resp) => {
+            let mut r = resp.into_reader();
+            let mut bytes = Vec::new();
+            r.read_to_end(&mut bytes).map_err(|e| format!("读取响应失败：{}", e))?;
+            Ok(String::from_utf8_lossy(&bytes).into_owned())
+        }
+        Err(ureq::Error::Status(code, _)) => Err(format!("HTTP {}", code)),
+        Err(e) => Err(format!("网络请求失败：{}", e)),
+    }
+}
+
+fn val_id_str(v: Option<&Value>) -> String {
+    let Some(v) = v else { return String::new() };
+    if let Some(s) = v.as_str() {
+        return s.trim().to_string();
+    }
+    if let Some(n) = v.as_i64() {
+        return n.to_string();
+    }
+    if let Some(n) = v.as_u64() {
+        return n.to_string();
+    }
+    String::new()
+}
+
+fn parse_bili_info_json(body: &str) -> crate::drive::AccountInfo {
+    let Ok(v) = serde_json::from_str::<Value>(body) else {
+        return crate::drive::AccountInfo { err: "B站返回非 JSON 数据".into(), ..Default::default() };
+    };
+    let code = v.get("code").and_then(|x| x.as_i64()).unwrap_or(-1);
+    let is_login = v.pointer("/data/isLogin").and_then(|x| x.as_bool()).unwrap_or(false);
+    if code == 0 && is_login {
+        let data = v.get("data").cloned().unwrap_or(Value::Null);
+        let uname = data.get("uname").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+        let mid = val_id_str(data.get("mid"));
+        return crate::drive::AccountInfo {
+            valid: Some(true),
+            nickname: uname,
+            account: mid,
+            ..Default::default()
+        };
+    }
+    if code == -101 || (code == 0 && !is_login) {
+        return crate::drive::AccountInfo { valid: Some(false), err: "账号未登录".into(), ..Default::default() };
+    }
+    crate::drive::AccountInfo { err: pick_str(&v, &["message"]), ..Default::default() }
+}
+
+fn parse_xhs_info_html(html: &str) -> crate::drive::AccountInfo {
+    let Some(start) = html.find("\"user\":{\"loggedIn\"") else {
+        return crate::drive::AccountInfo { err: "未解析到小红书用户状态".into(), ..Default::default() };
+    };
+    let rest = &html[start..];
+    let end_rel = rest.find("\"bannedInfo\"").or_else(|| rest.find("\"activeTab\"")).unwrap_or(rest.len().min(4000));
+    let end = end_rel.min(8000);
+    let slice = rest[..end].trim_end().trim_end_matches(',');
+    let stripped = slice.trim_start_matches("\"user\":");
+    let fixed = format!("{}{}", stripped, "}").replace("undefined", "null");
+    let Ok(v) = serde_json::from_str::<Value>(&fixed) else {
+        return crate::drive::AccountInfo { err: "解析小红书用户状态 JSON 失败".into(), ..Default::default() };
+    };
+    match v.get("loggedIn").and_then(|x| x.as_bool()) {
+        Some(true) => {
+            let ui = v.get("userInfo").cloned().unwrap_or(Value::Null);
+            let user_id = val_id_str(ui.get("userId"));
+            let red_id = val_id_str(ui.get("redId"));
+            let nick = ui
+                .get("nickname")
+                .or_else(|| ui.get("nickName"))
+                .or_else(|| v.get("nickname"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let acc = if !red_id.is_empty() { red_id } else { user_id };
+            crate::drive::AccountInfo { valid: Some(true), nickname: nick, account: acc, ..Default::default() }
+        }
+        Some(false) => crate::drive::AccountInfo { valid: Some(false), err: "未登录或登录态已失效".into(), ..Default::default() },
+        None => crate::drive::AccountInfo { err: "未识别小红书登录状态".into(), ..Default::default() },
+    }
+}
+
+fn html_unescape_meta(s: &str) -> String {
+    s.replace("&quot;", "\"")
+        .replace("&#039;", "'")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+fn parse_pixiv_info_html(html: &str) -> crate::drive::AccountInfo {
+    let re1 = Regex::new(r#"(?is)<meta[^>]*name=["']global-data["'][^>]*content=["']([^"']*)["']"#).ok();
+    let re2 = Regex::new(r#"(?is)<meta[^>]*content=["']([^"']*)["'][^>]*name=["']global-data["']"#).ok();
+    let cap = re1.as_ref().and_then(|r| r.captures(html)).or_else(|| re2.as_ref().and_then(|r| r.captures(html)));
+    let Some(c) = cap else {
+        return crate::drive::AccountInfo { err: "未解析到 Pixiv 用户数据".into(), ..Default::default() };
+    };
+    let decoded = html_unescape_meta(&c[1]);
+    let Ok(v) = serde_json::from_str::<Value>(&decoded) else {
+        return crate::drive::AccountInfo { err: "解析 Pixiv 用户数据失败".into(), ..Default::default() };
+    };
+    let ud = v.get("userData").cloned().unwrap_or(Value::Null);
+    let uid = val_id_str(ud.get("id"));
+    if !uid.is_empty() && uid != "0" {
+        let name = ud.get("name").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+        crate::drive::AccountInfo { valid: Some(true), nickname: name, account: uid, ..Default::default() }
+    } else {
+        crate::drive::AccountInfo { valid: Some(false), err: "未登录 Pixiv".into(), ..Default::default() }
+    }
+}
+
+/// 查询视频平台账号信息（B站 / 小红书 / Pixiv），结果结构与网盘 account_info 一致（无容量字段）
+pub fn account_info(key: &str, cookie: &str) -> crate::drive::AccountInfo {
+    if cookie.trim().is_empty() {
+        return crate::drive::AccountInfo { valid: Some(false), err: "凭证为空".into(), ..Default::default() };
+    }
+    match key {
+        COOKIE_BILIBILI => match info_http_get("https://api.bilibili.com/x/web-interface/nav", cookie, "https://www.bilibili.com/") {
+            Ok(body) => parse_bili_info_json(&body),
+            Err(e) => crate::drive::AccountInfo { err: e, ..Default::default() },
+        },
+        COOKIE_XHS => match info_http_get("https://www.xiaohongshu.com/explore", cookie, "https://www.xiaohongshu.com/") {
+            Ok(body) => parse_xhs_info_html(&body),
+            Err(e) => crate::drive::AccountInfo { err: e, ..Default::default() },
+        },
+        COOKIE_PIXIV => match info_http_get("https://www.pixiv.net/", cookie, "https://www.pixiv.net/") {
+            Ok(body) => parse_pixiv_info_html(&body),
+            Err(e) => crate::drive::AccountInfo { err: format!("{}（Pixiv 可能需要代理）", e), ..Default::default() },
+        },
+        _ => crate::drive::AccountInfo { err: "该平台不是视频账号".into(), ..Default::default() },
+    }
+}
+
 fn http_post_form(url: &str, headers: &[(String, String)], form: &[(&str, &str)]) -> Result<String, String> {
     let agent = agent();
     let mut req = agent.post(url);
@@ -1978,4 +2130,52 @@ pub fn download_hls(
     prog.total.store(done.max(1), Ordering::Relaxed);
     prog.done.store(done, Ordering::Relaxed);
     Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_bili_nav_logged_and_anon() {
+        let ok = parse_bili_info_json(r#"{"code":0,"data":{"isLogin":true,"uname":"测试UP主","mid":12345678}}"#);
+        assert_eq!(ok.valid, Some(true));
+        assert_eq!(ok.nickname, "测试UP主");
+        assert_eq!(ok.account, "12345678");
+        let anon = parse_bili_info_json(r#"{"code":-101,"message":"账号未登录","data":{"isLogin":false}}"#);
+        assert_eq!(anon.valid, Some(false));
+    }
+
+    #[test]
+    fn parse_xhs_state_logged_and_anon() {
+        let logged = r#"<script>window.__INITIAL_STATE__={"global":{},"user":{"loggedIn":true,"activated":true,"userInfo":{"userId":"5f123abc000000000100abcd","redId":"xiaohongshu123","nickname":"果果妈"},"follow":[],"userPageData":{},"activeTab":{"key":0}}</script>"#;
+        let i1 = parse_xhs_info_html(logged);
+        assert_eq!(i1.valid, Some(true));
+        assert_eq!(i1.nickname, "果果妈");
+        assert_eq!(i1.account, "xiaohongshu123");
+
+        let anon = r#"<script>window.__INITIAL_STATE__={"user":{"loggedIn":false,"activated":false,"userInfo":{"userId":undefined,"redId":undefined},"follow":[],"userPageData":{},"activeTab":{"key":0},"bannedInfo":{}}}</script>"#;
+        let i2 = parse_xhs_info_html(anon);
+        assert_eq!(i2.valid, Some(false));
+    }
+
+    #[test]
+    fn parse_pixiv_global_data() {
+        let html = r#"<html><head><meta name="global-data" content="{&quot;userData&quot;:{&quot;id&quot;:&quot;88223344&quot;,&quot;name&quot;:&quot;画师A&quot;}}"></head></html>"#;
+        let i1 = parse_pixiv_info_html(html);
+        assert_eq!(i1.valid, Some(true));
+        assert_eq!(i1.nickname, "画师A");
+        assert_eq!(i1.account, "88223344");
+
+        let anon = r#"<meta name="global-data" content="{&quot;userData&quot;:{&quot;id&quot;:&quot;&quot;}}">"#;
+        assert_eq!(parse_pixiv_info_html(anon).valid, Some(false));
+    }
+
+    #[test]
+    #[ignore]
+    fn live_video_info_anon_smoke() {
+        let b = account_info(COOKIE_BILIBILI, "SESSDATA=invalid_probe_value");
+        assert_eq!(b.valid, Some(false), "bili err={}", b.err);
+        let x = account_info(COOKIE_XHS, "web_session=010197badbadbadbadbadba; a1=18d123456789abcdef1234567890abcdef1234567890");
+        assert_eq!(x.valid, Some(false), "xhs err={}", x.err);
+    }
 }

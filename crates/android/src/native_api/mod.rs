@@ -34,6 +34,10 @@ pub struct Service {
     pub upload: Mutex<Value>,
     pub upload_cancel: Mutex<Arc<std::sync::atomic::AtomicBool>>,
     pub discover: Mutex<Value>,
+    pub auto_resume_done: std::sync::atomic::AtomicBool,
+    /// 本机软件 GitHub 更新检查结果：包名 -> {latest, tag, url}
+    pub local_updates: Mutex<HashMap<String, Value>>,
+    pub local_update: Mutex<Value>,
 }
 
 static SERVICE: OnceLock<Arc<Service>> = OnceLock::new();
@@ -48,11 +52,19 @@ impl Service {
             notices: Mutex::new(Vec::new()),
             share_sessions: Mutex::new(HashMap::new()),
             session_seq: AtomicU64::new(1),
-            pan_infos: Mutex::new(HashMap::new()),
+            pan_infos: Mutex::new(
+                std::fs::read_to_string(armory_core::util::appdata_dir().join("pan_infos_cache.json"))
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<HashMap<String, Value>>(&s).ok())
+                    .unwrap_or_default(),
+            ),
             web_login: Mutex::new((String::new(), String::new(), false, Arc::new(std::sync::atomic::AtomicBool::new(false)))),
             upload: Mutex::new(json!({"running": false, "tasks": [], "note": ""})),
             upload_cancel: Mutex::new(Arc::new(std::sync::atomic::AtomicBool::new(false))),
             discover: Mutex::new(json!({"running": false, "done": 0, "total": 0, "found": 0, "note": ""})),
+            auto_resume_done: std::sync::atomic::AtomicBool::new(false),
+            local_updates: Mutex::new(HashMap::new()),
+            local_update: Mutex::new(json!({"running": false, "checked": 0, "updates": 0, "msg": ""})),
         })
     }
 
@@ -104,6 +116,19 @@ impl Service {
     }
 
     pub fn tick(&self, seen_rev: u64) -> Value {
+        // 应用启动后首次 tick：若开启「自动恢复下载」，自动继续上次意外中断（非手动暂停）的下载任务
+        if self.auto_resume_done
+            .compare_exchange(false, true, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst)
+            .is_ok()
+        {
+            let s = crate::settings::load();
+            if s.auto_resume_download {
+                let n = self.tasks.auto_resume_interrupted();
+                if n > 0 {
+                    self.push_notice(format!("已自动恢复 {} 个上次中断的下载任务", n));
+                }
+            }
+        }
         let ops_map = self.finished.lock().map(|mut g| std::mem::take(&mut *g)).unwrap_or_default();
         let notices = self.notices.lock().map(|mut g| std::mem::take(&mut *g)).unwrap_or_default();
         let share_text = crate::take_shared_text()
@@ -118,6 +143,7 @@ impl Service {
             "running_tasks": running,
             "uploads": self.upload.lock().map(|g| g.clone()).unwrap_or_else(|_| json!({})),
             "discover": self.discover.lock().map(|g| g.clone()).unwrap_or_else(|_| json!({})),
+            "local_update": self.local_update.lock().map(|g| g.clone()).unwrap_or_else(|_| json!({})),
         });
         if let Some(arr) = tasks_val {
             out["tasks"] = arr;
@@ -158,6 +184,7 @@ pub fn repo_to_json(r: &komi::Repo) -> Value {
         "topics": r.topics,
         "topic_codes": r.topic_codes,
         "pushed_at": r.pushed_at,
+        "owner_avatar": r.owner_avatar,
     })
 }
 
@@ -179,6 +206,7 @@ pub fn repo_from_json(v: &Value) -> komi::Repo {
             .map(|arr| arr.iter().filter_map(|s| s.as_str().map(|x| x.to_string())).collect())
             .unwrap_or_default(),
         pushed_at: arg_s(v, "pushed_at").to_string(),
+        owner_avatar: arg_s(v, "owner_avatar").to_string(),
     }
 }
 
@@ -206,6 +234,7 @@ pub fn entry_to_json(e: &drive::Entry) -> Value {
         "name": e.name,
         "size": e.size,
         "is_dir": e.is_dir,
+        "previewable": !e.is_dir && drive::is_previewable(&e.name),
         "token": e.token,
         "mtime": e.mtime,
         "mtime_text": if e.mtime > 0 { format_ts(e.mtime) } else { String::new() },
@@ -262,6 +291,30 @@ fn dispatch(svc: &Arc<Service>, action: &str, a: &Value) -> Result<Value, String
             Ok(Value::Null)
         }
         "clipboard.get" => Ok(Value::String(crate::clipboard_text())),
+        "clipboard.detect" => {
+            let raw = arg_s(a, "text");
+            let t = raw.trim();
+            if t.len() < 8 || t.len() > 1500 {
+                return Ok(json!({"supported": false}));
+            }
+            if let Some(p) = armory_core::yunx::clipboard_candidate(t) {
+                return Ok(json!({
+                    "supported": true,
+                    "kind": "链接分享",
+                    "url": p.url,
+                    "passcode": p.passcode,
+                }));
+            }
+            if let Some(v) = armory_core::video::detect_link(t) {
+                return Ok(json!({
+                    "supported": true,
+                    "kind": "视频解析",
+                    "url": v.url,
+                    "passcode": "",
+                }));
+            }
+            Ok(json!({"supported": false}))
+        }
         "sys.open_url" => {
             crate::open_url(arg_s(a, "url"))?;
             Ok(Value::Null)

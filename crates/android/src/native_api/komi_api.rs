@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 fn has_cjk(s: &str) -> bool {
-    s.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
+    komi::mostly_cjk(s)
 }
 
 fn tr_prefix(kind: u8) -> &'static str {
@@ -186,14 +186,18 @@ pub fn handle(_svc: &Arc<Service>, action: &str, a: &Value) -> Option<Result<Val
         "komi.local_lists" => {
             let f = komi::load();
             let favs: Vec<Value> = f.favorites.iter().map(repo_to_json).collect();
-            let inst: Vec<Value> = f.installed.iter().map(|i| json!({
-                "full_name": i.full_name,
-                "name": i.name,
-                "version": i.version,
-                "asset": i.asset,
-                "path": i.path,
-                "time": i.time,
-            })).collect();
+            let inst: Vec<Value> = f.installed.iter().map(|i| {
+                let oa = f.favorites.iter().find(|r| r.full_name.eq_ignore_ascii_case(&i.full_name)).map(|r| r.owner_avatar.clone()).unwrap_or_default();
+                json!({
+                    "full_name": i.full_name,
+                    "name": i.name,
+                    "version": i.version,
+                    "asset": i.asset,
+                    "path": i.path,
+                    "time": i.time,
+                    "owner_avatar": oa,
+                })
+            }).collect();
             let token_set = !crate::settings::active().github_token.trim().is_empty();
             Ok(json!({"favorites": favs, "installed": inst, "token_set": token_set}))
         }
@@ -226,8 +230,15 @@ pub fn handle(_svc: &Arc<Service>, action: &str, a: &Value) -> Option<Result<Val
                     if let Some(ent) = cache.get(&key) {
                         if let Some(cached_data) = ent.get("data").cloned() {
                             let has_rel = cached_data.get("release").map(|r| !r.is_null()).unwrap_or(false);
-                            let has_md = cached_data.get("readme").and_then(|s| s.as_str()).map(|s| !s.trim().is_empty()).unwrap_or(false);
-                            if has_rel || has_md {
+                            let cached_md = cached_data.get("readme").and_then(|s| s.as_str()).unwrap_or("");
+                            let md_zh_checked = cached_data.get("readme_checked_zh").and_then(|v| v.as_bool()).unwrap_or(false);
+                            // 旧缓存的英文 README 未检查过中文 README 时，重新拉取一次（命中中文 README 后写回缓存）
+                            let md_ok = (cached_md.trim().is_empty() && cached_data.get("readme").is_some())
+                                || komi::mostly_cjk(cached_md) || md_zh_checked;
+                            if has_rel && md_ok {
+                                return Some(Ok(detail_cache_merge_local(cached_data, &full, true, false, String::new())));
+                            }
+                            if has_rel && cached_md.trim().is_empty() {
                                 return Some(Ok(detail_cache_merge_local(cached_data, &full, true, false, String::new())));
                             }
                         }
@@ -252,6 +263,7 @@ pub fn handle(_svc: &Arc<Service>, action: &str, a: &Value) -> Option<Result<Val
                 let desc_zh = f.translations.get(&full).cloned().unwrap_or_default();
                 let readme_zh = f.readme_translations.get(&full).cloned().unwrap_or_default();
                 let installed_ver = f.installed.iter().find(|i| i.full_name.eq_ignore_ascii_case(&full)).map(|i| i.version.clone()).unwrap_or_default();
+                let installed_apk = f.installed.iter().find(|i| i.full_name.eq_ignore_ascii_case(&full)).map(|i| i.path.clone()).unwrap_or_default();
                 let readme_str = readme_res.unwrap_or_default();
                 let rel_err_str = res.as_ref().err().cloned().unwrap_or_default();
                 let cacheable = res.is_ok() || !readme_str.trim().is_empty();
@@ -281,6 +293,8 @@ pub fn handle(_svc: &Arc<Service>, action: &str, a: &Value) -> Option<Result<Val
                             "readme_zh": readme_zh,
                             "release_tr_key": ver_key,
                             "installed_version": installed_ver,
+                            "installed_apk": installed_apk,
+                            "readme_checked_zh": true,
                             "plat": komi::current_platform(),
                         })
                     }
@@ -294,6 +308,8 @@ pub fn handle(_svc: &Arc<Service>, action: &str, a: &Value) -> Option<Result<Val
                         "readme_zh": readme_zh,
                         "release_tr_key": full,
                         "installed_version": installed_ver,
+                            "installed_apk": installed_apk,
+                        "readme_checked_zh": true,
                         "plat": komi::current_platform(),
                     }),
                 };
@@ -417,6 +433,7 @@ fn detail_cache_merge_local(mut d: Value, full: &str, from_cache: bool, refresh_
             .cloned().unwrap_or_default();
         obj.insert("release_zh".into(), json!(rel_zh));
         obj.insert("installed_version".into(), json!(f.installed.iter().find(|i| i.full_name.eq_ignore_ascii_case(full)).map(|i| i.version.clone()).unwrap_or_default()));
+        obj.insert("installed_apk".into(), json!(f.installed.iter().find(|i| i.full_name.eq_ignore_ascii_case(full)).map(|i| i.path.clone()).unwrap_or_default()));
         if refresh_failed { obj.insert("release_err".into(), json!(err)); }
     }
     d

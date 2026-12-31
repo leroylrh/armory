@@ -72,22 +72,48 @@ fn info_to_json(i: &drive::AccountInfo) -> Value {
     })
 }
 
-fn account_json(a: &yunx::PanAccount, is_primary: bool, info: Option<&Value>, invalid_hint: bool) -> Value {
+fn is_video_acct_key(key: &str) -> bool {
+    matches!(key, video::COOKIE_BILIBILI | video::COOKIE_XHS | video::COOKIE_PIXIV)
+}
+
+fn account_json(key: &str, a: &yunx::PanAccount, is_primary: bool, info: Option<&Value>, invalid_hint: bool) -> Value {
+    let is_vid = is_video_acct_key(key);
     let dn = a.display_name();
-    let name = if dn.is_empty() {
-        "已登录账号".to_string()
-    } else if a.remark.trim().is_empty() && a.nickname.trim().is_empty() {
-        drive::mask_account(&dn)
+    let cached_nick = info
+        .and_then(|i| i.get("nickname").and_then(|x| x.as_str()))
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let cached_acc = info
+        .and_then(|i| i.get("account").and_then(|x| x.as_str()))
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let name = if !dn.is_empty() {
+        if !is_vid && a.remark.trim().is_empty() && a.nickname.trim().is_empty() {
+            drive::mask_account(&dn)
+        } else {
+            dn
+        }
+    } else if !cached_nick.is_empty() {
+        cached_nick.clone()
+    } else if !cached_acc.is_empty() {
+        if is_vid { cached_acc.clone() } else { drive::mask_account(&cached_acc) }
     } else {
-        dn
+        "已登录账号".to_string()
+    };
+    let nick_out = if !a.nickname.trim().is_empty() {
+        a.nickname.trim().to_string()
+    } else {
+        cached_nick
     };
     let acc = info
         .and_then(|i| i.get("account").and_then(|x| x.as_str()))
         .filter(|s| !s.is_empty())
-        .unwrap_or(&a.account)
+        .unwrap_or(if a.account.trim().is_empty() { cached_acc.as_str() } else { a.account.as_str() })
         .to_string();
     let acct_txt = if acc.trim().is_empty() || (acc.starts_with("http://") || acc.starts_with("https://")) {
         String::new()
+    } else if is_vid {
+        if acc.trim() == name || name == "已登录账号" { String::new() } else { format!("ID {}", acc.trim()) }
     } else {
         format!("· {}", drive::mask_account(&acc))
     };
@@ -96,6 +122,7 @@ fn account_json(a: &yunx::PanAccount, is_primary: bool, info: Option<&Value>, in
     json!({
         "id": a.id,
         "name": name,
+        "nick_name": nick_out,
         "acct_text": acct_txt,
         "is_primary": is_primary,
         "via_label": a.via_label(),
@@ -144,7 +171,7 @@ fn build_accounts_json(svc: &Service) -> Value {
             for a in &accounts {
                 let is_p = a.id == primary_id;
                 let info = pan_infos.get(&a.id);
-                a_items.push(account_json(a, is_p, info, false));
+                a_items.push(account_json(key, a, is_p, info, false));
             }
             let primary_val = a_items.first().cloned().unwrap_or(Value::Null);
             cards.push(json!({
@@ -167,6 +194,8 @@ fn build_accounts_json(svc: &Service) -> Value {
                 "accounts": a_items,
             }));
         }
+        // 已有登录凭据的账号（包括已失效的）排在未登录平台前面，组内保持原有平台顺序
+        cards.sort_by_key(|c| if c.get("logged").and_then(|v| v.as_bool()).unwrap_or(false) { 0 } else { 1 });
         (cards, logged_n)
     };
 
@@ -378,13 +407,14 @@ pub fn handle(svc: &Arc<Service>, action: &str, a: &Value) -> Option<Result<Valu
         "accounts.refresh" => {
             let filter_key = arg_s(a, "key").to_string();
             let login = yunx::load_login();
-            let mut targets: Vec<(String, String, yunx::Platform, String)> = Vec::new();
-            for p in yunx::account_platforms() {
+            let video_keys: Vec<&'static str> = yunx::video_account_platforms().into_iter().map(|p| p.key).collect();
+            let mut targets: Vec<(String, String, Option<yunx::Platform>, String)> = Vec::new();
+            for p in yunx::account_platforms().into_iter().chain(yunx::video_account_platforms()) {
                 if !filter_key.is_empty() && filter_key != p.key {
                     continue;
                 }
-                let Some(pl) = drive::platform_of_key(p.key) else { continue };
-                if !drive::is_drive_platform(pl) {
+                let pl = drive::platform_of_key(p.key).filter(|x| drive::is_drive_platform(*x));
+                if pl.is_none() && !video_keys.contains(&p.key) {
                     continue;
                 }
                 for acc in login.accounts_of(p.key) {
@@ -393,20 +423,25 @@ pub fn handle(svc: &Arc<Service>, action: &str, a: &Value) -> Option<Result<Valu
             }
             let mut updated = 0usize;
             let mut meta_updates: Vec<(String, String, String, String)> = Vec::new();
-            for (key, id, pl, cred) in targets {
+            for (key, id, pl_opt, cred) in targets {
                 if cred.trim().is_empty() {
                     continue;
                 }
-                let mut info = drive::account_info(pl, &cred);
-                if info.valid == Some(true) && info.total.unwrap_or(0) == 0 && drive::supports_quota_info(pl) {
-                    std::thread::sleep(Duration::from_millis(1200));
-                    let again = drive::account_info(pl, &cred);
-                    if again.used.is_some() || again.total.unwrap_or(0) > 0 {
-                        info = drive::AccountInfo {
-                            nickname: if again.nickname.is_empty() { info.nickname } else { again.nickname },
-                            account: if again.account.is_empty() { info.account } else { again.account },
-                            ..again
-                        };
+                let mut info = match pl_opt {
+                    Some(pl) => drive::account_info(pl, &cred),
+                    None => video::account_info(&key, &cred),
+                };
+                if let Some(pl) = pl_opt {
+                    if info.valid == Some(true) && info.total.unwrap_or(0) == 0 && drive::supports_quota_info(pl) {
+                        std::thread::sleep(Duration::from_millis(1200));
+                        let again = drive::account_info(pl, &cred);
+                        if again.used.is_some() || again.total.unwrap_or(0) > 0 {
+                            info = drive::AccountInfo {
+                                nickname: if again.nickname.is_empty() { info.nickname } else { again.nickname },
+                                account: if again.account.is_empty() { info.account } else { again.account },
+                                ..again
+                            };
+                        }
                     }
                 }
                 if !info.nickname.is_empty() || !info.account.is_empty() {
@@ -414,6 +449,9 @@ pub fn handle(svc: &Arc<Service>, action: &str, a: &Value) -> Option<Result<Valu
                 }
                 if let Ok(mut g) = svc.pan_infos.lock() {
                     g.insert(id, info_to_json(&info));
+                    if let Ok(txt) = serde_json::to_string(&*g) {
+                        let _ = std::fs::write(armory_core::util::appdata_dir().join("pan_infos_cache.json"), txt);
+                    }
                 }
                 updated += 1;
             }
@@ -449,7 +487,10 @@ pub fn handle(svc: &Arc<Service>, action: &str, a: &Value) -> Option<Result<Valu
                 Err("请粘贴 Cookie 或凭证".into())
             } else {
                 let mut login = yunx::load_login();
-                login.add_account(&key, &cookie, new_account, "cookie", "");
+                let id = login.add_account(&key, &cookie, new_account, "cookie", "");
+                if is_video_acct_key(&key) {
+                    fetch_video_info_sync(&svc, &key, &id, &cookie, &mut login);
+                }
                 yunx::save_login(&login);
                 Ok(json!({"msg": "已保存凭证"}))
             }
@@ -476,6 +517,9 @@ pub fn handle(svc: &Arc<Service>, action: &str, a: &Value) -> Option<Result<Valu
                         yunx::save_login(&login);
                         if let Ok(mut g) = svc.pan_infos.lock() {
                             g.remove(&id);
+                            if let Ok(txt) = serde_json::to_string(&*g) {
+                                let _ = std::fs::write(armory_core::util::appdata_dir().join("pan_infos_cache.json"), txt);
+                            }
                         }
                     }
                 }
@@ -619,6 +663,22 @@ fn login_password_action(a: &Value) -> Result<Value, String> {
     Ok(json!({"msg": "登录成功"}))
 }
 
+fn fetch_video_info_sync(svc: &Service, key: &str, id: &str, cookie: &str, login: &mut yunx::PanLogin) {
+    if !is_video_acct_key(key) {
+        return;
+    }
+    let info = video::account_info(key, cookie);
+    if !info.nickname.is_empty() || !info.account.is_empty() {
+        login.update_meta(key, id, &info.nickname, &info.account);
+    }
+    if let Ok(mut g) = svc.pan_infos.lock() {
+        g.insert(id.to_string(), info_to_json(&info));
+        if let Ok(txt) = serde_json::to_string(&*g) {
+            let _ = std::fs::write(armory_core::util::appdata_dir().join("pan_infos_cache.json"), txt);
+        }
+    }
+}
+
 fn parse_input_and_store(svc: &Arc<Service>, text: &str) -> Result<Value, String> {
     // 先解析得到结果（分享类型在 parse_input 里不带 ctx，所以在这里直接处理分享以保存会话）
     let text = text.trim();
@@ -714,6 +774,9 @@ fn accounts_login_web(svc: &Arc<Service>, key: &str, new_account: bool) -> Resul
         if let Some(cred) = cred {
             let mut login = yunx::load_login();
             let id = login.add_account(key, &cred, new_account, "web", "");
+            if is_video_acct_key(key) {
+                fetch_video_info_sync(svc, key, &id, &cred, &mut login);
+            }
             yunx::save_login(&login);
             crate::web_login_close();
             result = Ok(json!({

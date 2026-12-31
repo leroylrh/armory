@@ -47,6 +47,31 @@ public class WebLoginActivity extends Activity {
     private static final String SCRIPT_123 =
         "(function(){try{return String(localStorage.getItem('authorToken')||'');}catch(e){return '';}})()";
 
+    private static final String SCRIPT_ALIYUN =
+        "(function(){try{" +
+        "var pick='';" +
+        "function scan(st){if(!st)return '';try{var d0=st.getItem('token');if(d0){var d=JSON.parse(d0);if(d&&d.refresh_token)return d0;}}catch(e){}try{for(var i=0;i<st.length;i++){var k=st.key(i);if(!k)continue;var s=st.getItem(k);if(!s||s.indexOf('refresh_token')<0)continue;try{var v=JSON.parse(s);if(v&&v.refresh_token)return s;}catch(e){}}}catch(e){}return '';}" +
+        "try{pick=scan(localStorage);}catch(e){}" +
+        "if(!pick){try{pick=scan(sessionStorage);}catch(e){}}" +
+        "if(!pick)return '';" +
+        "var obj=JSON.parse(pick);if(!obj||typeof obj!=='object'||!obj.refresh_token)return '';" +
+        "return JSON.stringify(obj);" +
+        "}catch(e){return '';}})()";
+
+    private static final String SCRIPT_GUANGYA =
+        "(function(){try{" +
+        "var pick=null,keyUsed='';" +
+        "try{var sub=localStorage.getItem('current_sub');if(sub){var kk='credentials_'+'aMe-8VSlkrbQXpUR'+'@'+sub;var ss=localStorage.getItem(kk);if(ss){var vv=JSON.parse(ss);if(vv&&vv.access_token){pick=vv;keyUsed=kk;}}}}catch(e){}" +
+        "if(!pick){for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);if(!k||k.indexOf('credentials_')!==0)continue;var s=localStorage.getItem(k);if(!s||s.indexOf('access_token')<0)continue;try{var v=JSON.parse(s);if(v&&v.access_token&&String(v.access_token).length>10){pick=v;keyUsed=k;}}catch(e){}}}" +
+        "if(!pick)return '';" +
+        "var client='aMe-8VSlkrbQXpUR';" +
+        "var rest=keyUsed.slice('credentials_'.length);var at=rest.indexOf('@');if(at>=0)rest=rest.slice(0,at);" +
+        "if(rest)client=rest;" +
+        "var out={access_token:pick.access_token,refresh_token:pick.refresh_token||'',client_id:client};" +
+        "try{var dev=localStorage.getItem('swangpan_web_device_id');if(dev)out.device_id=dev;}catch(e){}" +
+        "return JSON.stringify(out);" +
+        "}catch(e){return '';}})()";
+
     private static final String SCRIPT_XUNLEI =
         "(function(){try{" +
         "var cid='Xqp0kJBXWhwaTpB6';var pick='';" +
@@ -168,7 +193,10 @@ public class WebLoginActivity extends Activity {
 
     private void probe() {
         if (!running || web == null) return;
-        String js = "123".equals(key) ? SCRIPT_123 : ("xunlei".equals(key) ? SCRIPT_XUNLEI : null);
+        String js = "123".equals(key) ? SCRIPT_123
+            : ("xunlei".equals(key) ? SCRIPT_XUNLEI
+            : ("aliyun".equals(key) ? SCRIPT_ALIYUN
+            : ("guangya".equals(key) ? SCRIPT_GUANGYA : null)));
         if (js != null && !probing) {
             probing = true;
             try {

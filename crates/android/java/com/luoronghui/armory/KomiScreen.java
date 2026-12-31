@@ -857,6 +857,61 @@ public class KomiScreen extends Page {
         return b;
     }
 
+    /// 原文是否以中文为主：先剥离代码块、行内代码、URL 与 HTML 标签，汉字 ≥8 且占剩余非空白字符 ≥12%
+    private static boolean mostlyCjk(String s) {
+        if (s == null || s.trim().isEmpty()) return false;
+        StringBuilder cleaned = new StringBuilder(Math.min(s.length(), 40000));
+        boolean inFence = false;
+        String[] lines = s.split("\n", -1);
+        for (String line : lines) {
+            String t = line.replaceFirst("^\\s+", "");
+            if (t.startsWith("```") || t.startsWith("~~~")) {
+                inFence = !inFence;
+                continue;
+            }
+            if (inFence) continue;
+            int i = 0, n = line.length();
+            while (i < n) {
+                char c = line.charAt(i);
+                if (c == '`') {
+                    i++;
+                    while (i < n && line.charAt(i) != '`') i++;
+                    i++;
+                    continue;
+                }
+                if (c == '<' && i + 1 < n) {
+                    char p = line.charAt(i + 1);
+                    if ((p >= 'a' && p <= 'z') || (p >= 'A' && p <= 'Z') || p == '/' || p == '!') {
+                        i += 2;
+                        while (i < n && line.charAt(i) != '>') i++;
+                        i++;
+                        continue;
+                    }
+                }
+                if (c == 'h' && (line.startsWith("http://", i) || line.startsWith("https://", i))) {
+                    i += 5;
+                    while (i < n) {
+                        char c2 = line.charAt(i);
+                        if (Character.isWhitespace(c2) || c2 == ')' || c2 == ']' || c2 == '<' || c2 == '>') break;
+                        i++;
+                    }
+                    continue;
+                }
+                cleaned.append(c);
+                i++;
+            }
+            cleaned.append('\n');
+        }
+        int cjk = 0, total = 0;
+        for (int i = 0; i < cleaned.length(); i++) {
+            char ch = cleaned.charAt(i);
+            if (Character.isWhitespace(ch)) continue;
+            total++;
+            if (ch >= '\u4e00' && ch <= '\u9fff') cjk++;
+        }
+        return (cjk >= 8 && cjk * 25 >= total * 3) || (cjk >= 500 && cjk * 100 >= total * 6);
+    }
+
     private LinearLayout dBtnRow(Button... btns) {
         boolean land = Ui.isLandscape(act);
         LinearLayout r = Ui.hBox(act);
@@ -941,22 +996,27 @@ public class KomiScreen extends Page {
         if (Ui.s(detailData, "release_zh").isEmpty() && !hasCjk(relBody) && !relBody.isEmpty()) {
             runTranslate(2, relKey, relBody, true);
         }
-        String readme = detailData.optString("readme", "");
-        if (readme.length() > 0 && !readme.equals("null") && Ui.s(detailData, "readme_zh").isEmpty() && !hasCjk(readme)) {
-            runTranslate(1, full, readme, true);
-        }
+        // README 不自动后台翻译（长文分段耗时久会卡住按钮且失败静默），由用户点击「翻译 README」触发
     }
 
     private void runTranslate(final int kind, final String key, final String text, final boolean auto) {
-        if (text == null || text.trim().isEmpty()) return;
-        if (translating.contains(kind)) return;
+        if (text == null || text.trim().isEmpty()) {
+            if (!auto) act.toast("没有可翻译的内容");
+            return;
+        }
+        if (translating.contains(kind)) {
+            if (!auto) act.toast("正在翻译中，请稍候…");
+            return;
+        }
         translating.add(kind);
+        if (!auto) act.toast(kind == 1 ? "正在翻译 README，完成后自动显示中文…" : "正在翻译…");
         if (!auto || detailData != null) renderDetailContentPreservingScroll();
         act.async("komi.translate", Ui.kv("kind", kind, "key", key, "text", text, "auto", auto), new MainActivity.Cb() {
             @Override public void done(boolean ok, Object data, String err) {
                 translating.remove(kind);
                 if (ok && detailData != null) {
                     JSONObject d = Ui.jo(data);
+                    boolean applied = false;
                     if (d != null) {
                         boolean skipped = d.optBoolean("skipped", false);
                         String zh = Ui.s(d, "zh");
@@ -964,14 +1024,19 @@ public class KomiScreen extends Page {
                             if (kind == 0) { Ui.put(detailData, "desc_zh", zh); showZhDesc = true; cardTrans.put(key, zh); cardOrigSet.remove(key); adapter.notifyDataSetChanged(); }
                             else if (kind == 1) { Ui.put(detailData, "readme_zh", zh); showZhReadme = true; }
                             else if (kind == 2) { Ui.put(detailData, "release_zh", zh); showZhRelease = true; }
-                        } else if (!auto && !skipped) {
-                            String msg = Ui.s(d, "message");
-                            act.toast(msg.isEmpty() ? "已翻译或无需翻译" : msg);
+                            applied = true;
+                            if (!auto) act.toast(kind == 1 ? "README 翻译完成" : "翻译完成");
                         }
+                        if (!applied && !auto) {
+                            String msg = Ui.s(d, "message");
+                            act.toast(msg.isEmpty() ? "没有可显示的新译文" : msg);
+                        }
+                    } else if (!auto) {
+                        act.toast("翻译返回异常，请稍后重试");
                     }
                     renderDetailContentPreservingScroll();
                 } else if (!auto) {
-                    act.toast(err);
+                    act.toast(err == null || err.trim().isEmpty() ? "翻译失败，请稍后重试" : err);
                     renderDetailContentPreservingScroll();
                 }
             }
@@ -1074,7 +1139,7 @@ public class KomiScreen extends Page {
         dRows.add(mhRow);
     }
 
-    /** README 纯文本预览：与 Windows md_preview_readme 一致，不限 420 行（正文在限高滚动框内查看）。 */
+    /** README 纯文本预览：与 Windows md_preview_readme 一致，不限 420 行（正文直接平铺在详情页外层滚动中）。 */
     private static String previewPlainText(String md) {
         List<String[]> lines = mdPreviewLines(md, true);
         StringBuilder sb = new StringBuilder();
@@ -1358,11 +1423,26 @@ public class KomiScreen extends Page {
             LinearLayout c = Ui.card(act);
             w.addView(c, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+            LinearLayout titleRow = Ui.hBox(act);
+            titleRow.setGravity(Gravity.CENTER_VERTICAL);
+            android.widget.ImageView dAvatarIv = new android.widget.ImageView(act);
+            dAvatarIv.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+            LinearLayout.LayoutParams davLp = new LinearLayout.LayoutParams(Ui.dp(46), Ui.dp(46));
+            davLp.rightMargin = Ui.dp(12);
+            titleRow.addView(dAvatarIv, davLp);
+            String dAv = Ui.s(detailData, "owner_avatar");
+            if (dAv.isEmpty()) dAv = Ui.s(currentRepo, "owner_avatar");
+            AvatarLoader.loadRepo(act, Ui.s(currentRepo, "name"), Ui.s(currentRepo, "full_name"), dAv, Ui.s(detailData, "installed_apk"), true, dAvatarIv, 46);
+
+            LinearLayout titleCol = Ui.vBox(act);
             TextView nameTv = Ui.tv(act, Ui.s(currentRepo, "name", Ui.s(currentRepo, "full_name")), 16, Ui.text, true);
-            c.addView(nameTv);
+            titleCol.addView(nameTv);
             TextView fullTv = Ui.tv(act, Ui.s(currentRepo, "full_name"), 12, Ui.muted, false);
             Ui.oneLine(fullTv);
-            fullTv.setPadding(0, Ui.dp(2), 0, 0); c.addView(fullTv);
+            fullTv.setPadding(0, Ui.dp(3), 0, 0);
+            titleCol.addView(fullTv);
+            titleRow.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            c.addView(titleRow);
 
             JSONObject rel = Ui.jo(detailData.opt("release"));
             String relVer = rel != null ? Ui.s(rel, "ver", Ui.s(rel, "tag")) : "";
@@ -1406,6 +1486,7 @@ public class KomiScreen extends Page {
                 }
             });
             infoTrBtn.setEnabled(!translating.contains(0));
+            final boolean needInfoTrBtn = hasDescZh || (descOrig != null && !descOrig.trim().isEmpty() && !mostlyCjk(descOrig));
             Button ghBtn = dBtn("GitHub ↗", new View.OnClickListener() {
                 @Override public void onClick(View v) { act.openUrl(Ui.s(currentRepo, "html_url")); }
             });
@@ -1419,7 +1500,9 @@ public class KomiScreen extends Page {
             Button favBtn = dBtn(detailFaved ? "已收藏 ✓" : "收藏", new View.OnClickListener() {
                 @Override public void onClick(View v) { toggleFav(); }
             });
-            if (Ui.isLandscape(act)) {
+            if (!needInfoTrBtn) {
+                c.addView(dBtnRow(ghBtn, starBtn, favBtn));
+            } else if (Ui.isLandscape(act)) {
                 c.addView(dBtnRow(infoTrBtn, ghBtn, starBtn, favBtn));
             } else {
                 c.addView(dBtnRow(infoTrBtn, ghBtn));
@@ -1553,7 +1636,9 @@ public class KomiScreen extends Page {
                 }
             });
             rBtn.setEnabled(!translating.contains(2));
-            rh.addView(rBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(38)));
+            if (hasRelZh || (relBody != null && !relBody.trim().isEmpty() && !mostlyCjk(relBody))) {
+                rh.addView(rBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(38)));
+            }
             c.addView(rh);
 
             if (rel == null) {
@@ -1652,7 +1737,8 @@ public class KomiScreen extends Page {
             final String readmeOrigF = readmeOrig;
             final boolean hasRdZh = Ui.s(detailData, "readme_zh").trim().length() > 0;
             final boolean showingTr = showZhReadme && hasRdZh;
-            if (showingTr) mh.addView(pill("中文"));
+            final boolean rdNativeZh = mostlyCjk(readmeOrigF);
+            if (showingTr || rdNativeZh) mh.addView(pill("中文"));
             String mLabel = translating.contains(1) ? "翻译中…" : (hasRdZh ? (showingTr ? "显示原文" : "显示译文") : "翻译 README");
             Button mBtn = dBtn(mLabel, new View.OnClickListener() {
                 @Override public void onClick(View v) {
@@ -1660,38 +1746,22 @@ public class KomiScreen extends Page {
                     else runTranslate(1, Ui.s(currentRepo, "full_name"), readmeOrigF, false);
                 }
             });
-            mBtn.setEnabled(!translating.contains(1) || !hasRdZh);
-            mh.addView(mBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(38)));
+            mBtn.setEnabled(!translating.contains(1));
+            if (hasRdZh || (!readmeOrigF.trim().isEmpty() && !rdNativeZh)) {
+                mh.addView(mBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(38)));
+            }
             c.addView(mh);
 
             if (row.s1.isEmpty()) {
                 TextView empty = Ui.sub(act, "（该仓库没有可读取的 README）");
                 empty.setPadding(0, Ui.dp(8), 0, 0); c.addView(empty);
             } else {
-                // README 不限制 420 行，但放在固定高度滚动框内查看（与桌面端一致，框内滑动不带动外层详情列表）
-                final ScrollView sv = new ScrollView(act);
-                sv.setFillViewport(false);
-                sv.setVerticalScrollBarEnabled(true);
-                sv.setNestedScrollingEnabled(true);
+                // README 正文直接平铺在详情页外层滚动里，不套内嵌固定高度滚动容器
                 TextView body = Ui.tv(act, row.s1, 12.5f, Ui.text2, false);
                 body.setLineSpacing(Ui.dp(2), 1.05f);
-                body.setPadding(0, Ui.dp(6), 0, Ui.dp(8));
-                sv.addView(body, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-                int boxH = Ui.dp(Ui.isLandscape(act) ? 200 : 320);
-                LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, boxH);
-                slp.topMargin = Ui.dp(4);
-                c.addView(sv, slp);
-                sv.setOnTouchListener(new View.OnTouchListener() {
-                    @Override public boolean onTouch(View v, android.view.MotionEvent ev) {
-                        int a = ev.getActionMasked();
-                        if (a == android.view.MotionEvent.ACTION_DOWN) {
-                            if (v.getParent() != null) v.getParent().requestDisallowInterceptTouchEvent(true);
-                        } else if (a == android.view.MotionEvent.ACTION_UP || a == android.view.MotionEvent.ACTION_CANCEL) {
-                            if (v.getParent() != null) v.getParent().requestDisallowInterceptTouchEvent(false);
-                        }
-                        return false;
-                    }
-                });
+                body.setPadding(0, Ui.dp(8), 0, Ui.dp(4));
+                body.setTextIsSelectable(true);
+                c.addView(body, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             }
             return w;
         }
@@ -1839,7 +1909,17 @@ public class KomiScreen extends Page {
             if (descStr.trim().isEmpty()) descStr = origDesc.isEmpty() ? descZhCard : origDesc;
 
             if (!installedRow) {
-                // 第一行：名称（左）+ 星标胶囊（右）
+                // 头部：左侧仓库头像 + 右侧两行（名称+星标胶囊 / full_name），不增加卡片固定高度
+                LinearLayout headRow = Ui.hBox(act);
+                headRow.setGravity(Gravity.CENTER_VERTICAL);
+                android.widget.ImageView avatarIv = new android.widget.ImageView(act);
+                avatarIv.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+                LinearLayout.LayoutParams avLp = new LinearLayout.LayoutParams(Ui.dp(36), Ui.dp(36));
+                avLp.rightMargin = Ui.dp(10);
+                headRow.addView(avatarIv, avLp);
+                AvatarLoader.loadRepo(act, Ui.s(r, "name"), Ui.s(r, "full_name"), Ui.s(r, "owner_avatar"), "", false, avatarIv, 36);
+
+                LinearLayout headText = Ui.vBox(act);
                 LinearLayout topRow = Ui.hBox(act);
                 topRow.setGravity(Gravity.CENTER_VERTICAL);
                 TextView t1 = Ui.tv(act, displayTitle, 14, Ui.text, true);
@@ -1852,13 +1932,15 @@ public class KomiScreen extends Page {
                 LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 slp.leftMargin = Ui.dp(6);
                 topRow.addView(starTv, slp);
-                card.addView(topRow);
+                headText.addView(topRow);
 
                 TextView t2 = Ui.tv(act, Ui.s(r, "full_name", ""), 11f, Ui.muted, false);
                 Ui.oneLine(t2);
                 LinearLayout.LayoutParams t2lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 t2lp.topMargin = Ui.dp(1);
-                card.addView(t2, t2lp);
+                headText.addView(t2, t2lp);
+                headRow.addView(headText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                card.addView(headRow);
 
                 TextView desc = Ui.tv(act, descStr, 11.5f, showingTrCard ? Ui.text2 : Ui.muted, false);
                 desc.setMaxLines(2);
@@ -1922,17 +2004,30 @@ public class KomiScreen extends Page {
                         }
                     }
                 });
-                tagRow.addView(trBtn, trLp);
+                if (hasTrCard || (descForTrF != null && !descForTrF.trim().isEmpty() && !mostlyCjk(descForTrF))) {
+                    tagRow.addView(trBtn, trLp);
+                }
                 LinearLayout.LayoutParams tagLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(24));
                 tagLp.topMargin = Ui.dp(4);
                 card.addView(tagRow, tagLp);
             } else {
+                LinearLayout iHead = Ui.hBox(act);
+                iHead.setGravity(Gravity.CENTER_VERTICAL);
+                android.widget.ImageView iAv = new android.widget.ImageView(act);
+                iAv.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+                LinearLayout.LayoutParams iAvLp = new LinearLayout.LayoutParams(Ui.dp(36), Ui.dp(36));
+                iAvLp.rightMargin = Ui.dp(10);
+                iHead.addView(iAv, iAvLp);
+                AvatarLoader.loadRepo(act, Ui.s(r, "name"), Ui.s(r, "full_name"), Ui.s(r, "owner_avatar"), Ui.s(r, "path"), false, iAv, 36);
+                LinearLayout iCol = Ui.vBox(act);
                 TextView t1 = Ui.tv(act, displayTitle, 14.5f, Ui.text, true);
                 Ui.oneLine(t1);
-                card.addView(t1);
+                iCol.addView(t1);
                 TextView t2 = Ui.tv(act, Ui.s(r, "full_name", Ui.s(r, "asset")), 11.5f, Ui.muted, false);
                 Ui.oneLine(t2);
-                card.addView(t2);
+                iCol.addView(t2);
+                iHead.addView(iCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                card.addView(iHead);
                 TextView t3 = Ui.tv(act, "版本 v" + Ui.s(r, "version") + " · " + Ui.s(r, "time"), 11.5f, Ui.text2, false);
                 Ui.oneLine(t3);
                 t3.setPadding(0, Ui.dp(2), 0, Ui.dp(4));

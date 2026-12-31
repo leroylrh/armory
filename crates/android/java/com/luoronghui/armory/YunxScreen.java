@@ -346,6 +346,11 @@ public class YunxScreen extends Page {
         shareAdapter.notifyDataSetChanged();
     }
 
+    public void selectMainSubTab(int t) {
+        if (inDrive) exitDrive();
+        if (subTab != t) setSubTab(t);
+    }
+
     private void setSubTab(int t) {
         subTab = t;
         parseViewSetVisibility(t == 0);
@@ -853,7 +858,7 @@ public class YunxScreen extends Page {
                 JSONObject it = pan.optJSONObject(i);
                 if (it == null || !it.optBoolean("logged", false) || !it.optBoolean("can_drive", false)) continue;
                 JSONObject info = quotaInfoOf(it);
-                if (info == null || info.optLong("total", 0L) <= 0L) { need = true; break; }
+                if (info == null || info.optLong("total", 0L) <= 0L || !info.optBoolean("valid", true)) { need = true; break; }
             }
         }
         if (!need) return;
@@ -934,12 +939,28 @@ public class YunxScreen extends Page {
 
     private void addInlineAcctBtns(LinearLayout row, String[] labels, int[] kinds, int[] widths, View.OnClickListener[] cbs) {
         for (int i = 0; i < labels.length; i++) {
-            Button b = inlineAcctBtn(labels[i], kinds[i], widths[i], cbs[i]);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(Ui.dp(widths[i]), Ui.dp(34));
-            if (i > 0) lp.leftMargin = Ui.dp(5);
-            row.addView(b, lp);
+            View btnView;
+            LinearLayout.LayoutParams lp;
+            if ("更多".equals(labels[i])) {
+                android.widget.ImageButton more = new android.widget.ImageButton(act);
+                more.setImageDrawable(new Ui.VertDotsDrawable(Ui.text2, Ui.dp(18)));
+                more.setScaleType(ImageView.ScaleType.CENTER);
+                more.setPadding(0, 0, 0, 0);
+                more.setContentDescription("更多");
+                more.setBackground(Ui.pressableBg(Ui.card, Ui.border, 8));
+                more.setOnClickListener(cbs[i]);
+                btnView = more;
+                lp = new LinearLayout.LayoutParams(Ui.dp(34), Ui.dp(34));
+            } else {
+                btnView = inlineAcctBtn(labels[i], kinds[i], widths[i], cbs[i]);
+                lp = new LinearLayout.LayoutParams(Ui.dp(widths[i]), Ui.dp(34));
+            }
+            if (i > 0) lp.leftMargin = Ui.dp(6);
+            row.addView(btnView, lp);
         }
     }
+
+    private final java.util.Set<String> autoVideoInfoTried = new java.util.HashSet<>();
 
     private LinearLayout buildAccountCard(final JSONObject item) {
         if (item == null) return null;
@@ -961,14 +982,17 @@ public class YunxScreen extends Page {
         nameRow.setGravity(Gravity.CENTER_VERTICAL);
         boolean logged = item.optBoolean("logged", false);
         boolean canDrive = item.optBoolean("can_drive", false);
+        final boolean isVideo = item.optBoolean("is_video", false);
         JSONObject pObj = Ui.jo(item.opt("primary"));
+        final boolean acctInvalid = logged && pObj != null && pObj.optBoolean("invalid", false);
         String pn = logged && pObj != null ? Ui.s(pObj, "name") : "";
         String title = Ui.s(item, "label");
         TextView nameTv = Ui.tv(act, title, 14, Ui.text, true);
         nameTv.setSingleLine(true);
         nameRow.addView(nameTv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        if (logged && pn.length() > 0 && !pn.equals(title) && !pn.startsWith("http") && !pn.startsWith("已登录") && pn.length() <= 6) {
-            TextView nickTv = Ui.tv(act, pn, 11.5f, Ui.muted, false);
+        final boolean nickShownOnTop = logged && pn.length() > 0 && !pn.equals(title) && !pn.startsWith("http") && !pn.startsWith("已登录");
+        if (nickShownOnTop) {
+            TextView nickTv = Ui.tv(act, pn, 11.5f, acctInvalid ? Ui.warnFg : Ui.muted, false);
             Ui.oneLine(nickTv);
             LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             nlp.leftMargin = Ui.dp(6);
@@ -989,7 +1013,7 @@ public class YunxScreen extends Page {
         col.addView(nameRow);
 
         JSONObject info = quotaInfoOf(item);
-        boolean hasQuota = logged && info != null && info.optLong("total", 0L) > 0L;
+        boolean hasQuota = logged && !acctInvalid && info != null && info.optLong("total", 0L) > 0L;
 
         if (hasQuota) {
             final long used = info.optLong("used", 0L);
@@ -1020,13 +1044,26 @@ public class YunxScreen extends Page {
             qRow.addView(capTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             col.addView(qRow);
         } else {
-            boolean acctInvalid = logged && pObj != null && pObj.optBoolean("invalid", false);
             String secondLine;
-            if (logged) {
+            if (acctInvalid) {
                 String pa = pObj != null ? Ui.s(pObj, "acct_text") : "";
-                String base = pa.length() > 0 ? pa : pn;
-                if (base.length() == 0) base = "已登录";
-                secondLine = base + (acctInvalid ? "" : (canDrive ? (quotaRefreshing ? " · 容量读取中…" : " · 点「更多」刷新容量") : ""));
+                boolean pnShownTop = pn.length() > 0 && !pn.equals(title) && !pn.startsWith("http") && !pn.startsWith("已登录");
+                if (pa.length() > 0 && (!pnShownTop || !pa.substring(2).equals(pn))) {
+                    secondLine = pa;
+                } else if (!pnShownTop && pn.length() > 0) {
+                    secondLine = pn;
+                } else {
+                    secondLine = "凭据已保存，重新登录后恢复使用";
+                }
+            } else if (logged) {
+                String pa = pObj != null ? Ui.s(pObj, "acct_text") : "";
+                if (isVideo) {
+                    secondLine = pa.length() > 0 ? pa : (nickShownOnTop ? "已登录 · 点卡片查看账号详情" : (pn.length() > 0 && !pn.equals(title) && !pn.startsWith("已登录") ? pn : "已登录"));
+                } else {
+                    String base = pa.length() > 0 ? pa : pn;
+                    if (base.length() == 0) base = "已登录";
+                    secondLine = base + (canDrive ? (quotaRefreshing ? " · 容量读取中…" : " · 点 ⋮ 刷新容量") : "");
+                }
             } else {
                 secondLine = Ui.s(item, "desc", "登录后自动获取登录态");
             }
@@ -1062,40 +1099,77 @@ public class YunxScreen extends Page {
                         loadAccounts();
                     } },
             });
+        } else if (acctInvalid) {
+            addInlineAcctBtns(card, new String[]{"去登录", "更多"}, new int[]{Ui.BTN_PRIMARY, Ui.BTN_NORMAL}, new int[]{76, 50}, new View.OnClickListener[]{
+                    new View.OnClickListener() { @Override public void onClick(View v) { showLoginChooser(item, false); } },
+                    new View.OnClickListener() { @Override public void onClick(View v) { showAccountMore(item); } },
+            });
         } else if (logged) {
             if (canDrive) {
-                addInlineAcctBtns(card, new String[]{"进入网盘", "更多"}, new int[]{Ui.BTN_PRIMARY, Ui.BTN_NORMAL}, new int[]{76, 50}, new View.OnClickListener[]{
-                        new View.OnClickListener() { @Override public void onClick(View v) { enterDrive(Ui.s(item, "key"), Ui.s(item, "label")); } },
+                // 已登录可直接点击卡片进入网盘，右侧只留竖排三点菜单
+                addInlineAcctBtns(card, new String[]{"更多"}, new int[]{Ui.BTN_NORMAL}, new int[]{34}, new View.OnClickListener[]{
+                        new View.OnClickListener() { @Override public void onClick(View v) { showAccountMore(item); } },
+                });
+            } else if (isVideo) {
+                // 视频平台无网盘容量，去掉会误报容量的「账号信息」按钮，统一留 ⋮ 菜单，点卡片看账号详情
+                addInlineAcctBtns(card, new String[]{"更多"}, new int[]{Ui.BTN_NORMAL}, new int[]{34}, new View.OnClickListener[]{
                         new View.OnClickListener() { @Override public void onClick(View v) { showAccountMore(item); } },
                 });
             } else {
-                addInlineAcctBtns(card, new String[]{"账号信息", "更多"}, new int[]{Ui.BTN_PRIMARY, Ui.BTN_NORMAL}, new int[]{76, 50}, new View.OnClickListener[]{
+                addInlineAcctBtns(card, new String[]{"账号信息", "更多"}, new int[]{Ui.BTN_PRIMARY, Ui.BTN_NORMAL}, new int[]{76, 34}, new View.OnClickListener[]{
                         new View.OnClickListener() { @Override public void onClick(View v) { refreshAccountInfo(item, true); } },
                         new View.OnClickListener() { @Override public void onClick(View v) { showAccountMore(item); } },
                 });
             }
         } else if (item.optBoolean("web_supported", false) || item.optBoolean("pwd_supported", false)) {
-            addInlineAcctBtns(card, new String[]{"去登录", "更多"}, new int[]{Ui.BTN_PRIMARY, Ui.BTN_NORMAL}, new int[]{70, 50}, new View.OnClickListener[]{
+            addInlineAcctBtns(card, new String[]{"去登录", "更多"}, new int[]{Ui.BTN_PRIMARY, Ui.BTN_NORMAL}, new int[]{70, 34}, new View.OnClickListener[]{
                     new View.OnClickListener() { @Override public void onClick(View v) { showLoginChooser(item, false); } },
                     new View.OnClickListener() { @Override public void onClick(View v) { showAccountMore(item); } },
             });
         } else {
-            addInlineAcctBtns(card, new String[]{"更多"}, new int[]{Ui.BTN_NORMAL}, new int[]{50}, new View.OnClickListener[]{
+            addInlineAcctBtns(card, new String[]{"更多"}, new int[]{Ui.BTN_NORMAL}, new int[]{34}, new View.OnClickListener[]{
                     new View.OnClickListener() { @Override public void onClick(View v) { showAccountMore(item); } },
             });
+        }
+
+        // 点击卡片：已登录未失效进入网盘；未登录或登录失效去登录（子按钮自行消费点击不触发卡片）
+        final boolean canEnterDrive = logged && !acctInvalid && canDrive;
+        final boolean canGoLogin = !item.optBoolean("web_active", false)
+                && (acctInvalid || (!logged && (item.optBoolean("web_supported", false) || item.optBoolean("pwd_supported", false))));
+        if (canEnterDrive) {
+            card.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { enterDrive(Ui.s(item, "key"), Ui.s(item, "label")); }
+            });
+        } else if (canGoLogin) {
+            card.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { showLoginChooser(item, false); }
+            });
+        } else if (logged && isVideo) {
+            // 视频账号点击卡片查看账号详情（昵称、ID、登录时间、校验状态等），不再触发容量查询
+            card.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { showAccountMore(item); }
+            });
+            if (!acctInvalid && !nickShownOnTop && autoVideoInfoTried.add(Ui.s(item, "key"))) {
+                // 已登录但还没拉到昵称/ID 的视频账号，首次展示时自动静默拉取一次
+                act.ui.postDelayed(new Runnable() {
+                    @Override public void run() { refreshAccountInfo(item, false); }
+                }, 350);
+            }
         }
         return card;
     }
 
     private void refreshAccountInfo(JSONObject item, boolean manual) {
         final String key = Ui.s(item, "key");
+        final boolean videoAcct = item.optBoolean("is_video", false);
         act.async("accounts.refresh", Ui.kv("key", key), new MainActivity.Cb() {
             @Override public void done(boolean ok, Object data, String err) {
                 if (ok) {
                     JSONObject d = Ui.jo(data);
                     loadAccounts();
-                    if (manual && (d == null || d.optInt("updated", 0) == 0)) act.toast("未获取到网盘容量信息");
-                    else if (manual) act.toast("已刷新账号信息");
+                    if (manual && (d == null || d.optInt("updated", 0) == 0)) {
+                        act.toast(videoAcct ? "未获取到用户信息（网络异常或未登录）" : "未获取到网盘容量信息");
+                    } else if (manual) act.toast("已刷新账号信息");
                 } else if (manual) act.toast(err);
             }
         });
@@ -1274,7 +1348,8 @@ public class YunxScreen extends Page {
                 ac.setBackground(Ui.pressableBg(Ui.bg, Ui.border, 8));
                 ac.setPadding(Ui.dp(10), Ui.dp(8), Ui.dp(10), Ui.dp(8));
                 ac.addView(Ui.tv(act, Ui.s(a, "name") + (a.optBoolean("is_primary", false) ? "  [主账号]" : ""), 13, Ui.text, true));
-                TextView via = Ui.sub(act, Ui.s(a, "via_label") + " · " + Ui.s(a, "login_time"));
+                String acctTxtV = Ui.s(a, "acct_text");
+                TextView via = Ui.sub(act, Ui.s(a, "via_label") + (acctTxtV.length() > 0 ? " · " + acctTxtV : "") + " · " + Ui.s(a, "login_time"));
                 ac.addView(via);
 
                 final boolean isP = a.optBoolean("is_primary", false);
@@ -1859,13 +1934,28 @@ public class YunxScreen extends Page {
             colp.rightMargin = Ui.dp(8);
             card.addView(col, colp);
 
-            // 右侧同一行：下载按钮 + 竖向三点菜单按钮
-            int btnH = Ui.isLandscape(act) ? 30 : 32;
-            Button dl = Ui.btn(act, "下载", Ui.BTN_NORMAL);
-            dl.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12.5f);
-            Ui.oneLine(dl);
-            dl.setPadding(Ui.dp(12), 0, Ui.dp(12), 0);
-            dl.setMinHeight(Ui.dp(btnH)); dl.setMinimumHeight(Ui.dp(btnH));
+            // 右侧同一行：预览图标（仅支持预览格式的文件） + 下载图标 + 竖向三点菜单（纯图标，不用文字）
+            int btnH = Ui.isLandscape(act) ? 30 : 34;
+            boolean canPreview = !isDir && e.optBoolean("previewable", false);
+            if (canPreview) {
+                android.widget.ImageButton pv = new android.widget.ImageButton(act);
+                pv.setImageDrawable(new Ui.LineIconDrawable(Ui.LineIconDrawable.KIND_EYE, Ui.text2, Ui.dp(19)));
+                pv.setScaleType(ImageView.ScaleType.CENTER);
+                pv.setPadding(0, 0, 0, 0);
+                pv.setContentDescription("预览");
+                pv.setBackground(Ui.pressableBg(Ui.card, Ui.border, 8));
+                pv.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { previewDriveEntry(e); }
+                });
+                card.addView(pv, new LinearLayout.LayoutParams(Ui.dp(34), Ui.dp(btnH)));
+            }
+
+            android.widget.ImageButton dl = new android.widget.ImageButton(act);
+            dl.setImageDrawable(new Ui.LineIconDrawable(Ui.LineIconDrawable.KIND_DOWNLOAD, Ui.text2, Ui.dp(19)));
+            dl.setScaleType(ImageView.ScaleType.CENTER);
+            dl.setPadding(0, 0, 0, 0);
+            dl.setContentDescription("下载");
+            dl.setBackground(Ui.pressableBg(Ui.card, Ui.border, 8));
             dl.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(final View v) {
                     v.setEnabled(false);
@@ -1873,7 +1963,9 @@ public class YunxScreen extends Page {
                     downloadDriveEntries(singleEntryArray(e));
                 }
             });
-            card.addView(dl, new LinearLayout.LayoutParams(Ui.dp(64), Ui.dp(btnH)));
+            LinearLayout.LayoutParams dlLp = new LinearLayout.LayoutParams(Ui.dp(34), Ui.dp(btnH));
+            if (canPreview) dlLp.leftMargin = Ui.dp(6);
+            card.addView(dl, dlLp);
 
             android.widget.ImageButton more = new android.widget.ImageButton(act);
             more.setImageDrawable(new Ui.VertDotsDrawable(Ui.text2, Ui.dp(18)));
@@ -1884,7 +1976,7 @@ public class YunxScreen extends Page {
             more.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) { showDriveFileMenu(e, more); }
             });
-            LinearLayout.LayoutParams moreLp = new LinearLayout.LayoutParams(Ui.dp(36), Ui.dp(btnH));
+            LinearLayout.LayoutParams moreLp = new LinearLayout.LayoutParams(Ui.dp(34), Ui.dp(btnH));
             moreLp.leftMargin = Ui.dp(6);
             card.addView(more, moreLp);
 
@@ -1908,11 +2000,16 @@ public class YunxScreen extends Page {
         }
     }
 
+    private void previewDriveEntry(final JSONObject e) {
+        act.async("drive.preview", Ui.kv("platform", driveKey, "entry", e), new MainActivity.Cb() {
+            @Override public void done(boolean ok, Object data, String err) { if (!ok) act.toast(err); }
+        });
+    }
+
     private void showDriveFileMenu(final JSONObject e, View anchor) {
         final boolean isDir = e.optBoolean("is_dir", false);
         int themeRes = Ui.dark ? android.R.style.Theme_Material : android.R.style.Theme_Material_Light;
         PopupMenu pm = new PopupMenu(new android.view.ContextThemeWrapper(act, themeRes), anchor);
-        if (!isDir) pm.getMenu().add("预览");
         pm.getMenu().add("重命名");
         pm.getMenu().add("移动");
         pm.getMenu().add("分享");
@@ -1920,11 +2017,7 @@ public class YunxScreen extends Page {
         pm.setOnMenuItemClickListener(new PopupMenu.OnMenuItemClickListener() {
             @Override public boolean onMenuItemClick(android.view.MenuItem item) {
                 String title = String.valueOf(item.getTitle());
-                if ("预览".equals(title)) {
-                    act.async("drive.preview", Ui.kv("platform", driveKey, "entry", e), new MainActivity.Cb() {
-                        @Override public void done(boolean ok, Object data, String err) { if (!ok) act.toast(err); }
-                    });
-                } else if ("重命名".equals(title)) promptRename(e);
+                if ("重命名".equals(title)) promptRename(e);
                 else if ("移动".equals(title)) showMoveDialog(singleEntryArray(e));
                 else if ("分享".equals(title)) shareDriveEntry(e);
                 else if ("删除".equals(title)) confirmDeleteDrive(singleEntryArray(e));

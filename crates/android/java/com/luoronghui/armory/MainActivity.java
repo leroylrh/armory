@@ -42,6 +42,12 @@ public class MainActivity extends android.app.Activity {
     private final TextView[] tabViews = new TextView[4];
     private Page[] pages = new Page[4];
     private int currentTab = 0;
+    private boolean askedNotifPermThisSession = false;
+    private String lastHandledClipText = "";
+    private android.app.AlertDialog clipDialog = null;
+    private final Runnable clipCheckRunnable = new Runnable() {
+        @Override public void run() { runClipboardCheck(); }
+    };
     private final Map<String, Cb> pending = new ConcurrentHashMap<>();
     private final List<Button> taskButtons = new java.util.concurrent.CopyOnWriteArrayList<>();
     public long lastTasksRev = 0;
@@ -158,9 +164,40 @@ public class MainActivity extends android.app.Activity {
             if (sec >= 0 && pages[3] instanceof SettingsScreen) {
                 ((SettingsScreen) pages[3]).openSectionByIndex(sec);
             }
+        } else if (savedInstanceState == null) {
+            applyDefaultMainTab();
         }
+        try {
+            Intent launch = getIntent();
+            if (launch != null && launch.getBooleanExtra("armory_open_jobs", false)) {
+                launch.removeExtra("armory_open_jobs");
+                ui.postDelayed(new Runnable() {
+                    @Override public void run() { showJobs(); }
+                }, 300);
+            }
+        } catch (Throwable ignored) {}
         if (!bridgeReady) {
             armoryShowToast("核心初始化失败：" + initErr);
+        }
+    }
+
+    /** 冷启动按设置「默认主选项」进入指定主页；有分享文本时不抢占解析跳转。 */
+    private void applyDefaultMainTab() {
+        try {
+            String sh = RustBridge.extractShareText(getIntent());
+            if (sh != null && sh.trim().length() > 0) return;
+        } catch (Throwable ignored) {}
+        String key = "local";
+        if (settingsCache != null && settingsCache.optJSONObject("settings") != null) {
+            key = settingsCache.optJSONObject("settings").optString("default_main_tab", "local");
+        }
+        if ("komi".equals(key)) {
+            switchTab(1);
+        } else if ("yunx_download".equals(key) || "yunx_drive".equals(key)) {
+            switchTab(2);
+            if (pages[2] instanceof YunxScreen) {
+                ((YunxScreen) pages[2]).selectMainSubTab("yunx_drive".equals(key) ? 1 : 0);
+            }
         }
     }
 
@@ -479,6 +516,13 @@ public class MainActivity extends android.app.Activity {
                 lastTasks = arr;
                 if (jobsDialog != null && jobsDialog.isShowing()) jobsDialog.onTasks(arr, t);
             }
+            // 系统通知栏下载进度（前台服务常驻通知，下载结束自动移除）
+            DownloadForegroundService.sync(this, arr != null ? arr : lastTasks, runningTasks);
+            if (runningTasks > 0 && !hasNotificationPermission() && !askedNotifPermThisSession
+                    && DownloadForegroundService.settingEnabled(this)) {
+                askedNotifPermThisSession = true;
+                requestNotificationPermission();
+            }
             String sh = t.optString("share_text", "");
             if (sh != null && sh.trim().length() > 0) {
                 switchTab(2);
@@ -514,25 +558,95 @@ public class MainActivity extends android.app.Activity {
         ui.removeCallbacks(tickRunnable);
         ui.postDelayed(tickRunnable, 120);
         if (pages[currentTab] != null) pages[currentTab].onShow();
+        scheduleClipboardCheck();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) scheduleClipboardCheck();
     }
 
     @Override
     protected void onPause() {
         super.onPause();
         ui.removeCallbacks(tickRunnable);
+        ui.removeCallbacks(clipCheckRunnable);
+    }
+
+    // ---------------- 剪贴板链接自动识别（回到应用时弹窗） ----------------
+
+    private void scheduleClipboardCheck() {
+        if (!bridgeReady) return;
+        ui.removeCallbacks(clipCheckRunnable);
+        ui.postDelayed(clipCheckRunnable, 300);
+    }
+
+    private void runClipboardCheck() {
+        try {
+            if (isFinishing() || !hasWindowFocus()) return;
+            if (jobsDialog != null && jobsDialog.isShowing()) return;
+            if (clipDialog != null && clipDialog.isShowing()) return;
+            JSONObject s = settingsCache != null ? settingsCache.optJSONObject("settings") : null;
+            if (s != null && !s.optBoolean("clipboard_detect", true)) return;
+
+            String clip = Ui.readClipboard(this);
+            if (clip == null) return;
+            clip = clip.trim();
+            if (clip.length() < 8 || clip.equals(lastHandledClipText)) return;
+
+            JSONObject d = syncData("clipboard.detect", Ui.kv("text", clip));
+            if (d == null || !d.optBoolean("supported", false)) return;
+            String url = d.optString("url", clip);
+            String pass = d.optString("passcode", "");
+            String kind = d.optString("kind", "分享链接");
+            if (url.isEmpty()) return;
+
+            // 先记下已处理，避免弹窗期间焦点切换重复弹同一内容
+            lastHandledClipText = clip;
+            String msg = kind + "\n\n" + url + (pass.isEmpty() ? "" : "\n\n提取码：" + pass);
+            final String clipToUse = clip;
+            try {
+                android.app.AlertDialog.Builder b = new android.app.AlertDialog.Builder(this);
+                b.setTitle("识别到剪贴板链接");
+                b.setMessage(msg);
+                b.setNegativeButton("忽略", null);
+                b.setPositiveButton("去解析", new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface dialog, int which) {
+                        switchTab(2);
+                        if (pages[2] instanceof YunxScreen) ((YunxScreen) pages[2]).onSharedText(clipToUse);
+                    }
+                });
+                clipDialog = b.create();
+                clipDialog.setOnDismissListener(new android.content.DialogInterface.OnDismissListener() {
+                    @Override public void onDismiss(android.content.DialogInterface dialog) { clipDialog = null; }
+                });
+                clipDialog.show();
+                try {
+                    if (clipDialog.getWindow() != null) clipDialog.getWindow().setBackgroundDrawable(Ui.shape(Ui.card, 14));
+                    android.widget.Button neg = clipDialog.getButton(android.app.AlertDialog.BUTTON_NEGATIVE);
+                    android.widget.Button pos = clipDialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE);
+                    if (neg != null) neg.setTextColor(Ui.muted);
+                    if (pos != null) pos.setTextColor(Ui.text);
+                } catch (Throwable ignored) {}
+            } catch (Throwable ignored) {
+                clipDialog = null;
+            }
+        } catch (Throwable ignored) {}
     }
 
     @Override
     protected void onDestroy() {
         super.onDestroy();
         ui.removeCallbacks(tickRunnable);
+        ui.removeCallbacks(clipCheckRunnable);
+        try { if (clipDialog != null && clipDialog.isShowing()) clipDialog.dismiss(); } catch (Throwable ignored) {}
     }
 
     @Override
     public void onBackPressed() {
         if (jobsDialog != null && jobsDialog.isShowing()) { jobsDialog.dismiss(); return; }
         if (pages[currentTab] != null && pages[currentTab].onBack()) return;
-        if (currentTab != 0) { switchTab(0); return; }
         long now = System.currentTimeMillis();
         if (now - lastBackMs < 2000) {
             try { finishAndRemoveTask(); } catch (Throwable t) { finish(); }
@@ -546,6 +660,12 @@ public class MainActivity extends android.app.Activity {
     public void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        if (intent != null && intent.getBooleanExtra("armory_open_jobs", false)) {
+            intent.removeExtra("armory_open_jobs");
+            ui.post(new Runnable() {
+                @Override public void run() { showJobs(); }
+            });
+        }
         String txt = RustBridge.extractShareText(intent);
         if (txt != null && txt.length() > 0) {
             RustBridge.nativeCall("share.push", Ui.kv("text", txt).toString());

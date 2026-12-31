@@ -88,6 +88,8 @@ pub struct NativeTask {
     pub pause: Arc<AtomicBool>,
     pub result: Arc<Mutex<TaskResult>>,
     pub resume: Mutex<Option<TaskResume>>,
+    /// 本次启动从 jobs.json 恢复且上次退出时状态为 Running（意外中断，非手动暂停/取消）
+    pub interrupted_restore: AtomicBool,
 }
 
 impl NativeTask {
@@ -263,21 +265,21 @@ impl TaskManager {
             let prog = download::DlProgress::new();
             prog.done.store(rec.done, Ordering::Relaxed);
             prog.total.store(rec.total, Ordering::Relaxed);
-            let (result, resume) = match rec.state {
+            let (result, resume, interrupted_restore) = match rec.state {
                 SavedState::Running => {
                     if rec.resume.is_some() {
-                        (TaskResult::Paused("上次退出时未完成，点击「继续」恢复".into()), rec.resume)
+                        (TaskResult::Paused("上次退出时未完成，点击「继续」恢复".into()), rec.resume, true)
                     } else {
-                        (TaskResult::Failed("上次退出时任务中断".into()), None)
+                        (TaskResult::Failed("上次退出时任务中断".into()), None, false)
                     }
                 }
                 SavedState::Done { saved, install, size, avg_speed, uri } => {
                     let size = if size > 0 { size } else { rec.done.min(rec.total.max(rec.done)) };
-                    (TaskResult::Done { saved, install, size, avg_speed, uri }, None)
+                    (TaskResult::Done { saved, install, size, avg_speed, uri }, None, false)
                 }
-                SavedState::Failed(e) => (TaskResult::Failed(e), rec.resume),
-                SavedState::Cancelled => (TaskResult::Cancelled, rec.resume),
-                SavedState::Paused(m) => (TaskResult::Paused(m), rec.resume),
+                SavedState::Failed(e) => (TaskResult::Failed(e), rec.resume, false),
+                SavedState::Cancelled => (TaskResult::Cancelled, rec.resume, false),
+                SavedState::Paused(m) => (TaskResult::Paused(m), rec.resume, false),
             };
             out.push(Arc::new(NativeTask {
                 id: next_id,
@@ -288,6 +290,7 @@ impl TaskManager {
                 pause: Arc::new(AtomicBool::new(false)),
                 result: Arc::new(Mutex::new(result)),
                 resume: Mutex::new(resume),
+                interrupted_restore: AtomicBool::new(interrupted_restore),
             }));
             next_id += 1;
         }
@@ -301,7 +304,13 @@ impl TaskManager {
         let mut list = Vec::new();
         if let Ok(tasks) = self.tasks.lock() {
             for t in tasks.iter() {
-                let state = t.result.lock().unwrap_or_else(|e| e.into_inner()).to_saved();
+                let st = t.result.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let state = if t.interrupted_restore.load(Ordering::Relaxed) && matches!(st, TaskResult::Paused(_)) {
+                    // 尚未恢复/手动处理的意外中断任务在磁盘上仍保留 Running，避免被回写成手动暂停而丢失下次自动恢复资格
+                    SavedState::Running
+                } else {
+                    st.to_saved()
+                };
                 list.push(TaskRecord {
                     label: t.label.clone(),
                     dest: t.dest.to_string_lossy().to_string(),
@@ -398,6 +407,7 @@ impl TaskManager {
             pause: Arc::clone(&pause),
             result: Arc::clone(&result),
             resume: Mutex::new(resume),
+            interrupted_restore: AtomicBool::new(false),
         });
         if let Ok(mut list) = self.tasks.lock() {
             // 去重与入队同一把锁完成，避免并发点击同时通过检查
@@ -736,12 +746,14 @@ impl TaskManager {
     pub fn pause_all(&self) {
         let tasks = self.tasks.lock().map(|g| g.clone()).unwrap_or_default();
         for t in &tasks {
+            t.interrupted_restore.store(false, Ordering::Relaxed);
             if t.is_running() {
                 t.pause.store(true, Ordering::Relaxed);
                 t.cancel.store(true, Ordering::Relaxed);
             }
         }
         self.bump_rev();
+        self.persist();
     }
 
     pub fn resume_all(&self) {
@@ -753,6 +765,43 @@ impl TaskManager {
             }
         }
         self.bump_rev();
+    }
+
+    /// 启动后自动恢复「上次意外中断」的下载（仅针对上次退出时状态为 Running 的任务；
+    /// 手动暂停 / 已取消 / 目录任务跳过，未授予安装权限的安装包任务不弹系统权限页而保留手动恢复）。
+    pub fn auto_resume_interrupted(&self) -> usize {
+        let candidates: Vec<Arc<NativeTask>> = {
+            let list = self.tasks.lock().map(|g| g.clone()).unwrap_or_default();
+            list.into_iter()
+                .filter(|t| {
+                    if !t.interrupted_restore.load(Ordering::Relaxed) {
+                        return false;
+                    }
+                    if !matches!(*t.result.lock().unwrap_or_else(|e| e.into_inner()), TaskResult::Paused(_)) {
+                        return false;
+                    }
+                    let r = t.resume.lock().map(|g| g.clone()).unwrap_or(None);
+                    match r {
+                        Some(TaskResume::Drive { ref entry, .. }) if entry.to_entry().is_dir => false,
+                        Some(TaskResume::Asset { ref meta, .. }) if meta.is_some() && !crate::has_install_permission() => false,
+                        Some(TaskResume::Update { .. }) if !crate::has_install_permission() => false,
+                        Some(_) => true,
+                        None => false,
+                    }
+                })
+                .collect()
+        };
+        let mut n = 0usize;
+        for t in candidates {
+            if self.resume_task(&t).is_ok() {
+                n += 1;
+            }
+        }
+        if n > 0 {
+            self.bump_rev();
+            self.persist();
+        }
+        n
     }
 
     pub fn clear_done(&self) {
@@ -787,13 +836,16 @@ impl TaskManager {
         let Some(t) = task else { return Err("任务不存在或已移除".into()) };
         match op {
             "pause" => {
+                t.interrupted_restore.store(false, Ordering::Relaxed);
                 if t.is_running() {
                     t.pause.store(true, Ordering::Relaxed);
                     t.cancel.store(true, Ordering::Relaxed);
                     t.prog.set_msg("暂停中…");
                 }
+                self.persist();
             }
             "cancel" => {
+                t.interrupted_restore.store(false, Ordering::Relaxed);
                 if t.is_running() {
                     t.pause.store(false, Ordering::Relaxed);
                     t.cancel.store(true, Ordering::Relaxed);

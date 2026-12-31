@@ -647,7 +647,7 @@ public final class Ui {
 
     /** 与原版 egui 导航/子页签一致的线条矢量图标：设置齿轮、下载箭头、账号人像。 */
     public static class LineIconDrawable extends Drawable {
-        public static final int KIND_GEAR = 1, KIND_DOWNLOAD = 2, KIND_ACCOUNT = 3;
+        public static final int KIND_GEAR = 1, KIND_DOWNLOAD = 2, KIND_ACCOUNT = 3, KIND_EYE = 4;
         private final int kind;
         private final int sizePx;
         private int color;
@@ -693,6 +693,16 @@ public final class Ui {
                 android.graphics.Path tray = new android.graphics.Path();
                 tray.moveTo(l, y0); tray.lineTo(l, y1); tray.lineTo(r, y1); tray.lineTo(r, y0);
                 canvas.drawPath(tray, paint);
+            } else if (kind == KIND_EYE) {
+                android.graphics.Path eye = new android.graphics.Path();
+                eye.moveTo(cx - s * 0.44f, cy);
+                eye.cubicTo(cx - s * 0.26f, cy - s * 0.30f, cx + s * 0.26f, cy - s * 0.30f, cx + s * 0.44f, cy);
+                eye.cubicTo(cx + s * 0.26f, cy + s * 0.30f, cx - s * 0.26f, cy + s * 0.30f, cx - s * 0.44f, cy);
+                eye.close();
+                canvas.drawPath(eye, paint);
+                paint.setStyle(Paint.Style.FILL);
+                canvas.drawCircle(cx, cy, s * 0.13f, paint);
+                paint.setStyle(Paint.Style.STROKE);
             } else if (kind == KIND_ACCOUNT) {
                 canvas.drawCircle(cx, cy - s * 0.17f, s * 0.19f, paint);
                 float ccY = cy + s * 0.38f, r = s * 0.33f;

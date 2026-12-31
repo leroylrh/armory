@@ -98,6 +98,9 @@ pub const DEFAULT_MIRRORS: &[&str] = &[
 fn d_true() -> bool {
     true
 }
+fn d_default_main_tab() -> String {
+    "local".into()
+}
 fn is_false(b: &bool) -> bool {
     !*b
 }
@@ -184,6 +187,15 @@ pub struct Settings {
     /// 下载期间阻止电脑休眠
     #[serde(default)]
     pub keep_awake: bool,
+    /// 自动恢复意外中断的下载：下次打开应用时自动继续上次退出时仍在进行的下载（手动暂停或取消的不恢复）
+    #[serde(default = "d_true")]
+    pub auto_resume_download: bool,
+    /// 默认主选项（下次打开应用默认显示的页面）：local 本机软件 / komi Komi Store / yunx_download YunX 下载 / yunx_drive YunX 网盘
+    #[serde(default = "d_default_main_tab")]
+    pub default_main_tab: String,
+    /// 通知栏显示下载进度（安卓前台服务常驻通知）
+    #[serde(default = "d_true")]
+    pub notify_download_progress: bool,
     /// 启动 / 窗口不在前台时检测剪贴板里的网盘与 GitHub 链接
     #[serde(default = "d_true")]
     pub clipboard_detect: bool,
@@ -236,6 +248,9 @@ impl Default for Settings {
             retry_count: d_retry(),
             speed_limit_mbps: 0,
             keep_awake: false,
+            auto_resume_download: d_true(),
+            default_main_tab: d_default_main_tab(),
+            notify_download_progress: d_true(),
             clipboard_detect: true,
             auto_start: false,
             task_uninstall: false,

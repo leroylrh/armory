@@ -82,7 +82,11 @@ pub struct AndroidApp {
 pub struct AndroidAppsFile {
     pub entries: Vec<AndroidApp>,
     pub ignored: Vec<String>,
+    /// 自动发现算法版本（v2 起加入官网主页网页搜索；旧版本已查过的条目需重查一轮补主页）
+    pub disc_rev: u32,
 }
+
+pub const DISC_REV: u32 = 2;
 
 pub fn file_path() -> PathBuf {
     crate::util::appdata_dir().join("android_apps.json")
@@ -134,6 +138,7 @@ pub fn has_real_homepage(e: &AndroidApp) -> bool {
 pub fn merge_scan(discovered: &[DiscoveredApp], prev: AndroidAppsFile) -> AndroidAppsFile {
     let mut out = AndroidAppsFile::default();
     out.ignored = prev.ignored.clone();
+    out.disc_rev = prev.disc_rev;
     let mut entries = prev.entries;
     for d in discovered {
         let pkg = d.package.trim();
@@ -536,16 +541,24 @@ fn norm_ascii(s: &str) -> String {
         .collect()
 }
 
-/// 软件名归一化：只保留 ASCII 字母数字（小写），丢弃纯数字片段
+/// 名称修饰后缀（如 Hakimi-debug / Foo Beta 的末段，搜索与比对时剥离）
+fn is_label_qualifier(tok: &str) -> bool {
+    matches!(tok, "debug" | "beta" | "alpha" | "nightly" | "preview")
+}
+
+/// 软件名归一化：只保留 ASCII 字母数字（小写），丢弃纯数字片段与末尾 debug/beta 修饰段
 fn label_target(name: &str) -> String {
-    let mut out = String::new();
+    let mut parts: Vec<String> = Vec::new();
     for t in name.split(|c: char| !c.is_ascii_alphanumeric()) {
         if t.is_empty() || t.chars().all(|c| c.is_ascii_digit()) {
             continue;
         }
-        out.push_str(&t.to_ascii_lowercase());
+        parts.push(t.to_ascii_lowercase());
     }
-    out
+    while parts.len() > 1 && is_label_qualifier(&parts[parts.len() - 1]) {
+        parts.pop();
+    }
+    parts.concat()
 }
 
 const GENERIC_PKG_TOKENS: &[&str] = &[
@@ -599,6 +612,41 @@ pub fn github_search_query(package: &str, name: &str) -> Option<String> {
     None
 }
 
+/// GitHub 搜索候选词变体：多词名称（如 Komi Store）补充带空格的原词组与首词，避免连写后搜不到带连字符仓库名
+fn github_search_variants(package: &str, name: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if let Some(q) = github_search_query(package, name) {
+        out.push(q);
+    }
+    let mut words: Vec<String> = Vec::new();
+    for t in name.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if t.is_empty() || t.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        words.push(t.to_string());
+    }
+    while words.len() > 1 && is_label_qualifier(&words[words.len() - 1].to_ascii_lowercase()) {
+        words.pop();
+    }
+    if words.len() >= 2 {
+        let joined = words.join(" ");
+        if !out.contains(&joined) {
+            out.push(joined);
+        }
+        let first = words[0].trim();
+        if first.chars().count() >= 4 && !out.iter().any(|x| x.eq_ignore_ascii_case(first)) {
+            out.push(first.to_string());
+        }
+    }
+    out
+}
+
+/// 短英文标签（ASCII 归一化后 <6 字符，如 ADB 助手→adb、1DM+→1dm）：旧宽松规则易误挖同名缩写机构官网
+pub fn is_short_ascii_label(name: &str) -> bool {
+    let l = label_target(name);
+    !l.is_empty() && l.len() < 6
+}
+
 /// 本次自动发现是否可能发出网络请求（不会的话后台线程可直接标记已检查）
 pub fn lookup_uses_network(package: &str, name: &str) -> bool {
     github_from_package(package).is_some() || github_search_query(package, name).is_some()
@@ -609,13 +657,18 @@ pub fn match_repo_hit(full_name: &str, stars: u64, package: &str, name: &str) ->
     let Some((owner, repo)) = full_name.split_once('/') else { return false };
     let owner_n = norm_ascii(owner);
     let repo_n = norm_ascii(repo);
-    if owner_n.len() < 2 || repo_n.len() < 3 || stars < 1000 {
+    if owner_n.len() < 2 || repo_n.len() < 3 || stars < 100 {
         return false;
     }
-    // 规则 A：仓库名与软件名归一化后完全一致（与桌面端相同；软件名至少 6 个字符，避开 Notes / Clock 这类通用词误匹配）
+    // 规则 A：仓库名与软件名归一化后完全一致（软件名至少 6 个字符，避开 Notes / Clock 这类通用词误匹配；
+    // 精确同名的小众开源应用 star >= 100 即可采纳）
     let label = label_target(name);
     if label.chars().count() >= 6 && repo_n == label {
         return true;
+    }
+    // 规则 B（包名与 owner 对应关系推断）保持 >= 1000 star 保守门槛，避免同名不同项目误配
+    if stars < 1000 {
+        return false;
     }
     // 规则 B：仓库 owner 出现在包名中，且仓库名与包名里的应用段对应
     let tokens = package_tokens(package);
@@ -695,13 +748,14 @@ fn api_error_outcome(err: ureq::Error) -> LookupOutcome {
     }
 }
 
-/// 校验 GitHub 仓库是否存在：`Ok(Some(url))` 存在、`Ok(None)` 404、`Err(outcome)` 限流 / 网络失败
+/// 校验 GitHub 仓库是否存在：`Ok(Some((repo_url, site)))` 存在（`site` 为仓库资料里的官网主页，可为空）、
+/// `Ok(None)` 404、`Err(outcome)` 限流 / 网络失败
 fn verify_repo(
     agent: &ureq::Agent,
     owner: &str,
     repo: &str,
     token: &str,
-) -> Result<Option<String>, LookupOutcome> {
+) -> Result<Option<(String, String)>, LookupOutcome> {
     let url = format!("https://api.github.com/repos/{}/{}", owner, repo);
     let resp = match call_github(agent, &url, token) {
         Ok(r) => r,
@@ -712,10 +766,30 @@ fn verify_repo(
     let v: serde_json::Value = serde_json::from_str(&body).map_err(|_| LookupOutcome::Failed)?;
     let full = v.get("full_name").and_then(|x| x.as_str()).unwrap_or("");
     if full.contains('/') {
-        Ok(Some(format!("https://github.com/{}", full)))
+        let repo_url = format!("https://github.com/{}", full);
+        let site = repo_site_homepage(&v, &repo_url).unwrap_or_default();
+        Ok(Some((repo_url, site)))
     } else {
         Ok(None)
     }
+}
+
+/// 从 GitHub 仓库 JSON 提取有效官网主页（排除 GitHub 本身与第三方社交 / 跟踪链接）
+fn repo_site_homepage(v: &serde_json::Value, repo_url: &str) -> Option<String> {
+    let raw = v.get("homepage").and_then(|x| x.as_str()).unwrap_or("").trim();
+    let cleaned = clean_web_url(raw)?;
+    if cleaned.eq_ignore_ascii_case(repo_url) {
+        return None;
+    }
+    if is_third_party_homepage_host(&cleaned) {
+        return None;
+    }
+    if let Some(h) = url_host(&cleaned) {
+        if host_matches(&h, "github.com") {
+            return None;
+        }
+    }
+    Some(cleaned)
 }
 
 fn url_encode_query(s: &str) -> String {
@@ -730,12 +804,12 @@ fn url_encode_query(s: &str) -> String {
     out
 }
 
-/// GitHub 仓库搜索，返回 (full_name, stars) 列表（按 star 降序）
+/// GitHub 仓库搜索，返回 (full_name, stars, site_homepage) 列表（按 star 降序）
 fn search_repos(
     agent: &ureq::Agent,
     query: &str,
     token: &str,
-) -> Result<Vec<(String, u64)>, LookupOutcome> {
+) -> Result<Vec<(String, u64, String)>, LookupOutcome> {
     let q = format!("{} in:name", query.trim());
     let url = format!(
         "https://api.github.com/search/repositories?q={}&sort=stars&order=desc&per_page=15",
@@ -757,7 +831,9 @@ fn search_repos(
         let full = it.get("full_name").and_then(|x| x.as_str()).unwrap_or("");
         let stars = it.get("stargazers_count").and_then(|x| x.as_u64()).unwrap_or(0);
         if !full.is_empty() {
-            out.push((full.to_string(), stars));
+            let repo_url = format!("https://github.com/{}", full);
+            let site = repo_site_homepage(it, &repo_url).unwrap_or_default();
+            out.push((full.to_string(), stars, site));
         }
     }
     Ok(out)
@@ -767,30 +843,40 @@ fn search_repos(
 pub fn github_lookup(agent: &ureq::Agent, package: &str, name: &str, token: &str) -> LookupOutcome {
     if let Some((owner, repo)) = github_from_package(package) {
         match verify_repo(agent, &owner, &repo, token) {
-            Ok(Some(url)) => {
+            Ok(Some((url, site))) => {
+                let home = if site.is_empty() { url.clone() } else { site };
                 return LookupOutcome::Found(LinkGuess {
-                    homepage: url.clone(),
+                    homepage: home,
                     github: url,
-                })
+                });
             }
             Ok(None) => {}
             Err(o) => return o,
         }
     }
-    let Some(query) = github_search_query(package, name) else {
+    // GitHub `in:name` 把连字符视为分词符：连写词 `komistore` 搜不到 `komi-store`。
+    // 依次尝试连写词、原空格分词词组（Komi Store）、首词（Komi），由 match_repo_hit 保守把关。
+    let queries = github_search_variants(package, name);
+    if queries.is_empty() {
         return LookupOutcome::NotFound;
-    };
-    let hits = match search_repos(agent, &query, token) {
-        Ok(h) => h,
-        Err(o) => return o,
-    };
-    for (full, stars) in hits {
-        if match_repo_hit(&full, stars, package, name) {
-            let url = format!("https://github.com/{}", full);
-            return LookupOutcome::Found(LinkGuess {
-                homepage: url.clone(),
-                github: url,
-            });
+    }
+    for (qi, query) in queries.iter().enumerate() {
+        let hits = match search_repos(agent, query, token) {
+            Ok(h) => h,
+            Err(o) => {
+                // 前一个查询已正常返回但无匹配候选时，后续查询遇限流按原限流策略返回；首个查询报错直接返回
+                if qi == 0 { return o; } else { return LookupOutcome::NotFound; }
+            }
+        };
+        for (full, stars, site) in hits {
+            if match_repo_hit(&full, stars, package, name) {
+                let url = format!("https://github.com/{}", full);
+                let home = if site.is_empty() { url.clone() } else { site };
+                return LookupOutcome::Found(LinkGuess {
+                    homepage: home,
+                    github: url,
+                });
+            }
         }
     }
     LookupOutcome::NotFound
@@ -852,6 +938,560 @@ pub fn apply_auto_result(e: &mut AndroidApp, guess: &LinkGuess, checked: bool) -
     changed
 }
 
+// ---------------------------------------------------------------------------
+// 链接自动发现（四）：网页搜索官网主页（Bing 自然结果，提取真实官网而非 GitHub / 问答页）
+// ---------------------------------------------------------------------------
+
+fn html_unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(pos) = rest.find('&') {
+        out.push_str(&rest[..pos]);
+        let tail = &rest[pos..];
+        let end = tail.find(';').unwrap_or(0);
+        if end == 0 || end > 12 {
+            out.push('&');
+            rest = &tail[1..];
+            continue;
+        }
+        let ent = &tail[1..end];
+        let decoded = match ent {
+            "amp" => Some('&'),
+            "quot" => Some('"'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "nbsp" => Some(' '),
+            "apos" => Some('\''),
+            _ => {
+                if let Some(num) = ent.strip_prefix("#x").or_else(|| ent.strip_prefix("#X")) {
+                    u32::from_str_radix(num, 16).ok().and_then(char::from_u32)
+                } else if let Some(num) = ent.strip_prefix('#') {
+                    num.parse::<u32>().ok().and_then(char::from_u32)
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(c) = decoded {
+            out.push(c);
+            rest = &tail[end + 1..];
+        } else {
+            out.push('&');
+            rest = &tail[1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn strip_html_tags(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut inside = false;
+    for c in s.chars() {
+        if c == '<' {
+            inside = true;
+        } else if c == '>' {
+            inside = false;
+        } else if !inside {
+            out.push(c);
+        }
+    }
+    html_unescape(&out)
+}
+
+/// Bing 跳转链接（/ck/a?...&u=a1<base64url>）解码出真实目标 URL
+fn decode_bing_href(href: &str) -> String {
+    let h = html_unescape(href.trim());
+    for part in h.split(['?', '&']) {
+        if let Some(v) = part.strip_prefix("u=a1") {
+            use base64::Engine as _;
+            let mut b64 = v.replace('-', "+").replace('_', "/");
+            b64 = b64.split('%').next().unwrap_or(&b64).to_string();
+            while b64.len() % 4 != 0 {
+                b64.push('=');
+            }
+            if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&b64) {
+                if let Ok(s) = String::from_utf8(bytes) {
+                    if is_http_url(&s) {
+                        return s;
+                    }
+                }
+            }
+        }
+    }
+    h
+}
+
+fn root_domain_of(host: &str) -> String {
+    let h = host.trim_start_matches("www.").to_ascii_lowercase();
+    let labels: Vec<&str> = h.split('.').filter(|s| !s.is_empty()).collect();
+    if labels.len() <= 2 {
+        return h;
+    }
+    let last2 = format!("{}.{}", labels[labels.len() - 2], labels[labels.len() - 1]);
+    const SLD: &[&str] = &[
+        "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn", "ac.cn", "co.uk", "org.uk", "co.jp",
+        "or.jp", "com.hk", "org.hk", "com.tw", "org.tw", "com.sg", "co.kr",
+    ];
+    if SLD.contains(&last2.as_str()) && labels.len() >= 3 {
+        labels[labels.len() - 3..].join(".")
+    } else {
+        last2
+    }
+}
+
+fn norm_cjk_alnum(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// 把候选链接收敛为干净的官网入口（保留浅路径，去掉跟踪参数与文件下载路径）
+fn clean_homepage_entry_url(url: &str) -> Option<String> {
+    let cleaned = clean_web_url(url)?;
+    let (scheme, rest) = cleaned.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_raw = authority.split(':').next().unwrap_or("").trim_end_matches('.').to_ascii_lowercase();
+    if host_raw.is_empty() || host_raw == "localhost" || !host_raw.contains('.') {
+        return None;
+    }
+    let host_lbls: Vec<&str> = host_raw.split('.').filter(|s| !s.is_empty()).collect();
+    if host_lbls.len() < 2 || host_raw.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return None;
+    }
+    let after_auth = &rest[authority.len()..];
+    let path_raw = after_auth.split(['?', '#']).next().unwrap_or("");
+    let segs: Vec<&str> = path_raw.split('/').filter(|s| !s.is_empty()).collect();
+    let clean_path = if segs.is_empty() {
+        "/".to_string()
+    } else if segs.len() <= 2 && path_raw.len() <= 32 {
+        let bad_ext = segs.last().map(|s| {
+            let l = s.to_ascii_lowercase();
+            [".apk", ".exe", ".zip", ".pdf", ".dmg", ".jpg", ".png", ".mp4", ".apk1"].iter().any(|e| l.ends_with(e))
+        }).unwrap_or(false);
+        let bad_seg = segs.iter().any(|s| {
+            let l = s.to_ascii_lowercase();
+            matches!(l.as_str(), "s" | "search" | "login" | "oauth" | "callback")
+        });
+        if bad_ext || bad_seg {
+            "/".to_string()
+        } else {
+            let ok_seg = segs.iter().all(|s| s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '~')));
+            if ok_seg { format!("/{}/", segs.join("/")) } else { "/".to_string() }
+        }
+    } else {
+        "/".to_string()
+    };
+    Some(format!("{}://{}{}", scheme.to_ascii_lowercase(), host_raw, clean_path))
+}
+
+/// 从 Bing HTML 解析最可信的应用官网主页（纯函数，便于测试）
+pub fn parse_homepage_from_bing_html(html: &str, package: &str, name: &str) -> Option<String> {
+    let re = regex::Regex::new(r#"(?s)<h2[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#).ok()?;
+    // 包名与域名对应只采用 >=4 字符的非泛用段，避免 adb/idm 等 3 字母通用缩写误命中 adb.org 等无关站点
+    let pkg_tokens: Vec<String> = package_tokens(package)
+        .into_iter()
+        .filter(|t| t.len() >= 4 && !GENERIC_PKG_TOKENS.contains(&t.as_str()))
+        .collect();
+    let name_norm = norm_cjk_alnum(name);
+    let ascii_label = label_target(name);
+    let name_chars = name_norm.chars().count();
+    let title_ok_basic = name_chars >= 2;
+
+    const AGGREGATORS: &[&str] = &[
+        "zhihu.com", "bilibili.com", "csdn.net", "cnblogs.com", "jianshu.com", "douban.com",
+        "wikipedia.org", "baike.com", "baidu.com", "so.com", "sogou.com", "bing.com", "36kr.com",
+        "ithome.com", "ifanr.com", "sspai.com", "gitee.com", "github.com", "githubusercontent.com",
+        "coolapk.com", "taptap.cn", "taptap.com", "apps.apple.com", "itunes.apple.com",
+        "play.google.com", "xiaohongshu.com", "weibo.com", "youtube.com", "youtu.be", "facebook.com",
+        "twitter.com", "instagram.com", "linkedin.com", "pinterest.com", "microsoft.com",
+    ];
+
+    // 云厂商 / 营销平台站点（如 cloud.tencent.com 上的 EDM 邮件营销产品页，绝非同名 App 官网）
+    const CLOUD_SITES: &[&str] = &[
+        "cloud.tencent.com", "aliyun.com", "cloud.baidu.com", "huaweicloud.com",
+        "volcengine.com", "qingcloud.com", "ucloud.cn",
+    ];
+
+    const KNOWN_BRANDS: &[&str] = &[
+        "xiaohongshu", "zhihu", "bilibili", "weibo", "baidu", "douyin", "taobao",
+        "weixin", "tencent", "alipay", "meituan", "dianping",
+    ];
+
+    let mut best: Option<(i32, String)> = None;
+    let mut v_rank = 0usize;
+    for cap in re.captures_iter(html).take(12) {
+        let href = decode_bing_href(&cap[1]);
+        let Some(entry) = clean_homepage_entry_url(&href) else { continue };
+        let Some(host_no_www) = url_host(&entry) else { continue };
+        let root = root_domain_of(&host_no_www);
+        let root_brand = root.split('.').next().unwrap_or("");
+        let lbls: Vec<&str> = host_no_www.split('.').collect();
+
+        let title_text = strip_html_tags(&cap[2]);
+        let title_norm = norm_cjk_alnum(&title_text);
+        let title_match = title_ok_basic && title_norm.contains(&name_norm);
+
+        // 域名与包名显著段同名时（如 com.zhihu.android ↔ zhihu.com），视为品牌自身域名
+        let dom_pkg_match = pkg_tokens.iter().any(|t| {
+            root_brand == t || lbls.iter().any(|l| *l == t)
+        });
+
+        // 拼写相近的山寨域名拦截：词根与已知平台品牌编辑距离 1~2，但本身并不是该平台的官方域名
+        let mut spoof_skip = false;
+        if !dom_pkg_match && root_brand.len() >= 5 {
+            for b in KNOWN_BRANDS {
+                if *b != root_brand && b.len() >= 5 {
+                    let d = edit_distance_capped(root_brand, b, 2);
+                    if d > 0 && d <= 2 {
+                        let official = AGGREGATORS.iter().any(|dom| {
+                            dom.split('.').next() == Some(*b) && host_matches(&host_no_www, dom)
+                        });
+                        if !official {
+                            spoof_skip = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if spoof_skip {
+            continue;
+        }
+
+        // 云厂商产品/营销页直接跳过（域名与包名显著段对应的除外）
+        if !dom_pkg_match && CLOUD_SITES.iter().any(|d| host_matches(&host_no_www, d)) {
+            continue;
+        }
+        // 非自身域名下的产品营销 / 解决方案 / 下载聚合路径不当官网主页
+        if !dom_pkg_match {
+            let path_part = entry.split_once("://").map(|x| x.1).unwrap_or("");
+            let path = path_part.find('/').map(|i| &path_part[i..]).unwrap_or("");
+            let first_seg = path.trim_matches('/').split('/').next().unwrap_or("").to_ascii_lowercase();
+            const MARKETING_SEGS: &[&str] = &[
+                "product", "products", "marketing", "marketplace", "solutions", "solution",
+                "pricing", "activity", "campaign",
+            ];
+            if MARKETING_SEGS.contains(&first_seg.as_str()) {
+                continue;
+            }
+        }
+
+        // 平台 / UGC 域名只在其「根域名首页」且标题包含应用名时放行（拦截产品页、问答、视频、文章详情页）
+        if !dom_pkg_match && AGGREGATORS.iter().any(|d| host_matches(&host_no_www, d)) {
+            let p = entry.split_once("://").map(|x| x.1).unwrap_or("");
+            let idx = p.find('/').map(|i| &p[i..]).unwrap_or("");
+            let seg = idx.trim_matches('/');
+            if !(seg.is_empty() && title_match) {
+                continue;
+            }
+        }
+
+        // help / support / docs 帮助文档页不作为官网主页（除非域名与包名直接对应）
+        if !dom_pkg_match && (host_no_www.starts_with("support.") || host_no_www.starts_with("help.") || host_no_www.starts_with("docs.")) {
+            continue;
+        }
+
+        let brand_in_root = ascii_label.len() >= 3
+            && (root_brand == ascii_label
+                || (ascii_label.len() >= 4 && root_brand.starts_with(&ascii_label))
+                || (root_brand.len() >= 4
+                    && ascii_label.len() >= 5
+                    && (root_brand.contains(&ascii_label) || ascii_label.contains(root_brand))));
+        // 短英文缩写（<6 字母，如 ADB / EDM / 1DM+）极易撞车同名缩写机构（如 adb.org 亚洲开发银行）或教程站：
+        // 必须标题真实包含应用名，且根域含品牌词或与包名显著段（>=4 字符）对应；不再允许仅凭域名带缩写词放行。
+        if !ascii_label.is_empty() && ascii_label.len() < 6 && !(title_match && (brand_in_root || dom_pkg_match)) {
+            continue;
+        }
+
+        if !title_match && !dom_pkg_match && !(brand_in_root && v_rank < 3 && ascii_label.len() >= 6) {
+            continue;
+        }
+
+        let rank = v_rank;
+        v_rank += 1;
+
+        let mut score = 0i32;
+        if dom_pkg_match {
+            score += 60;
+        }
+        if brand_in_root {
+            score += 30;
+        }
+        if title_match {
+            score += 25;
+        }
+        score += match rank {
+            0 => 35,
+            1 => 22,
+            2..=4 => 10,
+            _ => 0,
+        };
+        if score >= 45 {
+            if best.as_ref().map(|(bs, _)| score > *bs).unwrap_or(true) {
+                best = Some((score, entry));
+            }
+        }
+    }
+    best.map(|(_, u)| u)
+}
+
+/// 带上限的 Levenshtein 距离（快速过滤编辑距离 > cap 的词）
+fn edit_distance_capped(a: &str, b: &str, cap: usize) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    if a.len().abs_diff(b.len()) > cap {
+        return cap + 1;
+    }
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = vec![0usize; b.len() + 1];
+    for i in 1..=a.len() {
+        cur[0] = i;
+        let mut row_min = cur[0];
+        for j in 1..=b.len() {
+            let cost = if a[i - 1] == b[j - 1] { 0 } else { 1 };
+            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
+            row_min = row_min.min(cur[j]);
+        }
+        if row_min > cap {
+            return cap + 1;
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()]
+}
+
+/// 联网通过 Bing 搜索 `"{应用名}" 官网` 挖掘真实官网主页；`Err` 表示网络 / 服务异常（调用方不应记为已查完）
+pub fn web_homepage_lookup(agent: &ureq::Agent, package: &str, name: &str) -> Result<Option<String>, String> {
+    let label = name.trim();
+    if label.chars().count() < 2 {
+        return Ok(None);
+    }
+    let q = format!("{} 官网", label);
+    let url = format!(
+        "https://www.bing.com/search?q={}&setlang=zh-Hans&cc=cn",
+        url_encode_query(&q)
+    );
+    let resp = agent
+        .get(&url)
+        .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36")
+        .set("Accept-Language", "zh-CN,zh;q=0.9")
+        .call()
+        .map_err(|e| format!("网页搜索失败：{}", e))?;
+    let body = resp.into_string().map_err(|e| format!("读取搜索结果失败：{}", e))?;
+    Ok(parse_homepage_from_bing_html(&body, package, label))
+}
+
+/// 去掉 HTML 中指定标签的整块内容（Rust regex 不支持反向引用，手动大小写不敏感查找配对闭合标签）
+fn strip_html_block(html: &str, tag: &str) -> String {
+    let low = html.to_ascii_lowercase();
+    let open_pat = format!("<{}", tag);
+    let close_pat = format!("</{}>", tag);
+    let mut out = String::with_capacity(html.len());
+    let mut pos = 0usize;
+    loop {
+        let Some(rel) = low[pos..].find(&open_pat) else { break };
+        let start = pos + rel;
+        // 确保标签名后紧跟空白、> 或 /（排除 <scripture 之类）
+        let after_tag = low[start + open_pat.len()..].chars().next().unwrap_or('>');
+        if !(after_tag.is_whitespace() || after_tag == '>' || after_tag == '/') {
+            out.push_str(&html[pos..start + open_pat.len()]);
+            pos = start + open_pat.len();
+            continue;
+        }
+        out.push_str(&html[pos..start]);
+        if let Some(crel) = low[start..].find(&close_pat) {
+            pos = start + crel + close_pat.len();
+        } else {
+            pos = html.len();
+            break;
+        }
+    }
+    if pos < html.len() {
+        out.push_str(&html[pos..]);
+    }
+    out
+}
+
+/// 从官网主页 HTML 中提取最新版本号（纯函数）：
+/// - 先剔除 script/style/noscript，避免把 jQuery、统计 SDK 等脚本库版本号当成应用版本；
+/// - 强信号：version / 版本 等关键词附近的版本号，或带 `v` 前缀的 x.y.z；
+/// - 次信号：与当前已装版本**主版本号一致**的 x.y.z（排除 Android 14、SDK 34 这类无关数字）。
+pub fn official_latest_version(html: &str, local_ver: &str) -> Option<String> {
+    let local_re = regex::Regex::new(r"\d+(?:\.\d+)*").ok()?;
+    let local_m = local_re.find(local_ver)?;
+    let local_nums: Vec<u64> = local_m.as_str().split('.').filter_map(|p| p.parse::<u64>().ok()).collect();
+    if local_nums.is_empty() {
+        return None;
+    }
+    let local_major = local_nums[0];
+
+    let mut cleaned = strip_html_block(html, "script");
+    cleaned = strip_html_block(&cleaned, "style");
+    cleaned = strip_html_block(&cleaned, "noscript");
+
+    // 标题与 meta content 优先补充进待查文本
+    let title_re = regex::Regex::new("(?is)<title[^>]*>(.*?)</title>").ok()?;
+    let mut extra = String::new();
+    for cap in title_re.captures_iter(&cleaned) {
+        if let Some(m) = cap.get(1) {
+            extra.push(' ');
+            extra.push_str(m.as_str());
+        }
+    }
+    if let Ok(meta_re) = regex::Regex::new(r#"(?i)content\s*=\s*["']([^"']+)["']"#) {
+        for cap in meta_re.captures_iter(&cleaned) {
+            if let Some(m) = cap.get(1) {
+                extra.push(' ');
+                extra.push_str(m.as_str());
+            }
+        }
+    }
+
+    let tag_re = regex::Regex::new(r"(?s)<[^>]+>").ok()?;
+    let text = format!(
+        "{} {}",
+        title_re.replace_all(&tag_re.replace_all(&cleaned, " "), " "),
+        tag_re.replace_all(&extra, " ")
+    )
+    .replace("&nbsp;", " ")
+    .replace("&amp;", "&")
+    .replace("&quot;", "\"");
+
+    let title_plain = tag_re
+        .replace_all(title_re.captures(&cleaned).and_then(|c| c.get(1)).map(|m| m.as_str()).unwrap_or(""), " ")
+        .to_string();
+
+    // 候选记录：(权重, 版本元组, 原始版本串)
+    let mut best: Option<(i32, Vec<u64>, String)> = None;
+    let consider = |raw: &str, weight: i32, best: &mut Option<(i32, Vec<u64>, String)>| {
+        let nums: Vec<u64> = raw.split('.').filter_map(|p| p.parse::<u64>().ok()).collect();
+        if nums.is_empty() || nums[0] > 999 {
+            return;
+        }
+        // 年份日期（如 2026.1）不当普通版本号
+        if nums[0] >= 2000 && local_major < 2000 {
+            return;
+        }
+        let score_key = weight;
+        let better = match best {
+            None => true,
+            Some((bw, bn, _)) => score_key > *bw || (score_key == *bw && version_vec_gt(&nums, bn)),
+        };
+        if better {
+            *best = Some((score_key, nums, raw.to_string()));
+        }
+    };
+
+    let ver_pat = r"(\d+\.\d+(?:\.\d+){0,2})";
+    // 1) 显式 version / 版本 关键词附近（含标题）
+    if let Ok(re) = regex::Regex::new(&format!(r"(?i)(?:latest\s+version|current\s+version|version|ver\.?|版本号?|最新版本|最新版)\s*(?:is|为|是)?\s*[:：]?\s*[vV]?{}", ver_pat)) {
+        for cap in re.captures_iter(&text) {
+            if let Some(m) = cap.get(1) {
+                let in_title = title_plain.to_ascii_lowercase().contains(&m.as_str().to_ascii_lowercase());
+                consider(m.as_str(), if in_title { 120 } else { 100 }, &mut best);
+            }
+        }
+    }
+
+    // 2) 带 v 前缀的三段版本号 v1.2.3
+    if let Ok(re) = regex::Regex::new(r"(?i)(?:^|[^a-zA-Z0-9_])v(\d+\.\d+\.\d+)\b") {
+        for cap in re.captures_iter(&text) {
+            if let Some(m) = cap.get(1) {
+                consider(m.as_str(), 70, &mut best);
+            }
+        }
+    }
+
+    // 3) 与已装版本同主版本号的三段版本号 x.y.z
+    if let Ok(re) = regex::Regex::new(r"\b(\d+\.\d+\.\d+)\b") {
+        for cap in re.captures_iter(&text) {
+            if let Some(m) = cap.get(1) {
+                let s = m.as_str();
+                let first = s.split('.').next().and_then(|p| p.parse::<u64>().ok()).unwrap_or(0);
+                if first != local_major {
+                    continue;
+                }
+                // 排除 Android 14 / SDK 等上下文中的版本串
+                let before_start = m.start().saturating_sub(24);
+                let before = text.get(before_start..m.start()).unwrap_or("").to_ascii_lowercase();
+                let prev_word = before.split_whitespace().last().unwrap_or("");
+                if matches!(prev_word, "android" | "api" | "sdk" | "jdk" | "java" | "tls") {
+                    continue;
+                }
+                consider(s, 40, &mut best);
+            }
+        }
+    }
+
+    best.map(|(_, _, s)| s)
+}
+
+fn version_vec_gt(a: &[u64], b: &[u64]) -> bool {
+    let n = a.len().max(b.len());
+    for i in 0..n {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        if x != y {
+            return x > y;
+        }
+    }
+    false
+}
+
+/// 判断某 URL 是否属于已知不可信的官网来源（云厂商产品页 / 营销路径），用于在手动重查时清理旧的自动误配主页
+pub fn is_untrusted_home_url(url: &str) -> bool {
+    let u = url.trim();
+    if u.is_empty() {
+        return false;
+    }
+    let Some(host) = url_host(u) else { return false };
+    let h = host.trim_start_matches("www.");
+    const CLOUD_SITES: &[&str] = &[
+        "cloud.tencent.com", "aliyun.com", "cloud.baidu.com", "huaweicloud.com",
+        "volcengine.com", "qingcloud.com", "ucloud.cn",
+    ];
+    if CLOUD_SITES.iter().any(|d| host_matches(h, d)) {
+        return true;
+    }
+    let rest = u.split_once("://").map(|x| x.1).unwrap_or("");
+    let path = rest.find('/').map(|i| &rest[i..]).unwrap_or("");
+    let first_seg = path.trim_matches('/').split('/').next().unwrap_or("").to_ascii_lowercase();
+    matches!(first_seg.as_str(), "product" | "products" | "marketing" | "marketplace" | "solutions" | "solution" | "pricing")
+}
+
+/// 判断 README 正文中是否提到该主页的根域名（如 localsend.org 出现在官网链接或文本里）
+pub fn readme_mentions_home(readme: &str, home_url: &str) -> bool {
+    let Some(host) = url_host(home_url) else { return false };
+    let root = root_domain_of(&host.trim_start_matches("www."));
+    if root.is_empty() {
+        return false;
+    }
+    readme.to_ascii_lowercase().contains(&root.to_ascii_lowercase())
+}
+
+/// 拉取 GitHub 仓库 README 检查是否引用了某主页域名（走 api.github.com core 配额，不用 raw 域防被墙）。
+/// 拉取失败时返回 true（保守保留原值，不误删）；成功拉到且明确未提到时返回 false。
+pub fn homepage_corroborated_by_readme(agent: &ureq::Agent, github_repo_url: &str, home_url: &str) -> bool {
+    let rest = github_repo_url.trim().split_once("://").map(|x| x.1).unwrap_or("").to_string();
+    let after_host = rest.split_once('/').map(|x| x.1).unwrap_or("");
+    let mut it = after_host.split('/').filter(|s| !s.is_empty());
+    let (Some(owner), Some(repo)) = (it.next(), it.next()) else { return true };
+    let url = format!("https://api.github.com/repos/{}/{}/readme", owner, repo);
+    let resp = match github_request(agent, &url, "")
+        .set("Accept", "application/vnd.github.raw+json")
+        .call()
+    {
+        Ok(r) => r,
+        Err(_) => return true,
+    };
+    match resp.into_string() {
+        Ok(md) => readme_mentions_home(&md, home_url),
+        Err(_) => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -871,7 +1511,64 @@ mod tests {
         MetaLink { k: k.into(), v: v.into() }
     }
 
+        #[test]
+    fn adb_helper_no_unrelated_domain_match() {
+        // 模拟 ADB 助手 Bing 结果：排名靠前有 adb.org（Asian Development Bank，标题不含 ADB助手）与 CSDN 教程
+        let html = r#"<li class="b_algo"><h2><a href="https://www.adb.org/">Asian Development Bank</a></h2></li>
+            <li class="b_algo"><h2><a href="https://blog.csdn.net/a/1">ADB安装及使用详解</a></h2></li>"#;
+        assert_eq!(parse_homepage_from_bing_html(html, "com.example.adb", "ADB 助手"), None);
+        // 包名含 4 位以上品牌段且标题或域名对应时仍可命中
+        assert_eq!(
+            parse_homepage_from_bing_html(r#"<li class="b_algo"><h2><a href="https://sumatrapdfreader.org/">SumatraPDF</a></h2></li>"#, "com.sumatrapdfreader.app", "SumatraPDF"),
+            Some("https://sumatrapdfreader.org/".to_string())
+        );
+    }
     #[test]
+    #[ignore = "联网探针"]
+    fn live_homepage_probe_by_env() {
+        let name = std::env::var("PROBE_NAME").unwrap_or_else(|_| "ADB 助手".into());
+        let pkg = std::env::var("PROBE_PKG").unwrap_or_else(|_| "com.example.adb".into());
+        let ag = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(15)).user_agent("Armory-Android-LinkLookup/1.0").build();
+        let q = format!("{} 官网", name.trim());
+        let url = format!("https://www.bing.com/search?q={}&setlang=zh-Hans&cc=cn", url_encode_query(&q));
+        let html = ag.get(&url)
+            .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36")
+            .set("Accept-Language", "zh-CN,zh;q=0.9")
+            .call().unwrap().into_string().unwrap();
+        let re = regex::Regex::new(r#"(?s)<h2[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#).unwrap();
+        eprintln!("=== Bing results for {}", q);
+        for cap in re.captures_iter(&html).take(8) {
+            let u = clean_homepage_entry_url(&decode_bing_href(&cap[1]));
+            eprintln!("  raw_entry={:?} title={}", u, strip_html_tags(&cap[2]));
+        }
+        let res = parse_homepage_from_bing_html(&html, &pkg, &name);
+        eprintln!(">>> picked({},{}) = {:?}", pkg, name, res);
+    }
+#[test]
+        fn komi_store_variants_and_match_rule() {
+            let qs = github_search_variants("zed.rainxch.githubstore", "Komi Store");
+            assert_eq!(qs, vec!["komistore".to_string(), "Komi Store".to_string(), "Komi".to_string()]);
+            // 单词名称只有原连写查询，不增加额外请求
+            assert_eq!(github_search_variants("com.example.foo", "MeeTube"), vec!["meetube".to_string()]);
+            // match_repo_hit 保守规则不变：精确去连字符同名通过，带 IPA 后缀小星数仓库拒绝
+            assert!(match_repo_hit("komi-store/komi-store", 28541, "zed.rainxch.githubstore", "Komi Store"));
+            assert!(!match_repo_hit("yjdxl/KomiStore-IPA", 5, "zed.rainxch.githubstore", "Komi Store"));
+            assert!(!match_repo_hit("tailor-studio/KomiStore-HarmonyOS", 11, "zed.rainxch.githubstore", "Komi Store"));
+        }
+        
+        #[test]
+        #[ignore = "联网验证 GitHub 搜索"]
+        fn live_github_lookup_komi_store() {
+            let ag = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(15)).user_agent("Armory-Android-LinkLookup/1.0").build();
+            match github_lookup(&ag, "zed.rainxch.githubstore", "Komi Store", "") {
+                LookupOutcome::Found(g) => {
+                    assert_eq!(g.github, "https://github.com/komi-store/komi-store");
+                    println!("FOUND {:?}", g);
+                }
+                other => panic!("expected Found komi-store/komi-store, got {:?}", other),
+            }
+        }
+        #[test]
     fn merge_keeps_links_and_synced_entries() {
         let prev = AndroidAppsFile {
             entries: vec![
@@ -898,6 +1595,7 @@ mod tests {
                 },
             ],
             ignored: vec![],
+            disc_rev: 0,
         };
         let out = merge_scan(&[disc("com.a", "A2", "2.0", false), disc("com.c", "C", "1.0", true)], prev);
         let a = out.entries.iter().find(|e| e.package == "com.a").unwrap();
@@ -938,6 +1636,7 @@ mod tests {
                 ..Default::default()
             }],
             ignored: vec![],
+            disc_rev: 0,
         };
         let out = merge_scan(&[d1, d2], prev);
         let d = out.entries.iter().find(|e| e.package == "org.demo.app").unwrap();
@@ -1016,6 +1715,33 @@ mod tests {
         assert!(!match_repo_hit("someone/clock", 5000, "com.foo.clock", "Clock"));
         assert!(!match_repo_hit("random/armory", 5000, "com.luoronghui.armory", "藏器"));
         assert!(!match_repo_hit("other/repo", 5000, "org.videolan.vlc", "VLC"));
+        // 精确同名 100+ star 采纳（hakimi 363 star），同名前后缀仓库不采纳
+        assert!(match_repo_hit("NLick47/hakimi", 363, "com.hakimi.probe", "Hakimi"));
+        assert!(match_repo_hit("NLick47/hakimi", 363, "com.hakimi.probe.debug", "Hakimi-debug"));
+        assert!(!match_repo_hit("cli117/antigravity-hakimi", 1000, "com.hakimi.probe", "Hakimi"));
+        assert!(!match_repo_hit("someone/hakimi", 99, "com.hakimi.probe", "Hakimi"));
+        assert_eq!(github_search_query("com.hakimi.probe.debug", "Hakimi-debug").as_deref(), Some("hakimi"));
+    }
+
+    #[test]
+    #[ignore]
+    fn live_github_lookup_hakimi() {
+        let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(20)).build();
+        for (pkg, label) in [("com.hakimi.probe", "Hakimi"), ("com.hakimi.probe.debug", "Hakimi-debug")] {
+            let out = github_lookup(&agent, pkg, label, "");
+            eprintln!("{:?} -> {:?}", label, out);
+            match out {
+                LookupOutcome::Found(g) => assert_eq!(g.github, "https://github.com/NLick47/hakimi"),
+                _ => panic!("expected Found for {}", label),
+            }
+        }
+    }
+
+    #[test]
+    #[test]
+    fn readme_home_corroboration() {
+        assert!(readme_mentions_home("Project site: https://localsend.org/ and docs https://docs.localsend.org", "https://www.localsend.org/"));
+        assert!(!readme_mentions_home("# hakimi\n本地 TLS 代理，项目主页 https://github.com/NLick47/hakimi", "https://www.hakimi.ai/"));
     }
 
     #[test]
@@ -1109,5 +1835,132 @@ mod tests {
         // 旧版本 Java 不带 meta 字段也能解析
         let old = r#"[{"package":"org.demo","name":"Demo","version":"1","system":false,"updated_ms":5}]"#;
         assert!(parse_discovered(old)[0].meta.is_empty());
+    }
+
+    #[test]
+    fn bing_homepage_parsing_rules() {
+        // 抖音：第一个结果就是官网，且不是知乎问答 / B站视频页
+        let html = r#"
+          <li class="b_algo"><h2><a href="https://www.zhihu.com/question/123">抖音是什么 - 知乎</a></h2></li>
+          <li class="b_algo"><h2><a href="https://www.bilibili.com/video/BV1abc">抖音教程 - 哔哩哔哩</a></h2></li>
+          <li class="b_algo"><h2><a href="https://www.douyin.com/?utm_source=test">抖音-记录美好生活</a></h2></li>
+        "#;
+        assert_eq!(
+            parse_homepage_from_bing_html(html, "com.ss.android.ugc.aweme", "抖音"),
+            Some("https://www.douyin.com/".to_string())
+        );
+
+        // 微信：官网根路径 + 平台子域名 qq.com 不误杀
+        let html2 = r#"<h2><a href="https://weixin.qq.com/">微信，是一个生活方式</a></h2>"#;
+        assert_eq!(
+            parse_homepage_from_bing_html(html2, "com.tencent.mm", "微信"),
+            Some("https://weixin.qq.com/".to_string())
+        );
+
+        // B站：自身官方根域名应放行
+        let html3 = r#"<h2><a href="https://www.bilibili.com/">哔哩哔哩弹幕视频网 - bilibili</a></h2>"#;
+        assert_eq!(
+            parse_homepage_from_bing_html(html3, "tv.danmaku.bili", "哔哩哔哩"),
+            Some("https://www.bilibili.com/".to_string())
+        );
+
+        // Bing /ck/a 跳转解码
+        use base64::Engine as _;
+        let target = "https://weixin.qq.com/";
+        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(target.as_bytes());
+        let enc = b64.trim_end_matches('=');
+        let html4 = format!("<h2><a href=\"https://www.bing.com/ck/a?!&amp;u=a1{}\">微信官网</a></h2>", enc);
+        assert_eq!(
+            parse_homepage_from_bing_html(&html4, "com.tencent.mm", "微信"),
+            Some("https://weixin.qq.com/".to_string())
+        );
+
+        // EDM 缩写：腾讯云 EDM 邮件营销产品页不得被当作 App 官网，即使标题带 EDM 且排名第 1
+        let edm_html = r#"
+          <h2><a href="https://cloud.tencent.com/product/ses?edm=1">腾讯云 EDM 邮件营销服务</a></h2>
+          <h2><a href="https://cloud.tencent.com/">腾讯云 - 产业智变</a></h2>
+        "#;
+        assert_eq!(parse_homepage_from_bing_html(edm_html, "com.demo.edmplayer", "EDM"), None);
+        assert!(is_untrusted_home_url("https://cloud.tencent.com/product/ses"));
+        assert!(!is_untrusted_home_url("https://edm-player.org/"));
+        // 域名本身带品牌词的 EDM 官方站仍可通过
+        let edm_ok = r#"<h2><a href="https://edmplayer.com/">EDM Player 官方</a></h2>"#;
+        assert_eq!(parse_homepage_from_bing_html(edm_ok, "com.demo.edmplayer", "EDM"), Some("https://edmplayer.com/".to_string()));
+
+        // 1DM+ 真实案例：Bing 前列分别是桌面 Windows IDM（idm.net，非安卓 1DM+）与腾讯云开发者社区文章
+        let idm_html = r#"
+          <h2><a href="https://www.idm.net/">Internet Download Manager (IDM) 官方中文网站</a></h2>
+          <h2><a href="https://cloud.tencent.com/developer/article/1234567">1DM+（原IDM+）_v15.5——安卓下载神器-腾讯云开发者社区</a></h2>
+        "#;
+        assert_eq!(parse_homepage_from_bing_html(idm_html, "idm.internet.download.manager.plus", "1DM+"), None);
+    }
+
+    #[test]
+    #[ignore]
+    fn live_official_html_probe() {
+        let Ok(url) = std::env::var("PROBE_URL") else { return };
+        let lv = std::env::var("PROBE_LV").unwrap_or_else(|_| "1.0.0".into());
+        let ag = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(20)).user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/122.0").build();
+        use std::io::Read;
+        let resp = ag.get(&url).call().expect("http get failed");
+        let mut buf = Vec::new();
+        let mut rd = resp.into_reader().take(800_000);
+        rd.read_to_end(&mut buf).unwrap();
+        let html = String::from_utf8_lossy(&buf);
+        eprintln!("PROBE official version => {:?}", official_latest_version(&html, &lv));
+    }
+
+    #[test]
+    fn official_version_extraction() {
+        // 官网典型页面：script 里带 jQuery 3.7.1，标题/正文带应用新版本 3.9.5
+        let html = r#"
+          <html><head><title>MeeTube - Fast Video Downloader 3.9.5</title>
+          <script>var jq = '3.7.1'; var v = '9.9.9';</script>
+          <style>.x { content: "99.0.0"; }</style></head>
+          <body><h1>MeeTube</h1><p>Latest Version: v3.9.5</p><a href="/app-release.apk">Download</a></body></html>
+        "#;
+        assert_eq!(official_latest_version(html, "3.9.0"), Some("3.9.5".to_string()));
+
+        // 页面只有「Android 14」与 SDK 字样，不含新版本：不得误报
+        let html2 = r#"<html><body><p>Requires Android 14.0</p><script src="jquery-3.7.1.min.js"></script></body></html>"#;
+        assert_eq!(official_latest_version(html2, "3.9.0"), None);
+
+        // 跨主版本更新：version 关键词明确标出 4.0.0，本地 3.9.0 时也能提取
+        let html3 = r#"<html><body>Current Version is 4.0.0</body></html>"#;
+        assert_eq!(official_latest_version(html3, "3.9.0"), Some("4.0.0".to_string()));
+
+        // meta description 里的版本
+        let html4 = r#"<html><head><meta name="description" content="Download App 1.2.7 now"></head><body></body></html>"#;
+        assert_eq!(official_latest_version(html4, "1.2.5"), Some("1.2.7".to_string()));
+    }
+
+    #[test]
+    #[ignore]
+    fn live_latest_release_probe() {
+        let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(15)).build();
+        eprintln!("LATEST meetube => {:?}", crate::komi::latest_release(&agent, "yashoncode/meetube", "").map(|r| (r.tag.clone(), r.html_url.clone())));
+        eprintln!("LATEST shizuku => {:?}", crate::komi::latest_release(&agent, "RikkaApps/Shizuku", "").map(|r| r.tag.clone()));
+    }
+
+    #[test]
+    #[ignore]
+    fn live_bing_homepage_probe() {
+        let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(15)).build();
+        let cases = [
+            ("com.ss.android.ugc.aweme", "抖音"),
+            ("com.tencent.mm", "微信"),
+            ("com.zhihu.android", "知乎"),
+            ("com.sina.weibo", "微博"),
+            ("tv.danmaku.bili", "哔哩哔哩"),
+            ("com.xingin.xhs", "小红书"),
+            ("com.android.chrome", "Google Chrome"),
+            ("org.videolan.vlc", "VLC"),
+            ("com.taobao.taobao", "淘宝"),
+        ];
+        for (pkg, name) in cases {
+            let r = web_homepage_lookup(&agent, pkg, name);
+            eprintln!("PROBE {} {} => {:?}", pkg, name, r);
+            std::thread::sleep(std::time::Duration::from_millis(1200));
+        }
     }
 }

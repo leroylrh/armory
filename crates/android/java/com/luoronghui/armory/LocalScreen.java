@@ -36,19 +36,22 @@ import java.util.concurrent.Executors;
 public class LocalScreen extends Page {
     private LinearLayout chipRow, rootBox, filterArea, controlsRow, searchRow;
     private HorizontalScrollView chipHsv;
-    private Button rescanBtn;
+    private Button rescanBtn, updateBtn;
     private EditText searchEdit;
     private TextView statsTv;
     private ListView listView;
     private final List<JSONObject> all = new ArrayList<>();
     private final List<JSONObject> filtered = new ArrayList<>();
     private final Adapter adapter = new Adapter();
-    private int filterMode = 0; // 0 全部 1 用户 2 系统
-    private int totalN, installedN, userN, sysN;
+    private int filterMode = 0; // 0 全部 1 用户 2 系统 3 可更新
+    private int totalN, installedN, userN, sysN, updateN, homeN;
     private boolean scanning = false;
     private boolean initialScanStarted = false;
     private boolean autoDiscoverTriggered = false;
     private boolean wasDiscoverRunning = false;
+    private boolean manualDiscoverToast = false;
+    private long lastDiscoverRefreshMs = 0L;
+    private boolean wasUpdateRunning = false;
 
     private final LruCache<String, Bitmap> iconCache = new LruCache<>(256);
     private final ExecutorService iconExecutor = Executors.newFixedThreadPool(3);
@@ -60,7 +63,15 @@ public class LocalScreen extends Page {
     public View build() {
         rootBox = Ui.vBox(act);
         rootBox.setBackgroundColor(Ui.bg);
-        rootBox.addView(act.pageHeader("本机软件"));
+        updateBtn = Ui.btn(act, "检查更新", Ui.BTN_NORMAL);
+        updateBtn.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        Ui.oneLine(updateBtn);
+        updateBtn.setMinHeight(Ui.dp(30));
+        updateBtn.setPadding(Ui.dp(9), Ui.dp(4), Ui.dp(9), Ui.dp(4));
+        updateBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { startUpdateCheck(); }
+        });
+        rootBox.addView(act.pageHeader("本机软件", updateBtn));
 
         filterArea = Ui.vBox(act);
         rootBox.addView(filterArea);
@@ -160,14 +171,19 @@ public class LocalScreen extends Page {
 
     private void rebuildChips() {
         chipRow.removeAllViews();
-        String[] labels = {"全部 " + totalN, "用户应用 " + userN, "系统应用 " + sysN};
-        for (int i = 0; i < 3; i++) {
+        String[] labels = {"全部 " + totalN, "用户应用 " + userN, "系统应用 " + sysN, "可更新 " + updateN};
+        for (int i = 0; i < 4; i++) {
             final int idx = i;
             TextView c = Ui.chip(act, labels[i], filterMode == i);
+            if (i == 3 && updateN > 0 && filterMode != 3) {
+                c.setTextColor(Ui.warnFg);
+            }
             c.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) { filterMode = idx; rebuildChips(); applyFilter(); }
             });
-            chipRow.addView(c);
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (i > 0) clp.leftMargin = Ui.dp(6);
+            chipRow.addView(c, clp);
         }
     }
 
@@ -181,6 +197,8 @@ public class LocalScreen extends Page {
         installedN = d.optInt("installed", 0);
         userN = d.optInt("user_n", 0);
         sysN = d.optInt("sys_n", 0);
+        updateN = d.optInt("update_n", 0);
+        homeN = d.optInt("has_home_n", 0);
         all.clear();
         JSONArray arr = d.optJSONArray("entries");
         if (arr != null) for (int i = 0; i < arr.length(); i++) {
@@ -203,14 +221,20 @@ public class LocalScreen extends Page {
                     JSONObject d = Ui.jo(data);
                     if (d != null) {
                         applyListData(d);
-                        // 只有确实还有未检查过的应用链接时才自动触发一次后台发现（已存盘的不再重复查）
-                        int pending = d.optInt("pending_discover", 0);
-                        if (!autoDiscoverTriggered && pending > 0) {
+                        if (manual) {
+                            // 用户手动「重新扫描」：扫描后一并重查仍缺主页 / GitHub 的条目（含曾查不到的缓存）
                             autoDiscoverTriggered = true;
-                            triggerAutoDiscover(false);
+                            triggerAutoDiscover(true);
+                        } else {
+                            // 自动扫描只查从未检查过的应用（已存盘的「查不到」缓存不自动重查）
+                            int pending = d.optInt("pending_discover", 0);
+                            if (!autoDiscoverTriggered && pending > 0) {
+                                autoDiscoverTriggered = true;
+                                triggerAutoDiscover(false);
+                            }
                         }
                     }
-                    if (manual) act.toast("扫描完成，共 " + totalN + " 个应用");
+                    if (manual) act.toast("扫描完成，共 " + totalN + " 个应用，正在补全缺失链接…");
                 } else {
                     statsTv.setText("读取已安装应用失败：" + err);
                     act.toast(err);
@@ -219,18 +243,47 @@ public class LocalScreen extends Page {
         });
     }
 
-    private void triggerAutoDiscover(boolean force) {
+    private boolean triggerAutoDiscover(boolean force) {
         boolean enabled = true;
         if (act.settingsCache != null && act.settingsCache.optJSONObject("settings") != null) {
             enabled = act.settingsCache.optJSONObject("settings").optBoolean("auto_discover", true);
         }
-        if (!force && !enabled) return;
+        if (!force && !enabled) return false;
         act.async("local.discover", Ui.kv("force", force), new MainActivity.Cb() {
             @Override public void done(boolean ok, Object data, String err) {
                 refreshLocalData();
                 if (ok) {
                     JSONObject d = Ui.jo(data);
-                    if (d != null && d.optInt("found", 0) > 0) act.toast("新找到 " + d.optInt("found") + " 个应用链接");
+                    if (d != null && !d.optBoolean("started", false) && manualDiscoverToast) {
+                        manualDiscoverToast = false;
+                        act.toast(d.optInt("total", 0) == 0 ? "没有待补全的缺失链接" : "正在后台补全链接");
+                    }
+                } else {
+                    if (manualDiscoverToast) {
+                        manualDiscoverToast = false;
+                        act.toast(err != null && err.length() > 0 ? err : "启动链接查找失败");
+                    }
+                }
+            }
+        });
+        return true;
+    }
+
+    private void startUpdateCheck() {
+        act.async("local.check_updates", Ui.kv(), new MainActivity.Cb() {
+            @Override public void done(boolean ok, Object data, String err) {
+                if (ok) {
+                    JSONObject d = Ui.jo(data);
+                    if (d != null && d.optInt("total", -1) == 0) {
+                        wasUpdateRunning = false;
+                        refreshLocalData();
+                        act.toast("暂无已关联官网或 GitHub 的已安装应用，可先点「重新扫描」或在「更多 → 设置官网 / GitHub」手动填写");
+                    } else {
+                        wasUpdateRunning = true;
+                        act.toast("正在后台检查已安装应用的官网与 GitHub 最新版本…");
+                    }
+                } else {
+                    act.toast(err != null && err.length() > 0 ? err : "无法启动更新检查");
                 }
             }
         });
@@ -243,6 +296,7 @@ public class LocalScreen extends Page {
             boolean sys = o.optBoolean("system", false);
             if (filterMode == 1 && sys) continue;
             if (filterMode == 2 && !sys) continue;
+            if (filterMode == 3 && !o.optBoolean("update_avail", false)) continue;
             if (q.length() > 0) {
                 String hay = (Ui.s(o, "name") + " " + Ui.s(o, "package")).toLowerCase(Locale.ROOT);
                 if (!hay.contains(q)) continue;
@@ -252,10 +306,12 @@ public class LocalScreen extends Page {
         adapter.notifyDataSetChanged();
         if (all.isEmpty() && !scanning) {
             statsTv.setText("首次扫描完成后会显示本机应用列表");
+        } else if (filterMode == 3 && filtered.isEmpty()) {
+            statsTv.setText("暂无可更新应用（点右上角「检查更新」检查官网与 GitHub 新版本）");
         } else if (filtered.isEmpty() && !all.isEmpty()) {
             statsTv.setText("没有匹配的应用 · 换个分类或清空搜索词试试");
         } else if (!scanning) {
-            statsTv.setText(totalN + " 个应用 · 已安装 " + installedN);
+            statsTv.setText(totalN + " 个应用 · 已安装 " + installedN + (homeN > 0 ? " · 已挖官网 " + homeN : ""));
         }
     }
 
@@ -266,13 +322,37 @@ public class LocalScreen extends Page {
 
     @Override
     public void onTick(JSONObject t) {
-        // 后台链接查找不在界面显示过程或完成文案；结束后静默刷新列表即可
+        // 后台查找主页/GitHub：运行期间每 4 秒静默刷新一次卡片，完成后立即刷新并给出一次汇总提示（不显示过程行）
         JSONObject disc = Ui.jo(t.opt("discover"));
         boolean running = disc != null && disc.optBoolean("running", false);
+        if (running && System.currentTimeMillis() - lastDiscoverRefreshMs >= 4000) {
+            lastDiscoverRefreshMs = System.currentTimeMillis();
+            refreshLocalData();
+        }
         if (wasDiscoverRunning && !running) {
-            refreshLocalData(); // 自动发现刚完成，刷新按钮与链接
+            refreshLocalData();
+            if (manualDiscoverToast) {
+                manualDiscoverToast = false;
+                int found = disc != null ? disc.optInt("found", 0) : 0;
+                if (found > 0) act.toast("链接补全完成，新找到 " + found + " 个官网 / GitHub 链接");
+                else act.toast("链接补全结束，本批暂未找到更多链接");
+            }
         }
         wasDiscoverRunning = running;
+
+        // 本机应用更新检查：完成后刷新卡片琥珀提示并弹出结果
+        JSONObject upd = Ui.jo(t.opt("local_update"));
+        boolean uRunning = upd != null && upd.optBoolean("running", false);
+        if (wasUpdateRunning && !uRunning) {
+            refreshLocalData();
+            String msg = upd != null ? upd.optString("msg", "") : "";
+            if (!msg.isEmpty()) {
+                int cnt = upd.optInt("updates", 0);
+                if (cnt > 0) act.toastWarn(msg);
+                else act.toast(msg);
+            }
+        }
+        wasUpdateRunning = uRunning;
     }
 
     private static String parseGithubRepoName(String url) {
@@ -308,9 +388,9 @@ public class LocalScreen extends Page {
         final List<Runnable> actions = new ArrayList<>();
         final List<String> labels = new ArrayList<>();
 
-        labels.add("重新查找主页 / GitHub");
+        labels.add("重新查找官网 / GitHub");
         actions.add(new Runnable() { @Override public void run() {
-            act.toast("正在查找该应用的主页 / GitHub…");
+            act.toast("正在查找该应用的官网 / GitHub…");
             act.async("local.rediscover", Ui.kv("package", pkg), new MainActivity.Cb() {
                 @Override public void done(boolean ok, Object data, String err) {
                     if (ok) {
@@ -333,6 +413,53 @@ public class LocalScreen extends Page {
                 if (r != null && r.length() > 0) act.toast(r);
             }});
         }
+        labels.add("设置官网 / GitHub");
+        final String curHome = Ui.s(e, "homepage");
+        actions.add(new Runnable() { @Override public void run() {
+            LinearLayout lb = Ui.vBox(act);
+            lb.setPadding(Ui.dp(4), Ui.dp(4), Ui.dp(4), 0);
+            final EditText homeIn = Ui.input(act, "官网链接（可留空）", false);
+            homeIn.setText(curHome.equals(androidDefaultHome(pkg)) ? "" : curHome);
+            final EditText ghIn = Ui.input(act, "GitHub 仓库链接（可留空）", false);
+            ghIn.setText(ghUrl);
+            lb.addView(homeIn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(44)));
+            LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(44));
+            glp.topMargin = Ui.dp(10);
+            lb.addView(ghIn, glp);
+            final AlertDialog d = Ui.alert(act)
+                    .setTitle("设置官网 / GitHub")
+                    .setView(lb)
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("保存", null)
+                    .create();
+            d.setOnShowListener(new DialogInterface.OnShowListener() {
+                @Override public void onShow(DialogInterface dialog) {
+                    d.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(Ui.text);
+                    d.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(Ui.text);
+                    d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            String home = homeIn.getText().toString().trim();
+                            String gh = ghIn.getText().toString().trim();
+                            act.async("local.set_links", Ui.kv("package", pkg, "homepage", home, "github", gh), new MainActivity.Cb() {
+                                @Override public void done(boolean ok, Object data, String err) {
+                                    if (ok) {
+                                        d.dismiss();
+                                        JSONObject jo = Ui.jo(data);
+                                        JSONObject listObj = jo != null ? jo.optJSONObject("list") : null;
+                                        if (listObj != null) applyListData(listObj);
+                                        else refreshLocalData();
+                                        act.toast("已保存链接");
+                                    } else {
+                                        act.toast(err == null || err.isEmpty() ? "保存失败" : err);
+                                    }
+                                }
+                            });
+                        }
+                    });
+                }
+            });
+            d.show();
+        }});
         if (hasGh) {
             labels.add("在 Komi Store 中显示");
             actions.add(new Runnable() { @Override public void run() {
@@ -368,6 +495,10 @@ public class LocalScreen extends Page {
         android.app.Dialog d = Ui.modal(act, name, box, "取消");
         holder[0] = d;
         d.show();
+    }
+
+    private static String androidDefaultHome(String pkg) {
+        return "https://play.google.com/store/apps/details?id=" + pkg.trim();
     }
 
     private void showUninstallConfirm(String name, final String pkg) {
@@ -479,10 +610,15 @@ public class LocalScreen extends Page {
             final boolean homeOnGh = homeUrl.toLowerCase(java.util.Locale.US).contains("github.com/");
             final boolean sameAsGh = rawHasGh && !homeUrl.isEmpty()
                     && homeUrl.replaceAll("/+$", "").equalsIgnoreCase(ghUrl.replaceAll("/+$", ""));
-            // 主页本身是 GitHub（或与 GitHub 地址相同）时不重复显示「主页」，只保留 GitHub 按钮
+            // 官网本身是 GitHub（或与 GitHub 地址相同）时不重复显示「官网」，只保留 GitHub 按钮
             final boolean hasHome = e.optBoolean("has_home", false) && !homeUrl.isEmpty() && !homeOnGh && !sameAsGh;
             final String ghLink = rawHasGh ? ghUrl : (homeOnGh ? homeUrl : "");
             final boolean hasGh = !ghLink.isEmpty();
+            final boolean updateAvail = installed && e.optBoolean("update_avail", false);
+            final String latestVer = Ui.s(e, "latest_version").trim();
+            String relUrl = Ui.s(e, "release_url").trim();
+            if (relUrl.isEmpty() && ghLink.length() > 0) relUrl = ghLink.replaceAll("/+$", "") + "/releases";
+            final String finalReleaseUrl = relUrl;
 
             LinearLayout card = Ui.vBox(act);
             float fs = Math.max(1f, Math.min(1.4f, act.getResources().getConfiguration().fontScale));
@@ -508,9 +644,14 @@ public class LocalScreen extends Page {
             LinearLayout row1 = Ui.hBox(act);
             TextView nameTv = Ui.tv(act, name, 14.5f, Ui.text, true);
             row1.addView(Ui.oneLine(nameTv), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            TextView pill = Ui.tv(act, installed ? "已安装" : "未安装", 11, installed ? Ui.text : Ui.muted, false);
+            TextView pill = Ui.tv(act, updateAvail ? "可更新" : (installed ? "已安装" : "未安装"), 11, updateAvail ? Ui.warnFg : (installed ? Ui.text : Ui.muted), updateAvail);
             pill.setPadding(Ui.dp(8), Ui.dp(2), Ui.dp(8), Ui.dp(2));
-            pill.setBackground(Ui.shape(Ui.accentBg, 10));
+            pill.setBackground(Ui.shape(updateAvail ? Ui.warnBg : Ui.accentBg, 10));
+            if (updateAvail && finalReleaseUrl.length() > 0) {
+                pill.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { act.openUrl(finalReleaseUrl); }
+                });
+            }
             LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             plp.leftMargin = Ui.dp(6);
             row1.addView(pill, plp);
@@ -518,8 +659,10 @@ public class LocalScreen extends Page {
 
             String kind = system ? "系统应用" : "用户应用";
             String ver = Ui.s(e, "version");
-            String line2 = installed ? (ver.length() > 0 ? kind + " · v" + ver : kind) : (kind + " · 未安装");
-            TextView sub2 = Ui.tv(act, line2, 12, Ui.text2, false);
+            String line2 = updateAvail
+                    ? (kind + " · v" + ver + " → v" + latestVer)
+                    : (installed ? (ver.length() > 0 ? kind + " · v" + ver : kind) : (kind + " · 未安装"));
+            TextView sub2 = Ui.tv(act, line2, 12, updateAvail ? Ui.warnFg : Ui.text2, updateAvail);
             Ui.oneLine(sub2);
             col.addView(sub2);
 
@@ -535,9 +678,15 @@ public class LocalScreen extends Page {
             top.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             card.addView(top);
 
-            // 操作按钮同行：有打开就显示打开；有真实主页就显示主页；有 GitHub 就显示 GitHub；最后是更多
+            // 操作按钮同行：可更新时先放更新；有打开就显示打开；有真实官网就显示官网；有 GitHub 就显示 GitHub；最后是更多
             List<String> btnLabels = new ArrayList<>();
             List<View.OnClickListener> btnCbs = new ArrayList<>();
+            if (updateAvail && finalReleaseUrl.length() > 0) {
+                btnLabels.add("更新");
+                btnCbs.add(new View.OnClickListener() {
+                    @Override public void onClick(View v) { act.openUrl(finalReleaseUrl); }
+                });
+            }
             if (installed) {
                 btnLabels.add("打开");
                 btnCbs.add(new View.OnClickListener() {
@@ -548,7 +697,7 @@ public class LocalScreen extends Page {
                 });
             }
             if (hasHome) {
-                btnLabels.add("主页");
+                btnLabels.add("官网");
                 btnCbs.add(new View.OnClickListener() {
                     @Override public void onClick(View v) { act.openUrl(homeUrl); }
                 });
@@ -567,8 +716,10 @@ public class LocalScreen extends Page {
             LinearLayout btnRow = Ui.hBox(act);
             btnRow.setGravity(Gravity.CENTER_VERTICAL);
             for (int i = 0; i < btnLabels.size(); i++) {
-                Button b = Ui.btn(act, btnLabels.get(i), Ui.BTN_NORMAL);
-                b.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                String lbl = btnLabels.get(i);
+                Button b = Ui.btn(act, lbl, "更新".equals(lbl) ? Ui.BTN_PRIMARY : Ui.BTN_NORMAL);
+                b.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f);
+                b.setPadding(Ui.dp(3), 0, Ui.dp(3), 0);
                 Ui.oneLine(b);
                 b.setOnClickListener(btnCbs.get(i));
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, Ui.dp(34), 1f);

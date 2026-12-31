@@ -382,6 +382,8 @@ pub struct Repo {
     /// 原版后台的分类编码（ai / privacy / networking / ...），发现流分类按它筛选
     pub topic_codes: Vec<String>,
     pub pushed_at: String,
+    /// 创作者头像 URL（对齐原版 owner.avatarUrl）
+    pub owner_avatar: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -493,7 +495,7 @@ pub fn translate(agent: &ureq::Agent, text: &str) -> Result<String, String> {
     if t.is_empty() {
         return Err("没有可翻译的简介".into());
     }
-    if t.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)) {
+    if mostly_cjk(t) {
         return Ok(t.to_string());
     }
     let clipped: String = t.chars().take(480).collect();
@@ -552,9 +554,70 @@ fn rate_or_quota_msg(body: &str) -> String {
     }
 }
 
-/// 把 README 分段翻译为中文：按行聚合为 ≤420 字的小段依次调用 MyMemory，最多翻译前 2400 字
+/// 判断文本是否以中文为主：先剥离代码块、行内代码、URL 与 HTML 标签（避免徽章/链接稀释比例），
+/// 再要求汉字数 ≥8 且占剩余非空白字符 ≥12%（兼容含英文专有名词的中文 README）。
+pub fn mostly_cjk(s: &str) -> bool {
+    let (cjk, total) = cjk_stats(s);
+    (cjk >= 8 && cjk * 25 >= total * 3) || (cjk >= 500 && cjk * 100 >= total * 6)
+}
+
+fn cjk_stats(s: &str) -> (usize, usize) {
+    let mut cleaned = String::with_capacity(s.len().min(40_000));
+    let mut in_fence = false;
+    for line in s.lines() {
+        let t = line.trim_start();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            in_fence = !in_fence;
+            cleaned.push('\n');
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        let mut chars = line.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '`' {
+                for c2 in chars.by_ref() {
+                    if c2 == '`' { break; }
+                }
+                continue;
+            }
+            if c == '<' {
+                if let Some(&p) = chars.peek() {
+                    if p.is_ascii_alphabetic() || p == '/' || p == '!' {
+                        for c2 in chars.by_ref() {
+                            if c2 == '>' { break; }
+                        }
+                        continue;
+                    }
+                }
+            }
+            if c == 'h' {
+                let rest: String = chars.clone().take(8).collect();
+                if rest.starts_with("ttp://") || rest.starts_with("tps://") {
+                    for c2 in chars.by_ref() {
+                        if c2.is_whitespace() || c2 == ')' || c2 == ']' || c2 == '<' || c2 == '>' { break; }
+                    }
+                    continue;
+                }
+            }
+            cleaned.push(c);
+        }
+        cleaned.push('\n');
+    }
+    let mut cjk = 0usize;
+    let mut total = 0usize;
+    for ch in cleaned.chars() {
+        if ch.is_whitespace() { continue; }
+        total += 1;
+        if ('\u{4e00}'..='\u{9fff}').contains(&ch) { cjk += 1; }
+    }
+    (cjk, total)
+}
+
+/// 把 README 分段翻译为中文：按行聚合为 ≤420 字的小段依次调用 MyMemory，最多翻译前 8000 字
 pub fn translate_readme(agent: &ureq::Agent, text: &str) -> Result<String, String> {
-    translate_md(agent, text, "README", 2400)
+    translate_md(agent, text, "README", 8000)
 }
 
 /// 把 Release 说明分段翻译为中文（与 README 同一套分段逻辑，最多前 2400 字）
@@ -567,7 +630,7 @@ fn translate_md(agent: &ureq::Agent, text: &str, kind: &str, max_chars: usize) -
     if t.is_empty() {
         return Err(format!("没有可翻译的 {}", kind));
     }
-    if t.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)) {
+    if mostly_cjk(t) {
         return Ok(t.to_string());
     }
     const CHUNK: usize = 420;
@@ -690,6 +753,7 @@ fn call_json(req: ureq::Request) -> Result<serde_json::Value, String> {
 fn with_auth(req: ureq::Request, token: &str) -> ureq::Request {
     let r = req
         .set("Accept", "application/vnd.github+json")
+        .set("User-Agent", "Armory-Komi-ReleaseCheck/1.0")
         .set("X-GitHub-Api-Version", "2022-11-28");
     let t = token.trim();
     if t.is_empty() {
@@ -716,6 +780,8 @@ struct RawRepo {
     topics: Vec<String>,
     #[serde(default)]
     pushed_at: String,
+    #[serde(default)]
+    owner: Option<serde_json::Value>,
 }
 
 /// API 匿名限流时的兜底：内置常用 Windows 开源软件仓库（stars=0 表示"内置推荐"）
@@ -773,6 +839,7 @@ pub fn fallback_repos(query: &str) -> Vec<Repo> {
             topics: Vec::new(),
             topic_codes: Vec::new(),
             pushed_at: String::new(),
+            owner_avatar: String::new(),
         });
     }
     if out.is_empty() {
@@ -789,6 +856,14 @@ fn is_rate_limited(e: &str) -> bool {
     e.contains("限流") || e.contains("403") || e.contains("429") || e.contains("拒绝访问")
 }
 
+fn owner_avatar_of(v: &serde_json::Value) -> Option<String> {
+    v.get("avatar_url")
+        .or_else(|| v.get("avatarUrl"))
+        .and_then(|x| x.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
 fn raw_repo_to_repo(raw: RawRepo) -> Repo {
     let topic_codes = raw.topics.clone();
     Repo {
@@ -802,6 +877,7 @@ fn raw_repo_to_repo(raw: RawRepo) -> Repo {
         topics: raw.topics,
         topic_codes,
         pushed_at: raw.pushed_at,
+        owner_avatar: raw.owner.as_ref().and_then(owner_avatar_of).unwrap_or_default(),
     }
 }
 
@@ -953,6 +1029,8 @@ struct BackendRepo {
     trending_score: Option<f64>,
     #[serde(default)]
     popularity_score: Option<f64>,
+    #[serde(default)]
+    owner: Option<serde_json::Value>,
 }
 
 impl BackendRepo {
@@ -986,6 +1064,7 @@ impl BackendRepo {
             topics: self.topics.unwrap_or_default(),
             topic_codes: self.topic_codes.unwrap_or_default(),
             pushed_at: pushed,
+            owner_avatar: self.owner.as_ref().and_then(owner_avatar_of).unwrap_or_default(),
         })
     }
 }
@@ -1411,8 +1490,66 @@ pub fn releases(agent: &ureq::Agent, full_name: &str, token: &str, limit: usize)
     }
 }
 
-/// 读取仓库 README 原文（Markdown）；优先 GitHub API raw，失败时回退 raw.githubusercontent.com
+/// 根目录常见中文 README 文件名（全小写，按优先级从高到低排列）
+pub const ZH_README_NAMES: &[&str] = &[
+    "readme.zh-cn.md", "readme_zh-cn.md", "readme.zh_cn.md", "readme_zh_cn.md", "readme.zh-cn", "readme_zh-cn",
+    "readme.zh-hans.md", "readme_zh-hans.md",
+    "readme_zh.md", "readme-zh.md", "readme.zh.md",
+    "readme_cn.md", "readme-cn.md", "readme.cn.md",
+    "readme.zh-hant.md", "readme_zh-tw.md", "readme.zh-tw.md", "readme_zh_tw.md", "readme-tw.md", "readme_tw.md",
+];
+
+/// 判断根目录文件名是否是中文 README，返回其优先级序号（越小越优先）
+pub fn zh_readme_rank(filename: &str) -> Option<usize> {
+    let lower = filename.trim().to_ascii_lowercase();
+    ZH_README_NAMES.iter().position(|n| *n == lower)
+}
+
+/// 从 GitHub 根目录列表里挑出中文 README 候选名（按优先级排序，仅接受非空且正文确为中文的文件）
+fn fetch_zh_readme_from_root(agent: &ureq::Agent, full_name: &str, token: &str) -> Option<String> {
+    let list_url = format!("{}/repos/{}/contents/", API, full_name);
+    let list_resp = with_auth(agent.get(&list_url), token)
+        .set("Accept", "application/vnd.github+json")
+        .call()
+        .ok()?;
+    let body = list_resp.into_string().ok()?;
+    let arr: Vec<serde_json::Value> = serde_json::from_str(&body).ok()?;
+    let mut cands: Vec<(usize, String)> = Vec::new();
+    for item in arr {
+        if item.get("type").and_then(|t| t.as_str()) != Some("file") {
+            continue;
+        }
+        if let Some(name) = item.get("name").and_then(|n| n.as_str()) {
+            if let Some(rank) = zh_readme_rank(name) {
+                cands.push((rank, name.to_string()));
+            }
+        }
+    }
+    if cands.is_empty() {
+        return None;
+    }
+    cands.sort_by_key(|(r, _)| *r);
+    for (_, name) in cands.into_iter().take(2) {
+        let raw_url = format!("{}/repos/{}/contents/{}", API, full_name, name);
+        let mut req = with_auth(agent.get(&raw_url), token).set("Accept", "application/vnd.github.raw");
+        req = req.set("X-GitHub-Api-Version", "2022-11-28");
+        if let Ok(resp) = req.call() {
+            if let Ok(txt) = resp.into_string() {
+                let t = txt.trim();
+                if !t.is_empty() && !t.starts_with('{') && cjk_stats(&txt).0 >= 50 {
+                    return Some(txt);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 读取仓库 README（Markdown）：优先根目录中文 README（正文确为中文），再取默认 README；优先 GitHub API raw
 pub fn fetch_readme(agent: &ureq::Agent, full_name: &str, token: &str) -> Result<String, String> {
+    if let Some(zh) = fetch_zh_readme_from_root(agent, full_name, token) {
+        return Ok(zh);
+    }
     let url = format!("{}/repos/{}/readme", API, full_name);
     let mut req = with_auth(agent.get(&url), token).set("Accept", "application/vnd.github.raw");
     if token.trim().is_empty() {
@@ -1789,6 +1926,28 @@ pub fn fmt_stars(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zh_readme_rank_prioritizes_common_names() {
+        assert_eq!(zh_readme_rank("README.zh-CN.md"), Some(0));
+        assert_eq!(zh_readme_rank("README_zh.md"), ZH_README_NAMES.iter().position(|n| *n == "readme_zh.md"));
+        assert!(zh_readme_rank("README.zh-CN.md").unwrap() < zh_readme_rank("README_zh.md").unwrap());
+        assert!(zh_readme_rank("README.md").is_none());
+        assert!(zh_readme_rank("README.en.md").is_none());
+        assert!(mostly_cjk("Komi 商店\n这是一个跨平台应用商店，用于发现和安装开源软件。"));
+        assert!(!mostly_cjk("Komi Store - A cross-platform app store with 支持"));
+    }
+
+    #[test]
+    #[ignore]
+    fn live_fetch_readme_prefers_chinese() {
+        let ag = agent();
+        let txt = fetch_readme(&ag, "lobehub/lobehub", "").expect("lobehub readme");
+        assert!(mostly_cjk(&txt), "expected Chinese README from lobehub/lobehub, head={}", &txt.chars().take(120).collect::<String>());
+        println!("lobehub zh readme head: {}", &txt.chars().take(80).collect::<String>());
+        let en = fetch_readme(&ag, "komi-store/komi-store", "").expect("komi-store readme");
+        println!("komi-store mostly_cjk={}", mostly_cjk(&en));
+    }
 
     /// 关键词搜索的兜底查询串与原版 `buildGithubSearchQuery` 一致：不加引号、包含 fork、不叠星标 / topic 门槛
     #[test]

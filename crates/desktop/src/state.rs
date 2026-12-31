@@ -1010,7 +1010,7 @@ pub fn winget_meta(id: &str) -> WingetMeta {
 }
 
 /// 推断软件所属 GitHub 仓库：优先看主页 / 发行说明 / 发布者链接，其次按名称在 GitHub 搜索里保守匹配
-/// （仓库名与软件名归一化后完全一致且 star 数 >= 1000 才采纳，避免链到同名无关项目）
+/// （仓库名与软件名归一化后完全一致且 star 数 >= 100 才采纳，避免链到同名无关项目）
 pub fn infer_links(agent: &ureq::Agent, name: &str, winget: &str, meta: &WingetMeta, token: &str) -> LinkInfo {
     let mut info = LinkInfo { checked: true, ..Default::default() };
     let homepage = [&meta.homepage, &meta.publisher_url, &meta.installer_url]
@@ -1056,21 +1056,33 @@ fn norm_repo_name(s: &str) -> String {
 }
 
 /// GitHub 仓库搜索：保守匹配。
+/// 仅采纳仓库名归一化后与软件名完全一致的结果；精确同名项目 star >= 100 即采纳（兼顾小众开源工具）。
 /// - `Ok(Some(url))` 命中；`Ok(None)` 确定没有匹配；
 /// - `Err(())` 限流 / 网络等临时失败，调用方不要把它当成「查过了」缓存下来。
 pub fn github_repo_by_name(agent: &ureq::Agent, name: &str, token: &str) -> Result<Option<String>, ()> {
-    // 软件名去掉版本号等纯数字片段后与仓库名比对（如 "Foo App 2.1" → "fooapp"）
-    let mut target = String::new();
+    // 软件名去掉纯数字片段与末尾 debug/beta 修饰词后与仓库名比对（如 "Foo App 2.1" → "fooapp"）
+    let mut parts: Vec<String> = Vec::new();
     for t in name.split(|c: char| !c.is_ascii_alphanumeric()) {
         if t.is_empty() || t.chars().all(|c| c.is_ascii_digit()) {
             continue;
         }
-        target.push_str(&t.to_lowercase());
+        parts.push(t.to_lowercase());
     }
+    while parts.len() > 1 && matches!(parts[parts.len() - 1].as_str(), "debug" | "beta" | "alpha" | "nightly" | "preview") {
+        parts.pop();
+    }
+    let target = parts.concat();
     if target.chars().count() < 4 {
         return Ok(None);
     }
-    let q = format!("{} in:name", name.trim());
+    let clean_q = {
+        let p: Vec<&str> = name
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| !w.is_empty() && !matches!(w.to_ascii_lowercase().as_str(), "debug" | "beta" | "alpha" | "nightly" | "preview"))
+            .collect();
+        p.join(" ")
+    };
+    let q = format!("{} in:name", clean_q);
     let url = format!(
         "https://api.github.com/search/repositories?q={}&sort=stars&order=desc&per_page=10",
         url_encode_query(&q)
@@ -1094,7 +1106,7 @@ pub fn github_repo_by_name(agent: &ureq::Agent, name: &str, token: &str) -> Resu
         let full = it.get("full_name").and_then(|x| x.as_str()).unwrap_or("");
         let stars = it.get("stargazers_count").and_then(|x| x.as_u64()).unwrap_or(0);
         let repo = full.rsplit('/').next().unwrap_or("");
-        if stars >= 1000 && norm_repo_name(repo) == target {
+        if stars >= 100 && norm_repo_name(repo) == target {
             return Ok(Some(format!("https://github.com/{}", full)));
         }
     }
