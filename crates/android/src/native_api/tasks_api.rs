@@ -492,6 +492,10 @@ impl TaskManager {
         self.persist();
 
         let keep_awake = crate::settings::active().keep_awake;
+        let done_name = dest
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| label.clone());
         std::thread::spawn(move || {
             if keep_awake {
                 crate::wakelock_acquire();
@@ -554,6 +558,23 @@ impl TaskManager {
             };
             if keep_awake {
                 crate::wakelock_release();
+            }
+            // 下载完成提示：应用内悬浮提示 + 通知栏通知（后台也能看到）
+            match &outcome {
+                TaskResult::Done { saved: Ok(_), .. } => {
+                    if let Some(s) = super::service() {
+                        s.push_notice(format!("下载完成：{}", done_name));
+                    }
+                    crate::notify_download("下载完成", &format!("已保存到「下载」：{}", done_name), None, false);
+                }
+                TaskResult::Done { saved: Err(e), .. } => {
+                    if let Some(s) = super::service() {
+                        s.push_notice(format!("下载完成但保存失败：{}", done_name));
+                    }
+                    let short_err: String = e.chars().take(64).collect();
+                    crate::notify_download("下载完成但保存失败", &short_err, None, false);
+                }
+                _ => {}
             }
             *result.lock().unwrap_or_else(|e| e.into_inner()) = outcome;
         });
@@ -886,6 +907,13 @@ impl TaskManager {
                     let _ = std::fs::remove_file(&p);
                     if keep_awake {
                         crate::wakelock_release();
+                    }
+                    // 上传完成提示：应用内悬浮提示 + 通知栏通知
+                    if matches!(&outcome, TaskResult::Done { .. }) {
+                        if let Some(s) = super::service() {
+                            s.push_notice(format!("上传完成：{}", name));
+                        }
+                        crate::notify_download("上传完成", &format!("已上传到 {}", target_c), None, false);
                     }
                     *result.lock().unwrap_or_else(|e| e.into_inner()) = outcome;
                 })
