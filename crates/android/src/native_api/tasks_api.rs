@@ -90,6 +90,9 @@ pub struct NativeTask {
     pub resume: Mutex<Option<TaskResume>>,
     /// 本次启动从 jobs.json 恢复且上次退出时状态为 Running（意外中断，非手动暂停/取消）
     pub interrupted_restore: AtomicBool,
+    /// 网盘上传任务（进度进任务队列，不写下载目录、不进 jobs.json、不支持暂停）
+    pub is_upload: bool,
+    pub upload_target: String,
 }
 
 impl NativeTask {
@@ -98,6 +101,9 @@ impl NativeTask {
     }
 
     fn to_json(&self) -> Value {
+        if self.is_upload {
+            return self.to_upload_json();
+        }
         let st = self.result.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let done = self.prog.done.load(Ordering::Relaxed);
         let total = self.prog.total.load(Ordering::Relaxed);
@@ -172,6 +178,57 @@ impl NativeTask {
             "can_open": can_open,
             "can_pause": can_pause,
             "uri": uri,
+            "kind": "download",
+        })
+    }
+
+    fn to_upload_json(&self) -> Value {
+        let st = self.result.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let done = self.prog.done.load(Ordering::Relaxed);
+        let total = self.prog.total.load(Ordering::Relaxed);
+        let frac = self.prog.fraction();
+        let percent = self.prog.percent();
+        let speed = self.prog.speed();
+        let msg = self.prog.msg();
+        let eta = self.prog.eta_secs();
+
+        let (status, badge, detail) = match &st {
+            TaskResult::Running => {
+                let badge = if total > 0 && done > 0 { format!("上传中 {}%", percent) } else { "上传中".to_string() };
+                let line = running_line(done, total, speed, eta, if msg.is_empty() { "准备上传…" } else { &msg });
+                (1, badge, line)
+            }
+            TaskResult::Done { saved, size, .. } => {
+                let msg_text = match saved {
+                    Ok(m) if !m.is_empty() => m.clone(),
+                    _ => format!("已上传到 {}", self.upload_target),
+                };
+                let line = if *size > 0 { format!("{} · {}", format_bytes(*size), msg_text) } else { msg_text };
+                (3, "已完成".to_string(), line)
+            }
+            TaskResult::Failed(e) => (4, "失败".to_string(), format!("上传失败：{}", e)),
+            TaskResult::Cancelled => (5, "已取消".to_string(), "已取消上传".to_string()),
+            TaskResult::Paused(m) => (2, "已暂停".to_string(), m.clone()),
+        };
+        json!({
+            "id": self.id,
+            "label": self.label,
+            "dest": self.dest.to_string_lossy(),
+            "name": self.dest.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
+            "status": status,
+            "badge": badge,
+            "detail": detail,
+            "done": done,
+            "total": total,
+            "fraction": frac.clamp(0.0, 1.0),
+            "percent": percent,
+            "paused": false,
+            "pausing": false,
+            "has_resume": false,
+            "can_open": false,
+            "can_pause": false,
+            "uri": "",
+            "kind": "upload",
         })
     }
 
@@ -291,6 +348,8 @@ impl TaskManager {
                 result: Arc::new(Mutex::new(result)),
                 resume: Mutex::new(resume),
                 interrupted_restore: AtomicBool::new(interrupted_restore),
+                is_upload: false,
+                upload_target: String::new(),
             }));
             next_id += 1;
         }
@@ -304,6 +363,9 @@ impl TaskManager {
         let mut list = Vec::new();
         if let Ok(tasks) = self.tasks.lock() {
             for t in tasks.iter() {
+                if t.is_upload {
+                    continue;
+                }
                 let st = t.result.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 let state = if t.interrupted_restore.load(Ordering::Relaxed) && matches!(st, TaskResult::Paused(_)) {
                     // 尚未恢复/手动处理的意外中断任务在磁盘上仍保留 Running，避免被回写成手动暂停而丢失下次自动恢复资格
@@ -408,6 +470,8 @@ impl TaskManager {
             result: Arc::clone(&result),
             resume: Mutex::new(resume),
             interrupted_restore: AtomicBool::new(false),
+            is_upload: false,
+            upload_target: String::new(),
         });
         if let Ok(mut list) = self.tasks.lock() {
             // 去重与入队同一把锁完成，避免并发点击同时通过检查
@@ -470,7 +534,7 @@ impl TaskManager {
                                         name: repo_name.clone(),
                                         version: version.clone(),
                                         asset: name.clone(),
-                                        path: format!("/sdcard/Download/Armory/{}", name),
+                                        path: format!("/sdcard/Download/armory/{}", name),
                                         time: crate::ui::fmt_local_time(komi::unix_now()),
                                     },
                                 );
@@ -516,19 +580,12 @@ impl TaskManager {
     }
 
     pub fn add_asset(&self, name: &str, url: &str, meta: Option<(String, String, String)>) -> Result<u64, String> {
-        if meta.is_some() && !crate::has_install_permission() {
-            crate::request_install_permission();
-            return Err("请允许「藏器」安装应用，授权后请再次点击下载".into());
-        }
+        // 车机等机型上 canRequestPackageInstalls 可能误报 false：不阻断下载，完成后再直接唤起系统安装器
         let label = format!("Komi · {}", name);
         self.download_url_into("Store", name, url.to_string(), label, meta, 0)
     }
 
     pub fn add_update(&self, name: &str, url: &str) -> Result<u64, String> {
-        if !crate::has_install_permission() {
-            crate::request_install_permission();
-            return Err("请允许「藏器」安装应用，授权后请再次点击更新".into());
-        }
         let meta = Some(("__app_update__".to_string(), name.to_string(), String::new()));
         self.download_url_into("Store", name, url.to_string(), format!("藏器更新 · {}", name), meta, 1)
     }
@@ -725,6 +782,119 @@ impl TaskManager {
         Ok(id)
     }
 
+    /// 把网盘上传加入任务队列：每个文件一张任务卡，批次内按顺序上传、单卡可独立取消。
+    /// 传入的 paths 均为已拷贝好的临时缓存文件，上传结束（成功/失败/取消）后由工作线程清理。
+    pub fn add_uploads(&self, pl: yunx::Platform, target_label: &str, dir_id: &str, paths: Vec<String>) -> Result<usize, String> {
+        if paths.is_empty() {
+            return Err("没有要上传的文件".into());
+        }
+        let keep_awake = crate::settings::active().keep_awake;
+        let batch_lock = Arc::new(Mutex::new(()));
+        let mut queued = 0usize;
+
+        for p in paths {
+            let path_buf = PathBuf::from(&p);
+            let name = path_buf
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "文件".into());
+            let total = std::fs::metadata(&path_buf).map(|m| m.len()).unwrap_or(0);
+            let prog = download::DlProgress::new();
+            prog.total.store(total, Ordering::Relaxed);
+            prog.set_msg("等待上传…");
+            let cancel = Arc::new(AtomicBool::new(false));
+            let pause = Arc::new(AtomicBool::new(false));
+            let result = Arc::new(Mutex::new(TaskResult::Running));
+            let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+            let label = format!("上传至 {} · {}", target_label, name);
+
+            let task = Arc::new(NativeTask {
+                id,
+                label,
+                dest: path_buf,
+                prog: Arc::clone(&prog),
+                cancel: Arc::clone(&cancel),
+                pause,
+                result: Arc::clone(&result),
+                resume: Mutex::new(None),
+                interrupted_restore: AtomicBool::new(false),
+                is_upload: true,
+                upload_target: target_label.to_string(),
+            });
+            if let Ok(mut list) = self.tasks.lock() {
+                list.push(Arc::clone(&task));
+            }
+            queued += 1;
+
+            let dir_c = dir_id.to_string();
+            let target_c = target_label.to_string();
+            let batch_lock_c = Arc::clone(&batch_lock);
+            std::thread::Builder::new()
+                .name("armory-upload".to_string())
+                .spawn(move || {
+                    if keep_awake {
+                        crate::wakelock_acquire();
+                    }
+                    let mut sent_bytes: u64 = 0;
+                    let outcome: TaskResult;
+                    let start_at = Instant::now();
+                    {
+                        let _batch_guard = batch_lock_c.lock().unwrap_or_else(|e| e.into_inner());
+                        if cancel.load(Ordering::Relaxed) {
+                            outcome = TaskResult::Cancelled;
+                        } else {
+                            let _ = yunx::load_login();
+                            prog.set_msg("上传中");
+                            let mut last_store = Instant::now() - Duration::from_millis(200);
+                            let res = drive::drive_upload(
+                                pl,
+                                &dir_c,
+                                &PathBuf::from(&p),
+                                &name,
+                                &mut |sent| {
+                                    if last_store.elapsed() >= Duration::from_millis(100) || (total > 0 && sent >= total) {
+                                        last_store = Instant::now();
+                                        sent_bytes = sent.min(total.max(sent));
+                                        prog.done.store(sent, Ordering::Relaxed);
+                                    }
+                                },
+                                &|| cancel.load(Ordering::Relaxed),
+                            );
+                            let cur_done = prog.done.load(Ordering::Relaxed).max(sent_bytes);
+                            if cancel.load(Ordering::Relaxed) || matches!(&res, Err(e) if e == drive::UPLOAD_CANCELED) {
+                                outcome = TaskResult::Cancelled;
+                            } else {
+                                match res {
+                                    Ok(()) => {
+                                        prog.done.store(total, Ordering::Relaxed);
+                                        let size = if total > 0 { total } else { cur_done };
+                                        let avg_speed = size as f64 / start_at.elapsed().as_secs_f64().max(0.05);
+                                        outcome = TaskResult::Done {
+                                            saved: Ok(format!("已上传到 {}", target_c)),
+                                            install: None,
+                                            size,
+                                            avg_speed,
+                                            uri: None,
+                                        };
+                                    }
+                                    Err(e) => outcome = TaskResult::Failed(e),
+                                }
+                            }
+                        }
+                    }
+                    // 清理上传用的临时缓存文件
+                    let _ = std::fs::remove_file(&p);
+                    if keep_awake {
+                        crate::wakelock_release();
+                    }
+                    *result.lock().unwrap_or_else(|e| e.into_inner()) = outcome;
+                })
+                .ok();
+        }
+        self.bump_rev();
+        Ok(queued)
+    }
+
     pub fn list_json(&self) -> Value {
         let s = crate::settings::active();
         let tasks = self.tasks.lock().map(|g| g.clone()).unwrap_or_default();
@@ -746,6 +916,9 @@ impl TaskManager {
     pub fn pause_all(&self) {
         let tasks = self.tasks.lock().map(|g| g.clone()).unwrap_or_default();
         for t in &tasks {
+            if t.is_upload {
+                continue;
+            }
             t.interrupted_restore.store(false, Ordering::Relaxed);
             if t.is_running() {
                 t.pause.store(true, Ordering::Relaxed);
@@ -783,8 +956,6 @@ impl TaskManager {
                     let r = t.resume.lock().map(|g| g.clone()).unwrap_or(None);
                     match r {
                         Some(TaskResume::Drive { ref entry, .. }) if entry.to_entry().is_dir => false,
-                        Some(TaskResume::Asset { ref meta, .. }) if meta.is_some() && !crate::has_install_permission() => false,
-                        Some(TaskResume::Update { .. }) if !crate::has_install_permission() => false,
                         Some(_) => true,
                         None => false,
                     }
@@ -836,6 +1007,9 @@ impl TaskManager {
         let Some(t) = task else { return Err("任务不存在或已移除".into()) };
         match op {
             "pause" => {
+                if t.is_upload {
+                    return Err("上传任务不支持暂停，可点「取消」".into());
+                }
                 t.interrupted_restore.store(false, Ordering::Relaxed);
                 if t.is_running() {
                     t.pause.store(true, Ordering::Relaxed);
@@ -862,9 +1036,11 @@ impl TaskManager {
                 if let Ok(mut list) = self.tasks.lock() {
                     list.retain(|x| x.id != id);
                 }
-                // 清理残留临时文件，避免下次同名误判
-                let _ = std::fs::remove_file(&t.dest);
-                let _ = std::fs::remove_file(format!("{}.shxmeta", t.dest.display()));
+                // 清理残留临时文件，避免下次同名误判（上传任务的缓存文件由上传线程自行清理）
+                if !t.is_upload {
+                    let _ = std::fs::remove_file(&t.dest);
+                    let _ = std::fs::remove_file(format!("{}.shxmeta", t.dest.display()));
+                }
             }
             "open" => {
                 let (uri, name, dest) = {
@@ -874,7 +1050,15 @@ impl TaskManager {
                         _ => return Err("任务尚未完成".into()),
                     }
                 };
-                if !uri.is_empty() {
+                if name.to_ascii_lowercase().ends_with(".apk") {
+                    if !uri.is_empty() {
+                        crate::install_apk(&uri, &name)?;
+                    } else if dest.is_file() {
+                        crate::install_apk(&dest.to_string_lossy(), &name)?;
+                    } else {
+                        return Err("安装包已不在本地，请重新下载".into());
+                    }
+                } else if !uri.is_empty() {
                     crate::open_downloaded_uri(&uri, &name)?;
                 } else if dest.is_file() {
                     crate::open_preview_file(&dest, &name)?;

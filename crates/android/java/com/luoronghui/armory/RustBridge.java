@@ -11,7 +11,7 @@ public final class RustBridge {
 
     private RustBridge() {}
 
-    public static native String nativeInit(Activity activity, String filesDir, String extDir, String shareText);
+    public static native String nativeInit(android.content.Context activity, String filesDir, String extDir, String shareText);
     public static native String nativeCall(String action, String argsJson);
     public static native String nativeAsync(String tag, String action, String argsJson);
 

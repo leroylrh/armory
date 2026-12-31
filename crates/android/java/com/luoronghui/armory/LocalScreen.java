@@ -52,6 +52,13 @@ public class LocalScreen extends Page {
     private boolean manualDiscoverToast = false;
     private long lastDiscoverRefreshMs = 0L;
     private boolean wasUpdateRunning = false;
+    private boolean manualUpdateToast = false;
+    private LinearLayout updateBanner;
+    private TextView updateBannerTv;
+    private boolean uBannerRunning = false;
+    private int uBannerChecked = 0, uBannerTotal = 0, uBannerSkipped = 0;
+    private long summaryBannerUntilMs = 0L;
+    private String summaryBannerText = "";
 
     private final LruCache<String, Bitmap> iconCache = new LruCache<>(256);
     private final ExecutorService iconExecutor = Executors.newFixedThreadPool(3);
@@ -111,6 +118,8 @@ public class LocalScreen extends Page {
         statsTv = Ui.sub(act, "");
         statsTv.setPadding(Ui.dp(14), Ui.dp(2), Ui.dp(14), Ui.dp(4));
         filterArea.addView(statsTv);
+
+        // 不显示顶部更新提示横幅：更新信息只体现在「可更新 N」标签与卡片上的「可更新」标记
 
         listView = new ListView(act);
         listView.setDivider(null);
@@ -208,6 +217,15 @@ public class LocalScreen extends Page {
         rebuildChips();
         applyFilter();
         statsTv.setText(totalN + " 个应用 · 已安装 " + installedN);
+        uBannerRunning = d.optBoolean("update_running", uBannerRunning);
+        uBannerChecked = d.optInt("upd_checked", uBannerChecked);
+        uBannerTotal = d.optInt("upd_total", uBannerTotal);
+        uBannerSkipped = d.optInt("upd_skipped", uBannerSkipped);
+        renderUpdateBanner();
+    }
+
+    private void renderUpdateBanner() {
+        // 已按需求去掉顶部横幅，不再展示
     }
 
     private void startScan(boolean manual) {
@@ -222,9 +240,11 @@ public class LocalScreen extends Page {
                     if (d != null) {
                         applyListData(d);
                         if (manual) {
-                            // 用户手动「重新扫描」：扫描后一并重查仍缺主页 / GitHub 的条目（含曾查不到的缓存）
+                            // 用户手动「重新扫描」：扫描后一并重查仍缺主页 / GitHub 的条目（含曾查不到的缓存），并自动静默检查更新
                             autoDiscoverTriggered = true;
                             triggerAutoDiscover(true);
+                            android.util.Log.i("ArmoryLocal", "manual rescan finished, auto trigger silent update check");
+                            startUpdateCheck();
                         } else {
                             // 自动扫描只查从未检查过的应用（已存盘的「查不到」缓存不自动重查）
                             int pending = d.optInt("pending_discover", 0);
@@ -234,7 +254,6 @@ public class LocalScreen extends Page {
                             }
                         }
                     }
-                    if (manual) act.toast("扫描完成，共 " + totalN + " 个应用，正在补全缺失链接…");
                 } else {
                     statsTv.setText("读取已安装应用失败：" + err);
                     act.toast(err);
@@ -269,20 +288,39 @@ public class LocalScreen extends Page {
         return true;
     }
 
+    public void showUpdatesOnly() {
+        filterMode = 3;
+        rebuildChips();
+        applyFilter();
+    }
+
     private void startUpdateCheck() {
-        act.async("local.check_updates", Ui.kv(), new MainActivity.Cb() {
+        manualUpdateToast = true;
+        wasUpdateRunning = true;
+        uBannerRunning = true;
+        uBannerChecked = 0;
+        uBannerTotal = 0;
+        renderUpdateBanner();
+        act.async("local.check_updates", Ui.kv("manual", true), new MainActivity.Cb() {
             @Override public void done(boolean ok, Object data, String err) {
                 if (ok) {
                     JSONObject d = Ui.jo(data);
                     if (d != null && d.optInt("total", -1) == 0) {
                         wasUpdateRunning = false;
+                        uBannerRunning = false;
                         refreshLocalData();
-                        act.toast("暂无已关联官网或 GitHub 的已安装应用，可先点「重新扫描」或在「更多 → 设置官网 / GitHub」手动填写");
+                        summaryBannerText = d.optString("msg", "");
+                        summaryBannerUntilMs = System.currentTimeMillis() + 12000;
+                        renderUpdateBanner();
                     } else {
                         wasUpdateRunning = true;
-                        act.toast("正在后台检查已安装应用的官网与 GitHub 最新版本…");
+                        uBannerTotal = d != null ? d.optInt("total", uBannerTotal) : uBannerTotal;
+                        renderUpdateBanner();
                     }
                 } else {
+                    manualUpdateToast = false;
+                    uBannerRunning = false;
+                    renderUpdateBanner();
                     act.toast(err != null && err.length() > 0 ? err : "无法启动更新检查");
                 }
             }
@@ -340,19 +378,36 @@ public class LocalScreen extends Page {
         }
         wasDiscoverRunning = running;
 
-        // 本机应用更新检查：完成后刷新卡片琥珀提示并弹出结果
+        // 本机应用更新检查：运行中实时显示进度横幅与「可更新 N」chip，完成后刷新持久化结果与顶部提示横幅
         JSONObject upd = Ui.jo(t.opt("local_update"));
         boolean uRunning = upd != null && upd.optBoolean("running", false);
-        if (wasUpdateRunning && !uRunning) {
-            refreshLocalData();
+        if (uRunning) {
+            wasUpdateRunning = true;
+            uBannerRunning = true;
+            if (upd != null) {
+                uBannerChecked = upd.optInt("checked", uBannerChecked);
+                uBannerTotal = upd.optInt("total", uBannerTotal);
+                updateN = upd.optInt("updates", updateN);
+                uBannerSkipped = upd.optInt("skipped", uBannerSkipped);
+            }
+            rebuildChips();
+            renderUpdateBanner();
+        } else if (wasUpdateRunning && !uRunning) {
+            manualUpdateToast = false;
+            wasUpdateRunning = false;
+            uBannerRunning = false;
             String msg = upd != null ? upd.optString("msg", "") : "";
-            if (!msg.isEmpty()) {
-                int cnt = upd.optInt("updates", 0);
-                if (cnt > 0) act.toastWarn(msg);
-                else act.toast(msg);
+            int cnt = upd != null ? upd.optInt("updates", 0) : 0;
+            refreshLocalData();
+            if (cnt == 0 && !msg.isEmpty()) {
+                summaryBannerText = msg;
+                summaryBannerUntilMs = System.currentTimeMillis() + 12000;
+                renderUpdateBanner();
             }
         }
-        wasUpdateRunning = uRunning;
+        if (!uRunning && updateN == 0 && summaryBannerUntilMs > 0L) {
+            renderUpdateBanner();
+        }
     }
 
     private static String parseGithubRepoName(String url) {
@@ -460,12 +515,15 @@ public class LocalScreen extends Page {
             });
             d.show();
         }});
-        if (hasGh) {
-            labels.add("在 Komi Store 中显示");
+        // 与卡片按钮互换：原「GitHub」浏览器入口移到「更多」菜单（原 Komi Store 项的位置）
+        final String homeGh = Ui.s(e, "homepage").trim();
+        final String ghOpenUrl = e.optBoolean("has_gh", false) && !ghUrl.isEmpty()
+                ? ghUrl
+                : (homeGh.toLowerCase(java.util.Locale.US).contains("github.com/") ? homeGh : "");
+        if (!ghOpenUrl.isEmpty()) {
+            labels.add("打开 GitHub");
             actions.add(new Runnable() { @Override public void run() {
-                String repoName = parseGithubRepoName(ghUrl);
-                if (repoName.length() > 0) act.openKomiGithubRepo(repoName, ghUrl);
-                else act.toast("该 GitHub 地址不是标准仓库链接");
+                act.openUrl(ghOpenUrl);
             }});
         }
         labels.add("复制包名");
@@ -703,9 +761,14 @@ public class LocalScreen extends Page {
                 });
             }
             if (hasGh) {
-                btnLabels.add("GitHub");
+                // 原 GitHub 按钮位置改为直达 Komi Store 仓库详情（方便直接使用内置翻译）
+                btnLabels.add("Komi");
                 btnCbs.add(new View.OnClickListener() {
-                    @Override public void onClick(View v) { act.openUrl(ghLink); }
+                    @Override public void onClick(View v) {
+                        String repoName = parseGithubRepoName(ghLink);
+                        if (repoName.length() > 0) act.openKomiGithubRepo(repoName, ghLink);
+                        else act.openUrl(ghLink);
+                    }
                 });
             }
             btnLabels.add("更多");

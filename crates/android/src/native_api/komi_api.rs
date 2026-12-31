@@ -218,6 +218,15 @@ pub fn handle(_svc: &Arc<Service>, action: &str, a: &Value) -> Option<Result<Val
                 Ok(json!({"faved": !existed, "favorites": favs}))
             }
         }
+        "komi.repo_info" => {
+            let full = arg_s(a, "full_name").trim().to_string();
+            if full.is_empty() {
+                Err("缺少仓库名".into())
+            } else {
+                let token = crate::settings::active().github_token.trim().to_string();
+                komi::repo_info(&komi::agent(), &full, &token).map(|r| repo_to_json(&r))
+            }
+        }
         "komi.detail" => {
             let full = arg_s(a, "full_name").trim().to_string();
             let force = arg_bool(a, "force", false);

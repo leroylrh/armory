@@ -18,6 +18,12 @@
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <!-- 文件夹同步 / 备份：读写用户选择的公共目录（Android 11+ 需「所有文件访问权限」） -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <!-- Android 9（API 28）保存到公共「下载」目录（MediaStore.Downloads 在 29 才有）；29+ 不需要 -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+    <!-- 开机自启（仅在「设置 → 外观 → 开机自启」开启后生效） -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <queries>
         <intent>
@@ -59,6 +65,18 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
 
+            <!-- 系统「分享」文件（单选/多选）→ 上传到指定网盘 -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+
             <!-- 浏览器 / 其他应用「打开链接」→ 藏器（http/https） -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -93,6 +111,24 @@
             android:name="com.luoronghui.armory.DownloadForegroundService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- 开机自启广播接收器 -->
+        <receiver
+            android:name="com.luoronghui.armory.BootReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 文件共享（Android 9 及以下把「下载/Armory」里的文件交给系统安装器/预览程序） -->
+        <provider
+            android:name="com.luoronghui.armory.ArmoryFilesProvider"
+            android:authorities="com.luoronghui.armory.files"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 
 </manifest>

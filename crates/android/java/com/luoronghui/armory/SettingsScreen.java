@@ -46,7 +46,7 @@ public class SettingsScreen extends Page {
     private static final String[][] SECTIONS = {
             {"外观", "主题示意图预览：跟随系统 / 浅色 / 深色，点击即生效"},
             {"下载", "下载目录、并发与线程、重试与限速、镜像加速"},
-            {"Komi", "自动翻译简介/README/Release、Gitee 与 GitHub 令牌"},
+            {"Komi", "自动翻译简介、Gitee 与 GitHub 令牌"},
             {"更新", "自动检查更新、手动检查与下载新版本"},
             {"扫描", "本机软件主页与 GitHub 链接自动发现"},
             {"同步", "加密同步与备份：本地/同步盘文件夹、WebDAV"},
@@ -213,6 +213,16 @@ public class SettingsScreen extends Page {
     public void openSectionByIndex(int idx) {
         if (idx < 0 || idx >= SECTIONS.length) return;
         openSection(idx);
+    }
+
+    /** 自身更新检查状态变化（启动静默检查或手动检查完成）时同步圆点与页面内容 */
+    public void onSelfUpdateStateChanged() {
+        foundUpdateVer = act.selfUpdateVer != null ? act.selfUpdateVer : "";
+        if (sectionIdx < 0 && overviewBox != null) {
+            buildOverview();
+        } else if (sectionIdx == 3 && detailView != null && detailView.getVisibility() == View.VISIBLE) {
+            buildDetail();
+        }
     }
 
     private void openSection(int idx) {
@@ -387,6 +397,12 @@ public class SettingsScreen extends Page {
                 if (suppressEvents || draft == null) return;
                 Ui.put(draft, key, isChecked);
                 scheduleAutoSave();
+                if ("auto_check_update".equals(key) && isChecked) {
+                    act.startSelfUpdateCheck(false);
+                }
+                if ("auto_start".equals(key)) {
+                    BootReceiver.saveEnabled(act, isChecked);
+                }
                 if ("notify_download_progress".equals(key) && isChecked && !act.hasNotificationPermission()) {
                     act.requestNotificationPermission();
                 }
@@ -1050,10 +1066,18 @@ public class SettingsScreen extends Page {
                     rowDt.addView(kb, klp);
                 }
             }
+
+            addCardSection("启动");
+            addSwitch(currentCard, "auto_start", "开机自启", "手机开机后自动打开藏器（部分机型需在系统设置允许自启动与后台弹出界面）", draft.optBoolean("auto_start", false));
         } else if (sectionIdx == 1) {
             addCardSection("下载位置与性能");
-            JSONObject meta = act.settingsCache != null ? act.settingsCache.optJSONObject("meta") : null;
-            addText(currentCard, "download_dir", "下载保存目录", meta != null ? Ui.s(meta, "auto_download_dir") : "默认下载目录（留空自动）", false, false);
+            // 固定保存到公共下载目录下的 armory 文件夹（Downloads/armory），车机文件管理器可直接找到
+            try { draft.put("download_dir", ""); } catch (Throwable ignored) {}
+            LinearLayout dirBox = Ui.vBox(act);
+            dirBox.addView(Ui.tv(act, "下载保存目录（固定）", 12.5f, Ui.text2, true));
+            dirBox.addView(Ui.tv(act, "系统下载目录 / Download / armory", 14, Ui.text, true));
+            dirBox.addView(Ui.tv(act, "所有下载文件统一保存在 Downloads 里的 armory 文件夹，可在文件管理器直接查看", 11.5f, Ui.text2, false));
+            currentCard.addView(dirBox);
             addText(currentCard, "concurrency", "同时进行的任务数", "1-8", true, false);
             addText(currentCard, "threads", "单任务下载线程数", "1-16", true, false);
             addText(currentCard, "retry_count", "失败自动重试次数", "0-10", true, false);
@@ -1061,95 +1085,116 @@ public class SettingsScreen extends Page {
             addSwitch(currentCard, "keep_awake", "下载时保持唤醒", "下载过程中防止 CPU 休眠", draft.optBoolean("keep_awake", true));
             addSwitch(currentCard, "auto_resume_download", "自动恢复下载", "下次打开应用时，自动恢复意外中断（如退出或进程被杀）的下载；手动暂停或已取消的任务不恢复", draft.optBoolean("auto_resume_download", true));
             addSwitch(currentCard, "notify_download_progress", "通知栏下载进度", "下载时在系统通知栏显示进度与速度（Android 13 及以上需允许通知权限）", draft.optBoolean("notify_download_progress", true));
-            addSwitch(currentCard, "clipboard_detect", "识别剪贴板链接", "回到应用内时自动识别剪贴板中的分享或视频链接并弹窗提示", draft.optBoolean("clipboard_detect", true));
+            addSwitch(currentCard, "clipboard_detect", "识别剪贴板链接", "回到应用内时仅识别 1 分钟内新复制的分享或视频链接并弹窗提示", draft.optBoolean("clipboard_detect", true));
 
             addCardSection("GitHub 镜像加速");
             addMirrorSection(currentCard);
         } else if (sectionIdx == 2) {
             addCardSection("Komi Store");
-            addSwitch(currentCard, "auto_translate_komi", "自动翻译", "打开仓库详情时自动翻译简介、Release 与 README（消耗翻译额度）", draft.optBoolean("auto_translate_komi", false));
+            addSwitch(currentCard, "auto_translate_komi", "自动翻译", "仅自动翻译卡片与详情页的简介；Release 与 README 需在详情页手动点翻译", draft.optBoolean("auto_translate_komi", false));
             addPassword(currentCard, "gitee_token", "Gitee 令牌（可选）", "用于提高 Gitee Release 接口限额");
             addPassword(currentCard, "github_token", "GitHub 令牌（可选）", "用于提高 GitHub 限额与读取星标/仓库");
         } else if (sectionIdx == 3) {
             addCardSection("应用更新");
             JSONObject meta = act.settingsCache != null ? act.settingsCache.optJSONObject("meta") : null;
-            addSwitch(currentCard, "auto_check_update", "启动时自动检查更新", "检查最新 Gitee Release", draft.optBoolean("auto_check_update", true));
-            TextView vTv = Ui.sub(act, "当前版本 v" + (meta != null ? Ui.s(meta, "version") : ""));
-            vTv.setPadding(0, Ui.dp(6), 0, Ui.dp(4));
+            TextView vTv = Ui.tv(act, "当前版本 v" + (meta != null ? Ui.s(meta, "version") : ""), 15, Ui.text, true);
+            vTv.setPadding(0, Ui.dp(6), 0, Ui.dp(2));
             currentCard.addView(vTv);
+            addSwitch(currentCard, "auto_check_update", "自动检查更新", "启动时检查 Gitee Release，仅提示不下载", draft.optBoolean("auto_check_update", true));
 
-            Button checkBtn = Ui.btn(act, "检查更新", Ui.BTN_NORMAL);
-            currentCard.addView(checkBtn);
-            final LinearLayout updateResultBox = Ui.vBox(act);
-            currentCard.addView(updateResultBox);
+            LinearLayout btnRow = Ui.hBox(act);
+            Button checkBtn = Ui.btn(act, act.selfUpdateChecking ? "检查中…" : "检查更新", Ui.BTN_NORMAL);
+            checkBtn.setEnabled(!act.selfUpdateChecking);
+            Button repoBtn = Ui.btn(act, "发布页 ↗", Ui.BTN_NORMAL);
+            LinearLayout.LayoutParams b1lp = new LinearLayout.LayoutParams(0, Ui.dp(40), 1f);
+            LinearLayout.LayoutParams b2lp = new LinearLayout.LayoutParams(0, Ui.dp(40), 1f);
+            b2lp.leftMargin = Ui.dp(8);
+            btnRow.addView(checkBtn, b1lp);
+            btnRow.addView(repoBtn, b2lp);
+            LinearLayout.LayoutParams brlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            brlp.topMargin = Ui.dp(6);
+            currentCard.addView(btnRow, brlp);
+
             checkBtn.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
                     flushAutoSaveSync();
-                    checkBtn.setText("检查中…");
-                    checkBtn.setEnabled(false);
-                    setFeedback("正在检查最新版本…", true);
-                    act.async("settings.check_update", Ui.kv(), new MainActivity.Cb() {
-                        @Override public void done(boolean ok, Object data, String err) {
-                            checkBtn.setText("检查更新");
-                            checkBtn.setEnabled(true);
-                            if (!ok) {
-                                setFeedback("检查更新失败：" + err, false);
-                                Ui.showInfo(act, "检查更新失败", err);
-                                return;
-                            }
-                            JSONObject u = Ui.jo(data);
-                            updateResultBox.removeAllViews();
-                            if (u == null) return;
-                            String ver = Ui.s(u, "tag", Ui.s(u, "version"));
-                            boolean newer = u.optBoolean("is_newer", false);
-                            if (newer) {
-                                foundUpdateVer = ver;
-                                TextView head = Ui.warnPill(act, "发现新版本 " + ver);
-                                LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                                hlp.topMargin = Ui.dp(10);
-                                updateResultBox.addView(head, hlp);
-                                buildOverview();
-                            } else {
-                                TextView head = Ui.tv(act, "当前已是最新 " + ver, 14, Ui.text, true);
-                                head.setPadding(0, Ui.dp(10), 0, Ui.dp(4));
-                                updateResultBox.addView(head);
-                            }
-                            String body = Ui.s(u, "body");
-                            if (body.length() > 0) {
-                                TextView bt = Ui.selectable(Ui.tv(act, body, 12.5f, Ui.text2, false));
-                                updateResultBox.addView(bt);
-                            }
-                            setFeedback("检查完成：" + (newer ? "有新版本" : "已是最新"), true);
-                            if (newer) {
-                                String asset = Ui.s(u, "asset_name");
-                                String url = Ui.s(u, "asset_url");
-                                Button dl = Ui.btn(act, asset.length() > 0 ? ("下载更新 " + asset) : "下载更新", Ui.BTN_NORMAL);
-                                dl.setOnClickListener(new View.OnClickListener() {
-                                    @Override public void onClick(View v) {
-                                        JSONObject env = act.sync("task.add_update", Ui.kv("name", asset, "url", url));
-                                        if (env.optBoolean("ok", false)) {
-                                            act.toast("已加入更新下载任务");
-                                        } else act.toast(env.optString("error", "添加更新失败"));
-                                    }
-                                });
-                                LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                                llp.topMargin = Ui.dp(8);
-                                updateResultBox.addView(dl, llp);
-                            }
-                        }
-                    });
+                    act.startSelfUpdateCheck(true);
                 }
             });
-            Button repoBtn = Ui.btn(act, "打开发布页 ↗", Ui.BTN_NORMAL);
             repoBtn.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
-                    JSONObject m = act.settingsCache != null ? act.settingsCache.optJSONObject("meta") : null;
-                    act.openUrl(m != null ? Ui.s(m, "releases_url", "https://gitee.com") : "https://gitee.com");
+                    String html = act.selfUpdateInfo != null ? Ui.s(act.selfUpdateInfo, "html_url") : "";
+                    if (html.length() == 0) {
+                        JSONObject m = act.settingsCache != null ? act.settingsCache.optJSONObject("meta") : null;
+                        html = m != null ? Ui.s(m, "releases_url", "https://gitee.com") : "https://gitee.com";
+                    }
+                    act.openUrl(html);
                 }
             });
-            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            rlp.topMargin = Ui.dp(8);
-            currentCard.addView(repoBtn, rlp);
+
+            LinearLayout resBox = Ui.vBox(act);
+            LinearLayout.LayoutParams resLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            resLp.topMargin = Ui.dp(12);
+            currentCard.addView(resBox, resLp);
+
+            if (act.selfUpdateChecking) {
+                resBox.addView(Ui.tv(act, "正在检查最新版本…", 12.5f, Ui.muted, false));
+            } else if (act.selfUpdateErr != null && act.selfUpdateErr.length() > 0) {
+                resBox.addView(Ui.tv(act, "检查失败：" + act.selfUpdateErr, 12.5f, Ui.warnFg, false));
+            } else if (act.selfUpdateInfo != null) {
+                JSONObject u = act.selfUpdateInfo;
+                boolean newer = u.optBoolean("is_newer", false);
+                String ver = Ui.s(u, "version");
+                if (newer) {
+                    resBox.addView(Ui.warnPill(act, "发现新版本 v" + ver));
+                    String rawBody = Ui.s(u, "body").trim();
+                    String shownBody = rawBody.replace("### ", "").replace("## ", "").replace("\n- ", "\n• ");
+                    if (shownBody.startsWith("- ")) shownBody = "• " + shownBody.substring(2);
+                    android.widget.ScrollView notesSv = new android.widget.ScrollView(act);
+                    TextView bt = Ui.selectable(Ui.tv(act, shownBody.length() > 0 ? shownBody : "暂无更新说明", 12.5f, Ui.text2, false));
+                    bt.setLineSpacing(0, 1.15f);
+                    notesSv.addView(bt);
+                    LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(150));
+                    nlp.topMargin = Ui.dp(8);
+                    resBox.addView(notesSv, nlp);
+
+                    String asset = Ui.s(u, "asset_name");
+                    final String url = Ui.s(u, "asset_url");
+                    if (url.length() > 0) {
+                        Button dl = Ui.btn(act, "下载并安装", Ui.BTN_PRIMARY);
+                        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(40));
+                        dlp.topMargin = Ui.dp(10);
+                        resBox.addView(dl, dlp);
+                        final TextView dlStatus = Ui.tv(act, "", 11.5f, Ui.muted, false);
+                        dlStatus.setPadding(0, Ui.dp(6), 0, 0);
+                        dlStatus.setVisibility(View.GONE);
+                        resBox.addView(dlStatus);
+                        dl.setOnClickListener(new View.OnClickListener() {
+                            @Override public void onClick(View v) {
+                                flushAutoSaveSync();
+                                String fname = asset.endsWith(".apk") ? asset : ("Armory-" + ver + ".apk");
+                                dlStatus.setVisibility(View.VISIBLE);
+                                dlStatus.setText("正在准备下载安装包…");
+                                act.async("task.add_update", Ui.kv("name", fname, "url", url), new MainActivity.Cb() {
+                                    @Override public void done(boolean ok, Object data, String err) {
+                                        if (ok) {
+                                            dlStatus.setText("已开始下载，进度见右上角「任务」，完成后自动安装");
+                                        } else {
+                                            String msg = err != null && err.length() > 0 ? err : "添加更新任务失败";
+                                            dlStatus.setText(msg);
+                                            act.toast(msg);
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                    } else {
+                        resBox.addView(Ui.tv(act, "该版本暂无安装包，可点「发布页」查看", 11.5f, Ui.warnFg, false));
+                    }
+                } else {
+                    resBox.addView(Ui.tv(act, "已是最新版本", 13.5f, Ui.text2, true));
+                }
+            }
         } else if (sectionIdx == 4) {
             addCardSection("本机软件发现");
             addSwitch(currentCard, "auto_discover", "自动发现主页与 GitHub", "扫描本机应用后自动查询官网与 GitHub 仓库链接", draft.optBoolean("auto_discover", true));

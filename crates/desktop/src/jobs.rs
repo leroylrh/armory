@@ -298,7 +298,7 @@ impl Job {
             None => start.elapsed(),
         })
     }
-    fn is_download(&self) -> bool {
+    pub fn is_download(&self) -> bool {
         self.payload
             .lock()
             .ok()

@@ -222,7 +222,10 @@ public class JobsDialog extends Dialog {
             // 第 3 行：仅按钮，与桌面一致的操作集，同行同一样式、等宽等高铺满
             final List<String> btnLabels = new ArrayList<>();
             final List<String> ops = new ArrayList<>();
-            if (status == 1) {
+            if ("upload".equals(Ui.s(t, "kind", "download"))) {
+                if (status == 1) { btnLabels.add("取消"); ops.add("cancel"); }
+                else { btnLabels.add("移除"); ops.add("remove"); }
+            } else if (status == 1) {
                 boolean pausing = t.optBoolean("pausing", false);
                 if (t.optBoolean("can_pause", true)) { btnLabels.add(pausing ? "暂停中…" : "暂停"); ops.add("pause"); }
                 btnLabels.add("取消"); ops.add("cancel");
@@ -230,7 +233,7 @@ public class JobsDialog extends Dialog {
                 if (t.optBoolean("has_resume", false)) { btnLabels.add("继续"); ops.add("resume"); }
                 btnLabels.add("删除"); ops.add("remove");
             } else if (status == 3) {
-                if (t.optBoolean("can_open", false)) { btnLabels.add("打开"); ops.add("open"); }
+                if (t.optBoolean("can_open", false)) { btnLabels.add(t.optString("name").toLowerCase(java.util.Locale.ROOT).endsWith(".apk") ? "安装" : "打开"); ops.add("open"); }
                 btnLabels.add("目录"); ops.add("dir");
                 btnLabels.add("删除"); ops.add("remove");
             } else {

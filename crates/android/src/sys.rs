@@ -168,17 +168,47 @@ pub fn publish_to_downloads(src: &Path, display_name: &str) -> Result<String, St
     publish_to_downloads_uri(src, display_name).map(|(label, _)| label)
 }
 
-/// 同 `publish_to_downloads`，额外返回 MediaStore 的 content:// URI（用于调起系统安装器安装 APK）
+/// 同 `publish_to_downloads`，额外返回 content:// URI（用于调起系统安装器安装 APK）。
+/// 固定保存到公共「下载/armory」（用户口径 Downloads/armory）：
+/// 优先直写公共文件目录（车机文件管理器直接可见），失败回退 MediaStore，再失败落应用外部目录。
 pub fn publish_to_downloads_uri(src: &Path, display_name: &str) -> Result<(String, String), String> {
     let (vm_ptr, act) = share::target().ok_or_else(|| "未初始化 Android 环境".to_string())?;
     let vm = unsafe { JavaVM::from_raw(vm_ptr as *mut RawJavaVM) }.map_err(|e| format!("JavaVM: {}", e))?;
     let mut env = vm.attach_current_thread().map_err(|e| format!("attach: {}", e))?;
     let activity = unsafe { JObject::from_raw(act as jobject) };
-    let res = publish_inner(&mut env, &activity, src, display_name, "Download/Armory", None);
-    if res.is_err() && env.exception_check().unwrap_or(false) {
-        let _ = env.exception_clear();
+    let res = (|| -> jni::errors::Result<(String, String)> {
+        let src_s = env.new_string(src.to_string_lossy().to_string())?;
+        let name = env.new_string(display_name)?;
+        let out = env.call_method(
+            &activity,
+            "publishArmoryFile",
+            "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+            &[(&src_s).into(), (&name).into()],
+        )?;
+        let _ = env.delete_local_ref(src_s);
+        let _ = env.delete_local_ref(name);
+        let out = out.l()?;
+        if out.is_null() {
+            return Err(jni::errors::Error::NullPtr("publishArmoryFile"));
+        }
+        let js = unsafe { JString::from_raw(out.into_raw()) };
+        let text = env.get_string(&js)?.to_string_lossy().into_owned();
+        let _ = env.delete_local_ref(js);
+        match text.split_once('\n') {
+            Some((label, uri)) if !uri.is_empty() => Ok((label.to_string(), uri.to_string())),
+            _ => Err(jni::errors::Error::NullPtr("publishArmoryFile result")),
+        }
+    })();
+    match res {
+        Ok(v) => Ok(v),
+        Err(e) => {
+            let text = take_exception_text(&mut env);
+            Err(match text {
+                Some(t) if !t.is_empty() => format!("保存到系统下载目录失败: {}", t),
+                _ => format!("保存到系统下载目录失败: {}", e),
+            })
+        }
     }
-    res.map_err(|e| format!("保存到系统下载目录失败: {}", e))
 }
 
 /// 把预览缓存文件发布到系统下载目录下的隐藏缓存子目录，返回 content:// URI（用于 ACTION_VIEW 预览）
@@ -188,10 +218,16 @@ pub fn publish_preview_uri(src: &Path, display_name: &str) -> Result<(String, St
     let mut env = vm.attach_current_thread().map_err(|e| format!("attach: {}", e))?;
     let activity = unsafe { JObject::from_raw(act as jobject) };
     let res = publish_inner(&mut env, &activity, src, display_name, "Download/Armory/Preview", None);
-    if res.is_err() && env.exception_check().unwrap_or(false) {
-        let _ = env.exception_clear();
+    match res {
+        Ok(v) => Ok(v),
+        Err(e) => {
+            let text = take_exception_text(&mut env);
+            Err(match text {
+                Some(t) if !t.is_empty() => format!("保存预览文件失败: {}", t),
+                _ => format!("保存预览文件失败: {}", e),
+            })
+        }
     }
-    res.map_err(|e| format!("保存预览文件失败: {}", e))
 }
 
 /// 用系统文件管理器打开公共「下载/Armory」目录（不存在时回退到「下载」）
@@ -201,7 +237,7 @@ pub fn open_downloads_dir() -> Result<(), String> {
     let mut env = vm.attach_current_thread().map_err(|e| format!("attach: {}", e))?;
     let activity = unsafe { JObject::from_raw(act as jobject) };
     let uris = [
-        "content://com.android.externalstorage.documents/document/primary%3ADownload%2FArmory",
+        "content://com.android.externalstorage.documents/document/primary%3ADownload%2Farmory",
         "content://com.android.externalstorage.documents/document/primary%3ADownload",
     ];
     let comps: [Option<(&str, &str)>; 3] = [
@@ -604,32 +640,34 @@ pub fn open_url(url: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 用系统安装器打开公共下载目录里的 APK（content:// URI）。系统会先弹「允许安装未知应用」等确认。
+/// 调起系统安装器安装 APK（参考原版 YunX：ACTION_VIEW + apk MIME + 读权限授权 + createChooser）。
+/// 不前置拦截 has_install_permission（车机 ROM 常误报 false）：先直接唤起，失败再引导授权。
 pub fn install_apk(uri: &str, display_name: &str) -> Result<(), String> {
-    if !has_install_permission() {
-        request_install_permission();
-        return Err("尚未允许「藏器」安装未知应用，请在系统设置中授权后重新下载".into());
-    }
     let (vm_ptr, act) = share::target().ok_or_else(|| "未初始化 Android 环境".to_string())?;
     let vm = unsafe { JavaVM::from_raw(vm_ptr as *mut RawJavaVM) }.map_err(|e| format!("JavaVM: {}", e))?;
     let mut env = vm.attach_current_thread().map_err(|e| format!("attach: {}", e))?;
     let activity = unsafe { JObject::from_raw(act as jobject) };
-    let res = install_inner(&mut env, &activity, uri, display_name);
+    let res: jni::errors::Result<()> = (|| {
+        let u = env.new_string(uri)?;
+        let n = env.new_string(display_name)?;
+        let _r = env.call_method(
+            &activity,
+            "installApkFile",
+            "(Ljava/lang/String;Ljava/lang/String;)V",
+            &[(&u).into(), (&n).into()],
+        )?;
+        let _ = env.delete_local_ref(u);
+        let _ = env.delete_local_ref(n);
+        Ok(())
+    })();
     if let Err(e) = res {
         let ex = take_exception_text(&mut env);
         return Err(match ex {
-            Some(t) if !t.is_empty() => format!("调起安装器失败：{}", t),
+            Some(t) if !t.is_empty() => t,
             _ => format!("调起安装器失败：{}", e),
         });
     }
     Ok(())
-}
-
-fn install_inner(env: &mut jni::JNIEnv<'_>, activity: &JObject<'_>, uri: &str, display_name: &str) -> jni::errors::Result<()> {
-    let label = env.new_string(display_name)?;
-    let res = open_uri_inner(env, activity, uri, "application/vnd.android.package-archive");
-    let _ = env.delete_local_ref(label);
-    res
 }
 
 fn open_uri_inner(env: &mut jni::JNIEnv<'_>, activity: &JObject<'_>, uri: &str, mime_type: &str) -> jni::errors::Result<()> {
@@ -705,6 +743,51 @@ fn take_exception_text(env: &mut jni::JNIEnv<'_>) -> Option<String> {
     text
 }
 
+/// 当前系统 API 级别（取不到时按 29 处理，即走 MediaStore 主路径）
+fn sdk_int(env: &mut jni::JNIEnv<'_>) -> i32 {
+    env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I")
+        .ok()
+        .and_then(|v| v.i().ok())
+        .unwrap_or(29)
+}
+
+/// Android 9（API 28）及以下：没有 MediaStore.Downloads。
+/// 改由 Java 侧 `MainActivity.legacyPublishFile` → `LegacyDownloads` 落盘到公共「下载」目录，
+/// 并用应用内 `ArmoryFilesProvider` 生成 content:// URI 交给系统安装器 / 预览程序读取。
+///
+/// Java 侧返回 "位置标签\ncontent://URI"，这里拆成 (label, uri)。
+fn legacy_publish_inner(
+    env: &mut jni::JNIEnv<'_>,
+    activity: &JObject<'_>,
+    src: &Path,
+    display_name: &str,
+    rel_path: &str,
+) -> jni::errors::Result<(String, String)> {
+    let src_s = env.new_string(src.to_string_lossy())?;
+    let name = env.new_string(display_name)?;
+    let rel = env.new_string(rel_path)?;
+    let out = env.call_method(
+        activity,
+        "legacyPublishFile",
+        "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+        &[(&src_s).into(), (&name).into(), (&rel).into()],
+    );
+    let _ = env.delete_local_ref(src_s);
+    let _ = env.delete_local_ref(name);
+    let _ = env.delete_local_ref(rel);
+    let out = out?.l()?;
+    if out.is_null() {
+        return Err(jni::errors::Error::NullPtr("legacy publish"));
+    }
+    let js = unsafe { JString::from_raw(out.into_raw()) };
+    let text = env.get_string(&js)?.to_string_lossy().into_owned();
+    let _ = env.delete_local_ref(js);
+    match text.split_once('\n') {
+        Some((label, uri)) if !uri.is_empty() => Ok((label.to_string(), uri.to_string())),
+        _ => Err(jni::errors::Error::NullPtr("legacy publish result")),
+    }
+}
+
 fn publish_inner(
     env: &mut jni::JNIEnv<'_>,
     activity: &JObject<'_>,
@@ -713,6 +796,11 @@ fn publish_inner(
     rel_path: &str,
     mime_override: Option<&str>,
 ) -> jni::errors::Result<(String, String)> {
+    // Android 9（API 28）没有 MediaStore.Downloads：走 LegacyDownloads 旁路。
+    // 高版本（>=29）保持下面原实现不变。
+    if sdk_int(env) < 29 {
+        return legacy_publish_inner(env, activity, src, display_name, rel_path);
+    }
     // 不同系统版本 Downloads 集合对文件名列的严格校验不同：
     // 先按文档用 display_name，若被拒（如 Android 16 要求 _display_name）再回退重试
     let mut uri = JObject::null();

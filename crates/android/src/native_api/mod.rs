@@ -379,15 +379,17 @@ pub unsafe extern "system" fn Java_com_luoronghui_armory_RustBridge_nativeInit(
         Ok(vm) => vm.get_java_vm_pointer() as usize,
         Err(e) => return string_to_jstring(&env, &format!("获取 JavaVM 失败：{}", e)),
     };
-    match env.new_global_ref(&activity) {
-        Ok(gref) => {
-            let gptr = gref.as_raw() as usize;
-            crate::share::set_jni_target(vm_ptr, gptr);
-            if let Ok(mut slot) = GLOBAL_ACTIVITY.lock() {
-                *slot = Some(gref);
+    if !activity.is_null() {
+        match env.new_global_ref(&activity) {
+            Ok(gref) => {
+                let gptr = gref.as_raw() as usize;
+                crate::share::set_jni_target(vm_ptr, gptr);
+                if let Ok(mut slot) = GLOBAL_ACTIVITY.lock() {
+                    *slot = Some(gref);
+                }
             }
+            Err(e) => return string_to_jstring(&env, &format!("保持 Activity 引用失败：{}", e)),
         }
-        Err(e) => return string_to_jstring(&env, &format!("保持 Activity 引用失败：{}", e)),
     }
     clear_pending_exception(&mut env);
 

@@ -19,12 +19,27 @@ fn entry_has_gh(e: &AndroidApp) -> bool {
     !e.github.trim().is_empty() && e.github.contains("github.com/") && !e.github.contains("/search")
 }
 
-fn entry_json(svc: &Service, e: &AndroidApp) -> Value {
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn entry_json(svc: &Service, e: &AndroidApp, upd_cache: &HashMap<String, Value>) -> Value {
+    let _ = svc;
     let home = e.homepage.trim();
     let has_home = !home.is_empty() && home != android_apps::default_homepage(&e.package, e.system);
     let gh = e.github.trim();
     let has_gh = entry_has_gh(e);
-    let upd = svc.local_updates.lock().ok().and_then(|m| m.get(&e.package).cloned());
+    let upd = upd_cache.get(&e.package).filter(|u| {
+        if !e.installed {
+            return false;
+        }
+        let cv = u.get("checked_ver").and_then(|x| x.as_str()).unwrap_or("");
+        // 本机版本已变化（用户已升级到新版本）时，旧的更新提示自动失效
+        cv.is_empty() || cv == e.version.trim()
+    });
     json!({
         "package": e.package,
         "name": e.name,
@@ -36,16 +51,76 @@ fn entry_json(svc: &Service, e: &AndroidApp) -> Value {
         "has_home": has_home,
         "has_gh": has_gh,
         "update_avail": upd.is_some(),
-        "latest_version": upd.as_ref().and_then(|v| v.get("latest")).and_then(|x| x.as_str()).unwrap_or(""),
-        "release_url": upd.as_ref().and_then(|v| v.get("url")).and_then(|x| x.as_str()).unwrap_or(""),
+        "latest_version": upd.and_then(|v| v.get("latest")).and_then(|x| x.as_str()).unwrap_or(""),
+        "release_url": upd.and_then(|v| v.get("url")).and_then(|x| x.as_str()).unwrap_or(""),
     })
+}
+
+fn upd_cache_file() -> std::path::PathBuf {
+    armory_core::util::appdata_dir().join("local_app_updates.json")
+}
+
+fn load_upd_cache_map() -> HashMap<String, Value> {
+    std::fs::read_to_string(upd_cache_file())
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| v.get("items").cloned())
+        .and_then(|it| serde_json::from_value::<HashMap<String, Value>>(it).ok())
+        .unwrap_or_default()
+}
+
+static UPD_MAP: std::sync::OnceLock<Mutex<HashMap<String, Value>>> = std::sync::OnceLock::new();
+static UPD_SAVE_LOCK: Mutex<()> = Mutex::new(());
+static STARTUP_UPD_KICKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn upd_map() -> &'static Mutex<HashMap<String, Value>> {
+    UPD_MAP.get_or_init(|| Mutex::new(load_upd_cache_map()))
+}
+
+fn last_auto_upd_ms() -> i64 {
+    std::fs::read_to_string(upd_cache_file())
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| v.get("last_auto_ms").and_then(|x| x.as_i64()))
+        .unwrap_or(0)
+}
+
+fn save_upd_cache(stamp_auto: bool) {
+    let Ok(_g) = UPD_SAVE_LOCK.lock() else { return };
+    let items: HashMap<String, Value> = upd_map().lock().map(|m| m.clone()).unwrap_or_default();
+    let last_ms = if stamp_auto { now_ms() } else { last_auto_upd_ms() };
+    let p = upd_cache_file();
+    let _ = std::fs::create_dir_all(armory_core::util::appdata_dir());
+    let tmp = p.with_extension("json.tmp");
+    if let Ok(s) = serde_json::to_string_pretty(&json!({"last_auto_ms": last_ms, "items": items})) {
+        if std::fs::write(&tmp, s).is_ok() {
+            let _ = std::fs::rename(&tmp, &p);
+        }
+    }
+}
+
+/// 本机软件列表首次加载后：24 小时内未检查过时，延迟 6 秒在后台静默自动检查一次已关联应用的新版本
+fn maybe_auto_check_updates(svc: &Arc<Service>) {
+    use std::sync::atomic::Ordering;
+    if STARTUP_UPD_KICKED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if now_ms() - last_auto_upd_ms() < 24 * 3600 * 1000 {
+        return;
+    }
+    let svc_bg = svc.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(6));
+        let _ = start_update_check(&svc_bg, false);
+    });
 }
 
 pub fn build_list_json(svc: &Service) -> Value {
     let file = android_apps::load();
+    let upd_cache = upd_map().lock().map(|m| m.clone()).unwrap_or_default();
     let mut update_n = 0usize;
     let entries: Vec<Value> = file.entries.iter().map(|e| {
-        let v = entry_json(svc, e);
+        let v = entry_json(svc, e, &upd_cache);
         if v.get("update_avail").and_then(|x| x.as_bool()).unwrap_or(false) {
             update_n += 1;
         }
@@ -64,6 +139,7 @@ pub fn build_list_json(svc: &Service) -> Value {
             && (!e.auto_checked || file.disc_rev < android_apps::DISC_REV)
             && (!android_apps::has_real_homepage(e) || (!e.system && !entry_has_gh(e)))
     }).count();
+    let upd_st = svc.local_update.lock().map(|g| g.clone()).unwrap_or_else(|_| json!({}));
     json!({
         "entries": entries,
         "total": total,
@@ -74,13 +150,19 @@ pub fn build_list_json(svc: &Service) -> Value {
         "has_gh_n": has_gh_n,
         "update_n": update_n,
         "pending_discover": pending_discover,
+        "update_running": upd_st.get("running").and_then(|x| x.as_bool()).unwrap_or(false),
+        "upd_checked": upd_st.get("checked").and_then(|x| x.as_u64()).unwrap_or(0),
+        "upd_total": upd_st.get("total").and_then(|x| x.as_u64()).unwrap_or(0),
+        "upd_manual": upd_st.get("manual").and_then(|x| x.as_bool()).unwrap_or(false),
+        "upd_skipped": upd_st.get("skipped").and_then(|x| x.as_u64()).unwrap_or(0),
+        "upd_summary": upd_st.get("msg").and_then(|x| x.as_str()).unwrap_or(""),
     })
 }
 
 pub fn handle(svc: &Arc<Service>, action: &str, a: &Value) -> Option<Result<Value, String>> {
     if !matches!(
         action,
-        "local.list" | "local.scan" | "local.set_links" | "local.discover" | "local.rediscover" | "local.check_updates"
+        "local.list" | "local.scan" | "local.set_links" | "local.discover" | "local.rediscover" | "local.check_updates" | "local.update_status"
     ) {
         return None;
     }
@@ -89,7 +171,11 @@ pub fn handle(svc: &Arc<Service>, action: &str, a: &Value) -> Option<Result<Valu
             let pkg = arg_s(a, "package");
             rediscover_one(svc, &pkg)
         }
-        "local.list" => Ok(build_list_json(svc)),
+        "local.list" => {
+            let v = build_list_json(svc);
+            maybe_auto_check_updates(svc);
+            Ok(v)
+        }
         "local.scan" => {
             match crate::list_installed_apps() {
                 Ok(disc) => {
@@ -119,8 +205,59 @@ pub fn handle(svc: &Arc<Service>, action: &str, a: &Value) -> Option<Result<Valu
             let force = arg_bool(a, "force", false);
             start_discovery(svc, force)
         }
-        "local.check_updates" => start_update_check(svc),
+        "local.check_updates" => {
+            let manual = arg_bool(a, "manual", true);
+            start_update_check(svc, manual)
+        }
+        "local.update_status" => Ok(build_update_status_json(svc)),
         _ => Err("未知本机软件操作".to_string()),
+    })
+}
+
+/// 轻量更新检查状态查询（供页面静默轮询进度，不序列化全部应用列表）
+fn build_update_status_json(svc: &Service) -> Value {
+    let st = svc.local_update.lock().map(|g| g.clone()).unwrap_or_else(|_| json!({}));
+    let running = st.get("running").and_then(|x| x.as_bool()).unwrap_or(false);
+    if running {
+        return json!({
+            "running": true,
+            "checked": st.get("checked").and_then(|x| x.as_u64()).unwrap_or(0),
+            "total": st.get("total").and_then(|x| x.as_u64()).unwrap_or(0),
+            "updates": st.get("updates").and_then(|x| x.as_u64()).unwrap_or(0),
+            "manual": st.get("manual").and_then(|x| x.as_bool()).unwrap_or(false),
+            "msg": ""
+        });
+    }
+    // 完成后按本机当前版本精确过滤持久化缓存，并生成通知预览文案
+    let file = android_apps::load();
+    let map = upd_map().lock().map(|m| m.clone()).unwrap_or_default();
+    let mut rows: Vec<(String, String, String)> = Vec::new();
+    for e in file.entries.iter() {
+        if !e.installed { continue; }
+        if let Some(u) = map.get(&e.package) {
+            let cv = u.get("checked_ver").and_then(|x| x.as_str()).unwrap_or("");
+            if cv.is_empty() || cv == e.version.trim() {
+                let latest = u.get("latest").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                if !latest.is_empty() {
+                    rows.push((e.name.clone(), e.version.trim().to_string(), latest));
+                }
+            }
+        }
+    }
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut preview = Vec::new();
+    for (name, lv, rv) in rows.iter().take(12) {
+        preview.push(format!("{} {} → {}", name, lv, rv));
+    }
+    json!({
+        "running": false,
+        "checked": st.get("checked").and_then(|x| x.as_u64()).unwrap_or(0),
+        "total": st.get("total").and_then(|x| x.as_u64()).unwrap_or(0),
+        "updates": rows.len(),
+        "manual": st.get("manual").and_then(|x| x.as_bool()).unwrap_or(false),
+        "skipped": st.get("skipped").and_then(|x| x.as_u64()).unwrap_or(0),
+        "msg": st.get("msg").and_then(|x| x.as_str()).unwrap_or(""),
+        "preview": preview,
     })
 }
 
@@ -594,7 +731,91 @@ struct UpdCand {
 
 /// 后台检查已安装 Android 应用更新：有 GitHub 仓库优先查 Release；无仓库 / 无 Release / GitHub 查询失败时，
 /// 从官网（主页）页面提取最新版本号比对。结果写入 local_updates，卡片与「可更新」筛选读取。
-fn start_update_check(svc: &Arc<Service>) -> Result<Value, String> {
+fn host_of_url(u: &str) -> String {
+    let rest = u.split_once("://").map(|x| x.1).unwrap_or(u);
+    let authority = rest.split('/').next().unwrap_or("").to_ascii_lowercase();
+    let h = authority.split(':').next().unwrap_or("").to_string();
+    h.strip_prefix("www.").unwrap_or(&h).to_string()
+}
+
+fn resolve_url(base: &str, href: &str) -> String {
+    let h = href.trim().split('#').next().unwrap_or("").trim().to_string();
+    if h.is_empty() || h.starts_with("javascript:") || h.starts_with("mailto:") {
+        return String::new();
+    }
+    if h.starts_with("http://") || h.starts_with("https://") {
+        return h;
+    }
+    let scheme = base.split_once("://").map(|x| x.0).unwrap_or("https");
+    let rest = base.split_once("://").map(|x| x.1).unwrap_or(base);
+    let authority = rest.split('/').next().unwrap_or("");
+    if h.starts_with("//") {
+        return format!("{}:{}", scheme, h);
+    }
+    if h.starts_with('/') {
+        return format!("{}://{}{}", scheme, authority, h);
+    }
+    let (authority, path_part) = rest.split_once('/').unwrap_or((rest, ""));
+    if authority.is_empty() {
+        return String::new();
+    }
+    let base_dir = path_part.rfind('/').map(|i| &path_part[..i + 1]).unwrap_or("");
+    if base_dir.is_empty() {
+        format!("{}://{}/{}", scheme, authority, h)
+    } else {
+        format!("{}://{}{}{}", scheme, authority, base_dir, h)
+    }
+}
+
+/// 从官网首页提取「下载」子页面链接（最多 2 个，同域名且非二进制直链）
+fn find_download_page_urls(home: &str, html: &str) -> Vec<String> {
+    let home_host = host_of_url(home);
+    if home_host.is_empty() {
+        return Vec::new();
+    }
+    let Ok(re) = regex::Regex::new(r#"(?is)<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>"#) else { return Vec::new() };
+    let tag_re = regex::Regex::new(r"(?s)<[^>]+>").ok();
+    let mut scored: Vec<(i32, String)> = Vec::new();
+    for cap in re.captures_iter(html) {
+        let href = cap.get(1).map(|m| m.as_str()).unwrap_or("");
+        let hl = href.to_ascii_lowercase();
+        if [".apk", ".zip", ".exe", ".dmg", ".msi", ".pkg", ".deb", ".rpm", ".ipa", ".tar.gz"].iter().any(|ext| hl.ends_with(ext)) {
+            continue;
+        }
+        if hl.contains("/releases/download/") {
+            continue;
+        }
+        let raw_txt = cap.get(2).map(|m| m.as_str()).unwrap_or("");
+        let txt = tag_re.as_ref().map(|r| r.replace_all(raw_txt, " ").to_ascii_lowercase()).unwrap_or_else(|| raw_txt.to_ascii_lowercase());
+        let mut score = 0;
+        if txt.contains("下载") || txt.contains("download") {
+            score += 10;
+        }
+        if hl.contains("download") || hl.contains("/down") {
+            score += 8;
+        }
+        if txt.contains("安卓") || txt.contains("android") || hl.contains("android") {
+            score += 4;
+        }
+        if score < 8 {
+            continue;
+        }
+        let full = resolve_url(home, href);
+        if full.is_empty() || host_of_url(&full) != home_host {
+            continue;
+        }
+        if !scored.iter().any(|(_, u)| u == &full) {
+            scored.push((score, full));
+        }
+    }
+    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    scored.into_iter().take(2).map(|(_, u)| u).collect()
+}
+
+/// 本机应用批量更新检查的并发线程数（GitHub Release 与官网页面并发拉取）
+const UPD_THREADS: usize = 8;
+
+fn start_update_check(svc: &Arc<Service>, manual: bool) -> Result<Value, String> {
     {
         let st = svc.local_update.lock().map_err(|_| "更新检查状态锁异常")?;
         if st.get("running").and_then(|v| v.as_bool()).unwrap_or(false) {
@@ -602,9 +823,10 @@ fn start_update_check(svc: &Arc<Service>) -> Result<Value, String> {
         }
     }
 
-    let candidates: Vec<UpdCand> = {
+    let (candidates, installed_total): (Vec<UpdCand>, usize) = {
         let f = android_apps::load();
-        f.entries.iter()
+        let inst_total = f.entries.iter().filter(|e| e.installed && !e.version.trim().is_empty()).count();
+        let list = f.entries.iter()
             .filter(|e| e.installed && !e.version.trim().is_empty())
             .filter_map(|e| {
                 let full = github_repo_of_entry(e);
@@ -625,31 +847,26 @@ fn start_update_check(svc: &Arc<Service>) -> Result<Value, String> {
                     })
                 }
             })
-            .collect()
+            .collect();
+        (list, inst_total)
     };
 
     let cand_total = candidates.len();
+    let skipped_n = installed_total.saturating_sub(cand_total);
     if let Ok(mut st) = svc.local_update.lock() {
         *st = json!({
-            "running": true,
-            "checked": 0,
-            "total": cand_total,
-            "updates": 0,
-            "msg": ""
+            "running": true, "checked": 0, "total": cand_total, "updates": 0, "msg": "", "manual": manual, "skipped": skipped_n
         });
     }
 
     if cand_total == 0 {
-        if let Ok(mut m) = svc.local_updates.lock() {
-            m.clear();
+        if manual {
+            save_upd_cache(true);
         }
         if let Ok(mut st) = svc.local_update.lock() {
             *st = json!({
-                "running": false,
-                "checked": 0,
-                "total": 0,
-                "updates": 0,
-                "msg": "暂无已关联官网或 GitHub 的已安装应用，可先点「重新扫描」补全链接，或在「更多 → 设置官网 / GitHub」手动填写"
+                "running": false, "checked": 0, "total": 0, "updates": 0, "manual": manual, "skipped": skipped_n,
+                "msg": format!("暂无已关联官网或 GitHub 的已安装应用（共 {} 个已安装未关联链接）。点「重新扫描」补全链接或手动填写后，才能检查新版本", skipped_n)
             });
         }
         return Ok(json!({"started": false, "total": 0}));
@@ -658,9 +875,6 @@ fn start_update_check(svc: &Arc<Service>) -> Result<Value, String> {
     let svc_bg = svc.clone();
     std::thread::spawn(move || {
         let total = candidates.len();
-        if let Ok(mut m) = svc_bg.local_updates.lock() {
-            m.clear();
-        }
         let token = crate::settings::active().github_token.trim().to_string();
         let gh_agent = ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(10))
@@ -676,7 +890,6 @@ fn start_update_check(svc: &Arc<Service>) -> Result<Value, String> {
         let cands = std::sync::Arc::new(candidates);
         let next_idx = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let done_n = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let ok_n = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let fail_n = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let gh_upd_n = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let home_upd_n = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -684,11 +897,10 @@ fn start_update_check(svc: &Arc<Service>) -> Result<Value, String> {
         let token = std::sync::Arc::new(token);
 
         let mut handles = Vec::new();
-        for _ in 0..3 {
+        for _ in 0..UPD_THREADS {
             let cands = cands.clone();
             let next_idx = next_idx.clone();
             let done_n = done_n.clone();
-            let ok_n = ok_n.clone();
             let fail_n = fail_n.clone();
             let gh_upd_n = gh_upd_n.clone();
             let home_upd_n = home_upd_n.clone();
@@ -701,6 +913,21 @@ fn start_update_check(svc: &Arc<Service>) -> Result<Value, String> {
             handles.push(std::thread::spawn(move || {
                 use std::io::Read;
                 use std::sync::atomic::Ordering;
+
+                let ver_gt_local = |ver_str: &str, local: &str| -> bool {
+                    match (first_version_token(ver_str), first_version_token(local)) {
+                        (Some((_, rv)), Some((_, lv))) => !is_date_like_mismatch(&rv, &lv) && version_gt(&rv, &lv),
+                        _ => false,
+                    }
+                };
+                let fetch_html = |url: &str| -> Result<String, String> {
+                    web_agent.get(url).call().map(|resp| {
+                        let mut buf = Vec::with_capacity(65536);
+                        let _ = resp.into_reader().take(800_000).read_to_end(&mut buf);
+                        String::from_utf8_lossy(&buf).to_string()
+                    }).map_err(|e| e.to_string())
+                };
+
                 loop {
                     let i = next_idx.fetch_add(1, Ordering::Relaxed);
                     if i >= cands.len() {
@@ -717,22 +944,15 @@ fn start_update_check(svc: &Arc<Service>) -> Result<Value, String> {
                             Ok(rel) => {
                                 gh_ok = true;
                                 let tag = rel.tag.trim().to_string();
-                                let cmp = match (first_version_token(&tag), first_version_token(&c.local_ver)) {
-                                    (Some((raw, rv)), Some((_, lv))) => {
-                                        if !is_date_like_mismatch(&rv, &lv) && version_gt(&rv, &lv) {
-                                            Some((raw, if rel.html_url.trim().is_empty() {
-                                                format!("https://github.com/{}/releases", c.repo)
-                                            } else {
-                                                rel.html_url.clone()
-                                            }))
+                                if let Some((raw, _)) = first_version_token(&tag) {
+                                    if ver_gt_local(&tag, &c.local_ver) {
+                                        let url = if rel.html_url.trim().is_empty() {
+                                            format!("https://github.com/{}/releases", c.repo)
                                         } else {
-                                            None
-                                        }
+                                            rel.html_url.clone()
+                                        };
+                                        found = Some(json!({"latest": raw, "tag": tag, "url": url, "src": "github"}));
                                     }
-                                    _ => None,
-                                };
-                                if let Some((ver, url)) = cmp {
-                                    found = Some(json!({"latest": ver, "tag": tag, "url": url, "src": "github"}));
                                 }
                             }
                             Err(e) => {
@@ -741,30 +961,48 @@ fn start_update_check(svc: &Arc<Service>) -> Result<Value, String> {
                         }
                     }
 
-                    // 2) 官网主页网页提取版本号：无 GitHub、GitHub 失败或无有效 Release 版本时兜底
-                    if found.is_none() && !c.home.is_empty() && !gh_ok {
-                        let fetch_res = web_agent.get(&c.home).call();
-                        match fetch_res {
-                            Ok(resp) => {
-                                let mut buf = Vec::with_capacity(65536);
-                                let _ = resp.into_reader().take(800_000).read_to_end(&mut buf);
-                                let html = String::from_utf8_lossy(&buf);
+                    // 2) 官网网页提取版本号：GitHub 未检出更新时也兜底；先看首页，再跟进首页里的「下载」子页面
+                    if found.is_none() && !c.home.is_empty() {
+                        match fetch_html(&c.home) {
+                            Ok(html) => {
                                 if let Some(ver) = armory_core::android_apps::official_latest_version(&html, &c.local_ver) {
-                                    if let (Some((_, rv)), Some((_, lv))) = (first_version_token(&ver), first_version_token(&c.local_ver)) {
-                                        if !is_date_like_mismatch(&rv, &lv) && version_gt(&rv, &lv) {
-                                            found = Some(json!({"latest": ver, "tag": ver, "url": c.home, "src": "homepage"}));
+                                    if ver_gt_local(&ver, &c.local_ver) {
+                                        found = Some(json!({"latest": ver, "tag": ver, "url": c.home, "src": "homepage"}));
+                                    }
+                                }
+                                if found.is_none() {
+                                    for page_url in find_download_page_urls(&c.home, &html) {
+                                        if let Ok(page_html) = fetch_html(&page_url) {
+                                            if let Some(ver) = armory_core::android_apps::official_latest_version(&page_html, &c.local_ver) {
+                                                if ver_gt_local(&ver, &c.local_ver) {
+                                                    found = Some(json!({"latest": ver, "tag": ver, "url": page_url, "src": "homepage"}));
+                                                    break;
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
                             Err(e) => {
-                                last_err = format!("{}（官网 {}）", e.to_string().chars().take(50).collect::<String>(), c.home);
+                                last_err = format!("{}（官网 {}）", e.chars().take(50).collect::<String>(), c.home);
                             }
                         }
                     }
 
                     let src_is_gh = found.as_ref().and_then(|v| v.get("src")).and_then(|s| s.as_str()) == Some("github");
                     let src_is_home = found.as_ref().and_then(|v| v.get("src")).and_then(|s| s.as_str()) == Some("homepage");
+                    let checked_ok = found.is_some() || gh_ok || last_err.is_empty();
+                    // 写入持久化更新缓存：检出更新则更新该包记录；正常查到无更新则清除旧记录；网络失败保留旧缓存不误删
+                    if let Ok(mut m) = upd_map().lock() {
+                        if let Some(ref mut u) = found {
+                            if let Some(obj) = u.as_object_mut() {
+                                obj.insert("checked_ver".into(), json!(c.local_ver));
+                            }
+                            m.insert(c.pkg.clone(), u.clone());
+                        } else if checked_ok {
+                            m.remove(&c.pkg);
+                        }
+                    }
                     if let Some(ref u) = found {
                         if let Ok(mut m) = svc_w.local_updates.lock() {
                             m.insert(c.pkg.clone(), u.clone());
@@ -775,10 +1013,7 @@ fn start_update_check(svc: &Arc<Service>) -> Result<Value, String> {
                             home_upd_n.fetch_add(1, Ordering::Relaxed);
                         }
                     }
-                    // 查到更新、或至少一路查询正常返回未报错，均计为已正常检查；全部报错才计失败
-                    if found.is_some() || gh_ok || last_err.is_empty() {
-                        ok_n.fetch_add(1, Ordering::Relaxed);
-                    } else {
+                    if !checked_ok {
                         fail_n.fetch_add(1, Ordering::Relaxed);
                         if let Ok(mut fe) = first_err.lock() {
                             if fe.is_empty() {
@@ -788,14 +1023,11 @@ fn start_update_check(svc: &Arc<Service>) -> Result<Value, String> {
                     }
 
                     let checked = done_n.fetch_add(1, Ordering::Relaxed) + 1;
-                    let updates_now = svc_w.local_updates.lock().map(|m| m.len()).unwrap_or(0);
+                    let updates_now = upd_map().lock().map(|m| m.len()).unwrap_or(0);
                     if let Ok(mut st) = svc_w.local_update.lock() {
                         *st = json!({
-                            "running": true,
-                            "checked": checked,
-                            "total": total,
-                            "updates": updates_now,
-                            "msg": ""
+                            "running": true, "checked": checked, "total": total,
+                            "updates": updates_now, "msg": "", "manual": manual, "skipped": skipped_n
                         });
                     }
                 }
@@ -805,7 +1037,13 @@ fn start_update_check(svc: &Arc<Service>) -> Result<Value, String> {
             let _ = h.join();
         }
 
-        let u = svc_bg.local_updates.lock().map(|m| m.len()).unwrap_or(0);
+        // 持久化到 local_app_updates.json（手动或自动检查都刷新最近检查时间，避免紧接着重复后台联网）
+        save_upd_cache(true);
+
+        let u = upd_map().lock().map(|m| {
+            // 统计只计当前本机版本仍匹配的缓存记录（m 内已按 checked_ver 清理，此处直接用长度与卡片计数一致）
+            m.len()
+        }).unwrap_or(0);
         let fail_count = fail_n.load(std::sync::atomic::Ordering::Relaxed);
         let gh_cnt = gh_upd_n.load(std::sync::atomic::Ordering::Relaxed);
         let home_cnt = home_upd_n.load(std::sync::atomic::Ordering::Relaxed);
@@ -819,23 +1057,25 @@ fn start_update_check(svc: &Arc<Service>) -> Result<Value, String> {
         } else {
             String::new()
         };
+        let mut tail = String::new();
+        if fail_count > 0 {
+            tail.push_str(&format!("，{} 个网络查询失败", fail_count));
+        }
+        if skipped_n > 0 {
+            tail.push_str(&format!("；{} 个未关联官网/GitHub 未检查（可点重新扫描补全）", skipped_n));
+        }
         let msg = if u > 0 {
-            if fail_count > 0 {
-                format!("检查完成：发现 {} 个可更新{}（另有 {} 个查询失败）", u, src_part, fail_count)
-            } else {
-                format!("检查完成：发现 {} 个可更新应用{}", u, src_part)
-            }
+            format!("发现 {} 个应用有新版本{}{}", u, src_part, if fail_count > 0 || skipped_n > 0 { tail.clone() } else { String::new() })
         } else if fail_count > 0 && fail_count >= total {
-            format!("更新检查失败：{}", if first_err.is_empty() { "网络请求异常".into() } else { first_err })
-        } else if fail_count > 0 {
-            format!("已检查 {} 个暂无可更新（{} 个网络查询失败，可重试）", total - fail_count, fail_count)
+            format!("更新检查失败：{}{}", if first_err.is_empty() { "网络请求异常".into() } else { first_err }, if skipped_n > 0 { format!("；另有 {} 个应用未关联链接未检查", skipped_n) } else { String::new() })
         } else {
-            format!("已检查 {} 个关联官网/GitHub 的应用，均已是最新版本", total)
+            format!("已检查 {} 个关联应用，暂未发现新版本{}", total - fail_count, tail)
         };
         if let Ok(mut st) = svc_bg.local_update.lock() {
             *st = json!({
                 "running": false, "checked": total, "total": total, "updates": u,
-                "ok_count": total - fail_count, "fail_count": fail_count, "msg": msg
+                "ok_count": total - fail_count, "fail_count": fail_count, "skipped": skipped_n,
+                "manual": manual, "msg": msg
             });
         }
     });
@@ -966,7 +1206,7 @@ fn rediscover_one(svc: &Arc<Service>, pkg: &str) -> Result<Value, String> {
 
     Ok(json!({
         "msg": msg,
-        "entry": entry_json(svc, &updated),
+        "entry": entry_json(svc, &updated, &upd_map().lock().map(|m| m.clone()).unwrap_or_default()),
         "list": build_list_json(svc),
     }))
 }

@@ -90,6 +90,9 @@ struct Toast {
     text: String,
     kind: ToastKind,
     born: Instant,
+    /// true = 新版本提示：点击直接跳转「设置 → 应用更新」，存活时间也更长
+    goto_repo: bool,
+    life_ms: u64,
 }
 
 /// 提示条存活时长（毫秒）
@@ -298,6 +301,10 @@ enum KomiRes {
     StarStatus {
         full_name: String,
         res: Result<bool, String>,
+    },
+    RepoMeta {
+        full_name: String,
+        res: Result<komi::Repo, String>,
     },
     Star {
         full_name: String,
@@ -694,8 +701,20 @@ pub struct App {
     sync_last_text: String,
     /// 下一次自动同步的时间点
     next_auto_sync: Option<Instant>,
+    /// 同步配置保存/应用后触发的防抖自动同步时间点
+    cfg_auto_sync_at: Option<Instant>,
+    /// 设置自动保存防抖：最近一次设置变更的时间点与内容指纹
+    settings_dirty_at: Option<Instant>,
+    settings_dirty_sig: String,
 
     ui_ctx: egui::Context,
+}
+
+fn sync_cfg_signature(s: &Settings) -> String {
+    format!(
+        "{}|{}|{}|{}|{}|{}",
+        s.sync_kind, s.sync_folder, s.sync_webdav_url, s.sync_webdav_user, s.sync_webdav_pass, s.sync_password
+    )
 }
 
 fn bold(text: impl Into<String>, size: f32, color: Color32) -> RichText {
@@ -1420,6 +1439,9 @@ impl App {
             sync_run_notice: String::new(),
             sync_last_text: String::new(),
             next_auto_sync: None,
+            cfg_auto_sync_at: None,
+            settings_dirty_at: None,
+            settings_dirty_sig: String::new(),
             ui_ctx: cc.egui_ctx.clone(),
         };
         app.rebuild_entries();
@@ -1882,6 +1904,18 @@ impl App {
                     app.update_state = UpdateState::Done(Ok(info));
                     app.next_auto_check = Some(Instant::now() + Duration::from_secs(365 * 24 * 3600));
                 }
+                "--demo-update-page" => {
+                    app.update_state = UpdateState::Done(Ok(Self::demo_self_update_info()));
+                    app.settings_open = true;
+                    app.settings_backup = app.settings.clone();
+                    app.settings_tab = SettingsTab::Repo;
+                    app.next_auto_check = Some(Instant::now() + Duration::from_secs(365 * 24 * 3600));
+                }
+                "--demo-update-prompt" => {
+                    app.update_state = UpdateState::Done(Ok(Self::demo_self_update_info()));
+                    app.push_update_toast(format!("发现新版本 v9.9.9 · 点击前往更新"));
+                    app.next_auto_check = Some(Instant::now() + Duration::from_secs(365 * 24 * 3600));
+                }
                 "--theme-light" => {
                     app.settings.theme = "light".into();
                     app.refresh_theme(&cc.egui_ctx);
@@ -2017,7 +2051,8 @@ impl App {
             return;
         }
         self.clipboard_ignored = crate::clipboard::ignored_text();
-        let text = crate::clipboard::read_text();
+        // 只识别 1 分钟内新复制的内容（启动前已有的旧剪贴板与超时老链接均不提示）
+        let text = crate::clipboard::fresh_clipboard_text(60_000);
         let trimmed = text.trim();
         if trimmed.is_empty() {
             self.last_clipboard = text;
@@ -2403,11 +2438,79 @@ impl App {
         util::set_download_root(&self.settings.download_dir);
     }
 
+    /// 设置页自动保存：停手约 0.8 秒或关闭设置窗口时把当前设置持久化并立即生效。
+    /// 下载目录输入中途无效时不写入非法路径（磁盘沿用上次有效路径，输入框内容保留继续编辑）；
+    /// 同步目标/密码变动且开启自动同步时，8 秒防抖后自动同步一次。
+    fn persist_settings_auto(&mut self, ctx: &egui::Context) {
+        if !self.settings.dirty {
+            return;
+        }
+        let sync_cfg_changed = self.settings.sync_auto
+            && sync_cfg_signature(&self.settings) != sync_cfg_signature(&self.settings_backup);
+        let auto_check_was = self.settings_backup.auto_check_update;
+
+        self.settings.threads = self.settings.threads.clamp(1, 32);
+        self.settings.concurrency = self.settings.concurrency.clamp(1, 8);
+        self.settings.retry_count = self.settings.retry_count.min(10);
+        self.settings.speed_limit_mbps = self.settings.speed_limit_mbps.min(100);
+        self.jobs.concurrency.store(self.settings.concurrency.max(1), Ordering::SeqCst);
+        self.settings.dirty = false;
+        self.settings_dirty_at = None;
+        self.settings_dirty_sig.clear();
+
+        let mut to_save = self.settings.clone();
+        let download_dir_valid = match util::validate_download_root(&to_save.download_dir) {
+            Ok(norm) => {
+                to_save.download_dir = norm.clone();
+                self.settings.download_dir = norm;
+                true
+            }
+            Err(_) => {
+                to_save.download_dir = self.settings_backup.download_dir.clone();
+                false
+            }
+        };
+        if to_save.auto_start != self.settings_backup.auto_start {
+            if let Err(e) = util::set_autostart(to_save.auto_start) {
+                self.toast(format!("开机自启设置失败：{}", e), ToastKind::Err);
+                to_save.auto_start = self.settings_backup.auto_start;
+                self.settings.auto_start = to_save.auto_start;
+            }
+        }
+        to_save.dirty = false;
+        let p = util::appdata_dir().join("settings.json");
+        if let Ok(s) = serde_json::to_string_pretty(&to_save) {
+            let _ = std::fs::write(p, s);
+        }
+        if download_dir_valid {
+            util::set_download_root(&to_save.download_dir);
+        }
+        self.settings_backup = to_save;
+        self.refresh_theme(ctx);
+
+        if sync_cfg_changed {
+            self.cfg_auto_sync_at = Some(Instant::now() + Duration::from_secs(8));
+        }
+        if !auto_check_was && self.settings.auto_check_update {
+            self.next_auto_check = Some(Instant::now() + Duration::from_millis(400));
+        }
+    }
+
     fn refresh_theme(&mut self, ctx: &egui::Context) {
         let (dark, pal) = theme::resolve(&self.settings.theme, self.sys_light);
         self.dark = dark;
         self.pal = pal;
         theme::apply_style(ctx, &self.pal);
+    }
+
+    /// 从下载任务标题里取出文件 / 项目显示名（去掉「YunX 下载」「更新」等前缀）
+    fn download_done_name(title: &str) -> &str {
+        title
+            .strip_prefix("YunX 下载 ")
+            .or_else(|| title.strip_prefix("YunX 视频 "))
+            .or_else(|| title.strip_prefix("更新 "))
+            .or_else(|| title.strip_prefix("下载 "))
+            .unwrap_or(title)
     }
 
     fn toast(&mut self, text: impl Into<String>, kind: ToastKind) {
@@ -2424,11 +2527,23 @@ impl App {
     }
 
     fn push_toast(&mut self, text: String, kind: ToastKind) {
+        self.push_toast_inner(text, kind, false);
+    }
+
+    /// 发现新版本提示：不受 Ok/Info 静默过滤影响，可点击直达更新页签
+    fn push_update_toast(&mut self, text: String) {
+        self.push_toast_inner(text, ToastKind::Warn, true);
+    }
+
+    fn push_toast_inner(&mut self, text: String, kind: ToastKind, goto_repo: bool) {
+        let life_ms = if goto_repo { 12000 } else { TOAST_LIFE_MS };
         // 同样内容的提示不重复堆叠：刷新已有那一条的计时与类型，并移到最新位置
-        if let Some(pos) = self.toasts.iter().position(|t| t.text == text) {
+        if let Some(pos) = self.toasts.iter().position(|t| t.text == text || (goto_repo && t.goto_repo)) {
             let mut t = self.toasts.remove(pos);
             t.kind = kind;
             t.born = Instant::now();
+            t.goto_repo = goto_repo;
+            t.life_ms = life_ms;
             self.toasts.push(t);
             return;
         }
@@ -2436,6 +2551,8 @@ impl App {
             text,
             kind,
             born: Instant::now(),
+            goto_repo,
+            life_ms,
         });
         if self.toasts.len() > TOAST_MAX {
             self.toasts.remove(0);
@@ -2999,6 +3116,40 @@ impl App {
                 ui3.request_repaint();
             });
         }
+    }
+
+    /// 从本机软件跳入 Komi Store 指定 GitHub 仓库详情（对应安卓 openKomiGithubRepo），并后台补全真实简介/星数
+    fn komi_open_github_url(&mut self, ctx: &egui::Context, gh_url: &str) {
+        let Some(canon) = state::github_from_url(gh_url) else {
+            self.toast("该 GitHub 地址不是标准仓库链接", ToastKind::Warn);
+            return;
+        };
+        let full = canon
+            .split_once("github.com/")
+            .map(|x| x.1.trim_matches('/').to_string())
+            .unwrap_or_default();
+        if full.is_empty() {
+            self.toast("无法从链接解析仓库名", ToastKind::Warn);
+            return;
+        }
+        let name = full.rsplit('/').next().unwrap_or("").to_string();
+        let repo = komi::Repo {
+            full_name: full.clone(),
+            name,
+            html_url: format!("https://github.com/{}", full),
+            ..Default::default()
+        };
+        self.view = View::Komi;
+        self.komi_open_detail(ctx, repo);
+        let tx = self.komi_res_tx.clone();
+        let token = self.settings.github_token.clone();
+        let ctx2 = ctx.clone();
+        let full_for_thread = full.clone();
+        std::thread::spawn(move || {
+            let res = komi::repo_info(&komi::agent(), &full_for_thread, &token);
+            let _ = tx.send(KomiRes::RepoMeta { full_name: full_for_thread, res });
+            ctx2.request_repaint();
+        });
     }
 
     /// Komi Store：Star / 取消 Star 仓库（GitHub 账号，需令牌）
@@ -4570,6 +4721,9 @@ impl App {
                     if resp.clicked() {
                         self.settings_backup = self.settings.clone();
                         self.settings_open = true;
+                        if newer.is_some() {
+                            self.settings_tab = SettingsTab::Repo;
+                        }
                     }
                     ui.add_space(6.0);
                 });
@@ -5013,19 +5167,13 @@ impl App {
         let home_on_gh = home_trim.to_lowercase().contains("github.com/");
         let same_as_gh = !home_trim.is_empty() && !gh_trim.is_empty() && norm_u(home_trim) == norm_u(gh_trim);
         let hide_home = home_on_gh || same_as_gh;
-        let gh_btn_url = if !gh_trim.is_empty() {
-            gh_trim.to_string()
-        } else if home_on_gh {
-            home_trim.to_string()
-        } else {
-            String::new()
-        };
+        let gh_btn_url = self.entry_gh_url(e);
         if !home_trim.is_empty() && !hide_home {
             acts.push(("官网 ↗".into(), Btn::Ghost, 8, Some(home_trim.to_string())));
         }
-        // 自动发现条目（或主页被去重收起时）：给出 GitHub 仓库入口按钮，直接点开仓库
+        // 与「更多」里的 GitHub 互换：卡片原 GitHub 位置放 Komi Store 直达按钮（进详情可用内置翻译）
         if !gh_btn_url.is_empty() && (e.auto || hide_home || home_trim.is_empty()) {
-            acts.push(("GitHub ↗".into(), Btn::Ghost, 12, Some(gh_btn_url)));
+            acts.push(("Komi".into(), Btn::Ghost, 13, Some("在 Komi Store 中查看仓库（支持内置翻译）".into())));
         }
         if has_env {
             acts.push(("环境变量".into(), Btn::Ghost, 6, None));
@@ -5070,6 +5218,20 @@ impl App {
             acts.push(("编辑".into(), Btn::Ghost, 9, Some(tip.into())));
         }
         acts
+    }
+
+    /// 条目对应的有效 GitHub 仓库地址（github 字段优先，其次本身是 GitHub 链接的官网地址）
+    fn entry_gh_url(&self, e: &Entry) -> String {
+        let gh = e.github.trim();
+        if !gh.is_empty() {
+            return gh.to_string();
+        }
+        let home = e.download.trim();
+        if home.to_lowercase().contains("github.com/") {
+            home.to_string()
+        } else {
+            String::new()
+        }
     }
 
     /// 已安装条目解析出的安装目录（重新扫描时算好；没有则为 None）
@@ -5284,14 +5446,16 @@ impl App {
                         }
                     });
                 });
-                // ---- 操作区：所有按钮排成一行，等分宽度自适应铺满卡片（按钮少时每个更宽，卡片高度到此为止） ----
+                // ---- 操作区：按钮 + 末尾「更多」菜单排成一行，等分宽度自适应铺满卡片 ----
                 let acts = self.card_actions(e);
-                if !acts.is_empty() {
+                let more_resp: egui::Response = {
                     ui.add_space(6.0);
+                    const MORE_W: f32 = 56.0;
                     let n = acts.len() as f32;
-                    let col_w = ((w - CARD_BTN_GAP * (n - 1.0)) / n).floor().max(48.0);
+                    // 共 n+1 个元素（n 个动作 + 更多），中间有 n 个间隔
+                    let col_w = ((w - MORE_W - CARD_BTN_GAP * n) / n.max(1.0)).floor().max(36.0);
                     ui.spacing_mut().button_padding = Vec2::new(4.0, 4.0);
-                    ui.horizontal(|ui| {
+                    let inner = ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = CARD_BTN_GAP;
                         for (label, kind, code, tip) in &acts {
                             let mut r = card_button(ui, pal, label, *kind, col_w);
@@ -5302,8 +5466,11 @@ impl App {
                                 chosen = Some(*code);
                             }
                         }
+                        card_button(ui, pal, "更多", Btn::Ghost, MORE_W)
+                            .on_hover_text("更多操作：打开 GitHub、重新查找链接")
                     });
-                }
+                    inner.inner
+                };
 
                 match chosen {
                     Some(0) => {
@@ -5329,11 +5496,11 @@ impl App {
                             util::open_url(&e.github);
                         }
                     }
-                    Some(12) => {
-                        if let Some(u) = acts.iter().find(|a| a.2 == 12).and_then(|a| a.3.clone()) {
-                            util::open_url(&u);
-                        } else if !e.github.is_empty() {
-                            util::open_url(&e.github);
+                    Some(13) => {
+                        let gh_url = self.entry_gh_url(e);
+                        if !gh_url.is_empty() {
+                            let ctx = ui.ctx().clone();
+                            self.komi_open_github_url(&ctx, &gh_url);
                         }
                     }
                     Some(6) => {
@@ -5388,6 +5555,35 @@ impl App {
                     }
                     _ => {}
                 }
+
+                // 「更多」下拉菜单（与安卓「更多」菜单对齐：GitHub 浏览器入口放在原 Komi Store 菜单位置）
+                {
+                    let mr = &more_resp;
+                    let more_id = egui::Id::new(("local_card_more", e.id.as_str()));
+                    if mr.clicked() {
+                        ui.ctx().memory_mut(|m| m.toggle_popup(more_id));
+                    }
+                    egui::containers::popup::popup_below_widget(
+                        ui,
+                        more_id,
+                        mr,
+                        egui::containers::popup::PopupCloseBehavior::CloseOnClickOutside,
+                        |ui| {
+                            ui.set_min_width(172.0);
+                            let gh_url = self.entry_gh_url(e);
+                            if !gh_url.is_empty() && ui.button("GitHub ↗").clicked() {
+                                ui.ctx().memory_mut(|m| m.close_popup());
+                                util::open_url(&gh_url);
+                            }
+                            let busy = self.relink_pending.contains(&e.id);
+                            let lbl = if busy { "正在查找官网 / GitHub…" } else { "重新查找官网 / GitHub" };
+                            if ui.add_enabled(!busy, egui::Button::new(lbl)).clicked() {
+                                ui.ctx().memory_mut(|m| m.close_popup());
+                                self.start_rediscover_links(ui.ctx(), e, false);
+                            }
+                        },
+                    );
+                }
             });
         // 鼠标进入卡片时显示强调色边框（与 Komi Store 卡片一致）
         if ui.rect_contains_pointer(card_frame.response.rect) {
@@ -5398,17 +5594,56 @@ impl App {
                 egui::StrokeKind::Inside,
             );
         }
-        // 右键菜单：不占用底部单行按钮位置，提供单应用重新查找缺失的主页 / GitHub
-        let mut card_resp = card_frame.response;
-        card_resp.context_menu(|ui| {
-            ui.set_min_width(180.0);
-            let busy = self.relink_pending.contains(&e.id);
-            let label = if busy { "正在查找官网 / GitHub…" } else { "重新查找官网 / GitHub" };
-            if ui.add_enabled(!busy, egui::Button::new(label)).clicked() {
-                ui.close_menu();
-                self.start_rediscover_links(ui.ctx(), e, false);
-            }
+        // 右键菜单：不占用底部单行按钮位置，提供单应用重新查找缺失的主页 / GitHub。
+        // 注意：egui 0.31 的 Response::context_menu 会在卡片所有子控件之后以 Sense::click() 重新注册整卡矩形，
+        // 在命中测试里盖住内部按钮导致按钮无法点击；这里改为手动右键弹出独立高层 Area 菜单。
+        let ctx_open_id = egui::Id::new(("local_card_ctx_open", e.id.as_str()));
+        let ctx_pos_id = egui::Id::new(("local_card_ctx_pos", e.id.as_str()));
+        let (rrel, lrel, rpos) = ui.ctx().input(|i| {
+            (
+                i.pointer.button_released(egui::PointerButton::Secondary),
+                i.pointer.button_released(egui::PointerButton::Primary),
+                i.pointer.interact_pos(),
+            )
         });
+        let mut open_now = ui.ctx().data(|d| d.get_temp::<bool>(ctx_open_id).unwrap_or(false));
+        let just_opened = rrel && rpos.map(|p| card_frame.response.rect.contains(p)).unwrap_or(false);
+        if just_opened {
+            open_now = true;
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(ctx_open_id, true);
+                if let Some(p) = rpos {
+                    d.insert_temp(ctx_pos_id, p);
+                }
+            });
+        }
+        if open_now {
+            let pos = ui
+                .ctx()
+                .data(|d| d.get_temp::<egui::Pos2>(ctx_pos_id))
+                .unwrap_or_else(|| ui.cursor().min);
+            let area = egui::Area::new(egui::Id::new(("local_card_ctx_area", e.id.as_str())))
+                .order(egui::Order::Foreground)
+                .fixed_pos(pos)
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::menu(&ui.ctx().style()).show(ui, |ui| {
+                        ui.set_min_width(180.0);
+                        let busy = self.relink_pending.contains(&e.id);
+                        let label = if busy { "正在查找官网 / GitHub…" } else { "重新查找官网 / GitHub" };
+                        if ui.add_enabled(!busy, egui::Button::new(label)).clicked() {
+                            self.start_rediscover_links(ui.ctx(), e, false);
+                            ui.ctx().data_mut(|d| d.insert_temp(ctx_open_id, false));
+                        }
+                    });
+                });
+            if !just_opened {
+                let close_click = (lrel || rrel) && rpos.map(|p| !area.response.rect.contains(p)).unwrap_or(false);
+                let esc = ui.ctx().input(|i| i.key_pressed(egui::Key::Escape));
+                if close_click || esc {
+                    ui.ctx().data_mut(|d| d.insert_temp(ctx_open_id, false));
+                }
+            }
+        }
     }
 
 // ------------------------------------------------------------------ Komi Store（内嵌）
@@ -6120,6 +6355,7 @@ impl App {
                     let mut dl_all = false;
                     let mut open_u = false;
                     settings_card(ui, &pal, |ui| {
+                        // 顶行只放平台、类型、作者与数量等短信息，长标题不在这里撑开
                         ui.horizontal(|ui| {
                             let (bg, fg) = pal.chip[4];
                             pill(ui, v.platform.label(), bg, fg);
@@ -6129,35 +6365,31 @@ impl App {
                                 pal.accent_bg,
                                 pal.accent,
                             );
-                            ui.add(egui::Label::new(bold(v.title.clone(), 15.0, pal.text)).wrap());
-                        });
-                        ui.add_space(4.0);
-                        ui.horizontal_wrapped(|ui| {
                             if !v.author.is_empty() {
-                                ui.label(reg(format!("作者：{}", v.author), 12.0, pal.text2));
+                                ui.add(egui::Label::new(reg(shorten(&v.author, 32), 12.0, pal.text2)).truncate());
                             }
                             ui.label(reg(format!("共 {} 项", v.medias.len()), 12.0, pal.muted));
-                            ui.label(reg(
-                                format!("保存到 {}", util::short_path(&self.settings.yunx_root(), 44)),
-                                11.5,
-                                pal.muted,
-                            ));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(reg(format!("保存到 {}", util::short_path(&self.settings.yunx_root(), 32)), 11.5, pal.muted));
+                            });
                         });
-                        if !v.text.is_empty() && v.text != v.title {
-                            ui.add(
-                                egui::Label::new(reg(shorten(&v.text, 180), 12.0, pal.text2)).wrap(),
-                            );
-                        }
-                        if !v.notice.is_empty() {
-                            ui.add_space(2.0);
-                            ui.label(reg(v.notice.clone(), 11.5, pal.warn));
-                        }
+                        ui.add_space(8.0);
+                        // 下载操作与媒体列表置顶
+                        ui.horizontal(|ui| {
+                            if v.medias.len() > 1 && button(ui, &pal, "全部下载", Btn::Primary).clicked() {
+                                dl_all = true;
+                            }
+                            if button(ui, &pal, "打开原链接 ↗", Btn::Ghost).clicked() {
+                                open_u = true;
+                            }
+                            ui.label(reg("下载任务可在右侧任务队列查看进度", 11.0, pal.muted));
+                        });
                         ui.add_space(6.0);
                         for (i, m) in v.medias.iter().enumerate() {
                             egui::Frame::new()
                                 .fill(pal.panel_hover)
                                 .corner_radius(CornerRadius::same(6))
-                                .inner_margin(Margin::symmetric(10, 8))
+                                .inner_margin(Margin::symmetric(10, 6))
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
                                     ui.horizontal(|ui| {
@@ -6169,16 +6401,17 @@ impl App {
                                             if is_img { pal.sky } else { pal.accent },
                                         );
                                         ui.vertical(|ui| {
-                                            ui.spacing_mut().item_spacing.y = 2.0;
+                                            ui.spacing_mut().item_spacing.y = 1.0;
+                                            ui.set_max_width((ui.available_width() - 78.0).max(80.0));
                                             ui.add(
-                                                egui::Label::new(bold(shorten(&m.file_name, 56), 13.0, pal.text))
+                                                egui::Label::new(bold(shorten(&m.file_name, 40), 12.5, pal.text))
                                                     .truncate(),
                                             );
                                             let mut meta = m.quality.clone();
                                             if m.size > 0 {
                                                 meta.push_str(&format!(" · {}", util::fmt_bytes(m.size as u64)));
                                             }
-                                            ui.label(reg(meta, 11.5, pal.muted));
+                                            ui.add(egui::Label::new(reg(meta, 11.5, pal.muted)).truncate());
                                         });
                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                             if button_w(ui, &pal, "下载", Btn::Primary, 64.0).clicked() {
@@ -6189,19 +6422,34 @@ impl App {
                                 });
                             ui.add_space(4.0);
                         }
-                        ui.horizontal(|ui| {
-                            if v.medias.len() > 1 && button(ui, &pal, "全部下载", Btn::Primary).clicked() {
-                                dl_all = true;
-                            }
-                            if button(ui, &pal, "打开原链接 ↗", Btn::Ghost).clicked() {
-                                open_u = true;
-                            }
-                            ui.label(reg(
-                                "下载任务可在右侧任务队列查看进度 / 暂停 / 取消",
-                                11.0,
-                                pal.muted,
-                            ));
-                        });
+
+                        // 长文案放在下载列表下方限高滚动框内，不再把下载按钮推出视野
+                        let mut full_text = v.title.trim().to_string();
+                        if !v.text.is_empty() && v.text != v.title && !full_text.contains(v.text.trim()) {
+                            if !full_text.is_empty() { full_text.push('\n'); }
+                            full_text.push_str(v.text.trim());
+                        }
+                        if !full_text.is_empty() {
+                            ui.add_space(6.0);
+                            egui::Frame::new()
+                                .fill(pal.bg)
+                                .stroke(Stroke::new(1.0, pal.border))
+                                .corner_radius(CornerRadius::same(6))
+                                .inner_margin(Margin::symmetric(10, 8))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ScrollArea::vertical()
+                                        .id_salt("yunx_video_caption_scroll")
+                                        .max_height(110.0)
+                                        .show(ui, |ui| {
+                                            ui.add(egui::Label::new(reg(full_text, 12.0, pal.text2)).wrap());
+                                        });
+                                });
+                        }
+                        if !v.notice.is_empty() {
+                            ui.add_space(4.0);
+                            ui.add(egui::Label::new(reg(shorten(&v.notice, 80), 11.5, pal.warn)).truncate());
+                        }
                     });
                     if open_u {
                         util::open_url(&v.url);
@@ -7468,9 +7716,7 @@ impl App {
 // ------------------------------------------------------------------ 设置
     fn settings_modal(&mut self, ctx: &egui::Context) {
         let pal = self.pal.clone();
-        let mut save_requested = false;
-        let mut apply_requested = false;
-        let mut cancel_requested = false;
+        let mut close_requested = false;
 
         egui::Modal::new(egui::Id::new("settings_modal")).show(ctx, |ui| {
             ui.set_width(760.0);
@@ -7487,8 +7733,8 @@ impl App {
                         .stroke(Stroke::NONE)
                         .corner_radius(CornerRadius::same(6))
                         .min_size(Vec2::splat(30.0));
-                    if ui.add(b).on_hover_text("关闭（不保存）").clicked() {
-                        cancel_requested = true;
+                    if ui.add(b).on_hover_text("关闭（更改自动保存）").clicked() {
+                        close_requested = true;
                     }
                 });
             });
@@ -7512,7 +7758,7 @@ impl App {
                                 (SettingsTab::Appearance, "外", "外观与行为"),
                                 (SettingsTab::Download, "下", "下载与网络"),
                                 (SettingsTab::Komi, "K", "Komi 商店"),
-                                (SettingsTab::Repo, "新", "更新与项目"),
+                                (SettingsTab::Repo, "新", "应用更新"),
                                 (SettingsTab::Rescan, "扫", "本机扫描"),
                                 (SettingsTab::Sync, "同", "同步与备份"),
                             ];
@@ -7562,98 +7808,48 @@ impl App {
                     ui.horizontal(|ui| {
                         let dirty = self.settings.dirty;
                         if dirty {
-                            pill(ui, "有未保存的更改", pal.warn_bg, pal.warn);
+                            pill(ui, "自动保存中…", pal.warn_bg, pal.warn);
                         } else {
-                            pill(ui, "已同步", pal.ok_bg, pal.ok);
+                            pill(ui, "已自动保存", pal.ok_bg, pal.ok);
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if button_w(ui, &pal, "保存", Btn::Primary, 88.0)
-                                .on_hover_text("保存设置并关闭窗口")
+                            if button_w(ui, &pal, "关闭", Btn::Primary, 88.0)
+                                .on_hover_text("关闭设置（所有更改均已自动保存）")
                                 .clicked()
                             {
-                                save_requested = true;
-                            }
-                            let apply_btn = ui
-                                .add_enabled_ui(dirty, |ui| {
-                                    button_w(ui, &pal, "应用", Btn::Soft, 88.0)
-                                        .on_disabled_hover_text("没有需要应用的更改")
-                                        .on_hover_text("应用更改但不关闭窗口")
-                                })
-                                .inner;
-                            if apply_btn.clicked() {
-                                apply_requested = true;
-                            }
-                            if button_w(ui, &pal, "取消", Btn::Ghost, 72.0).clicked() {
-                                cancel_requested = true;
+                                close_requested = true;
                             }
                         });
                     });
                 });
         });
 
-        // 下载存放位置：保存 / 应用前先校验并规范化（空 = 默认），失败则留在设置页提示
-        let mut location_err: Option<String> = None;
-        if save_requested || apply_requested {
-            match util::validate_download_root(&self.settings.download_dir) {
-                Ok(norm) => self.settings.download_dir = norm,
-                Err(e) => {
-                    location_err = Some(e);
-                    save_requested = false;
-                    apply_requested = false;
-                    self.settings_tab = SettingsTab::Download;
-                }
+        // 自动保存防抖：设置有改动时以最后一次改动起算停手 0.8 秒落盘；关闭窗口时立即冲刷未落盘改动
+        let now = Instant::now();
+        if self.settings.dirty {
+            let sig = serde_json::to_string(&self.settings).unwrap_or_default();
+            if self.settings_dirty_sig != sig {
+                self.settings_dirty_sig = sig;
+                self.settings_dirty_at = Some(now);
+            }
+        } else {
+            self.settings_dirty_at = None;
+        }
+        let idle_due = self
+            .settings_dirty_at
+            .map(|t| now.duration_since(t) >= Duration::from_millis(800))
+            .unwrap_or(false);
+        if close_requested || idle_due {
+            self.persist_settings_auto(ctx);
+            if close_requested {
+                self.settings_dirty_at = None;
+                self.settings_open = false;
+                self.refresh_theme(ctx);
             }
         }
-        if let Some(e) = location_err {
-            self.toast(format!("下载存放位置无效：{}", e), ToastKind::Err);
-        }
-        if save_requested || apply_requested {
-            if let Err(e) = util::set_autostart(self.settings.auto_start) {
-                self.toast(format!("开机自启设置失败：{}", e), ToastKind::Err);
-                save_requested = false;
-                apply_requested = false;
-                self.settings_tab = SettingsTab::Appearance;
-            }
-        }
-
-        if save_requested {
-            self.settings.threads = self.settings.threads.clamp(1, 32);
-            self.settings.concurrency = self.settings.concurrency.clamp(1, 8);
-            self.settings.retry_count = self.settings.retry_count.min(10);
-            self.settings.speed_limit_mbps = self.settings.speed_limit_mbps.min(100);
-            let auto_was = self.settings_backup.auto_check_update;
-            self.jobs.concurrency.store(self.settings.concurrency.max(1), Ordering::SeqCst);
-            self.settings.dirty = false;
-            self.save_settings();
-            self.refresh_theme(ctx);
-            self.settings_open = false;
-            self.toast("设置已保存", ToastKind::Ok);
-            self.next_auto_sync = None;
-            // 刚打开「自动检测更新」：稍候立刻检查一次
-            if !auto_was && self.settings.auto_check_update {
-                self.next_auto_check = Some(Instant::now() + Duration::from_millis(400));
-            }
-        } else if apply_requested {
-            // 应用：持久化并立即生效，但保持设置窗口打开；同步备份，之后点「取消」不再回滚已应用的部分
-            let auto_was = self.settings_backup.auto_check_update;
-            self.settings.threads = self.settings.threads.clamp(1, 32);
-            self.settings.concurrency = self.settings.concurrency.clamp(1, 8);
-            self.settings.retry_count = self.settings.retry_count.min(10);
-            self.settings.speed_limit_mbps = self.settings.speed_limit_mbps.min(100);
-            self.jobs.concurrency.store(self.settings.concurrency.max(1), Ordering::SeqCst);
-            self.settings.dirty = false;
-            self.save_settings();
-            self.refresh_theme(ctx);
-            self.settings_backup = self.settings.clone();
-            self.toast("更改已应用", ToastKind::Ok);
-            self.next_auto_sync = None;
-            if !auto_was && self.settings.auto_check_update {
-                self.next_auto_check = Some(Instant::now() + Duration::from_millis(400));
-            }
-        } else if cancel_requested {
-            self.settings = self.settings_backup.clone();
-            self.refresh_theme(ctx);
-            self.settings_open = false;
+        if self.settings.dirty || self.cfg_auto_sync_at.is_some() {
+            // egui 无交互时会休眠，主动请求重绘保证防抖定时到点即触发
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
 
@@ -7789,8 +7985,11 @@ impl App {
                 }
             });
             ui.add_space(4.0);
+            if let Err(e) = util::validate_download_root(&self.settings.download_dir) {
+                ui.label(reg(format!("路径暂不可用：{}（修正后自动保存生效）", e), 11.5, pal.warn));
+            }
             ui.label(reg(
-                "所有安装包、Komi 资产与云析文件都会保存到该目录下的 SoftwareHub 文件夹；更改后点「应用」或「保存」生效。",
+                "所有安装包、Komi 资产与云析文件都会保存到该目录下的 SoftwareHub 文件夹；修改后自动保存并生效。",
                 11.5,
                 pal.muted,
             ));
@@ -7860,7 +8059,7 @@ impl App {
                 ui,
                 pal,
                 "剪贴板分享链接检测",
-                "主窗口不在前台时检测剪贴板，发现网盘 / GitHub 分享链接在右下角弹窗提示，点「打开」自动解析",
+                "仅识别刚复制（1 分钟内）的网盘 / GitHub 链接；主窗口不在前台时在右下角弹窗提示，点「打开」自动解析",
                 |ui| toggle_switch(ui, pal, &mut self.settings.clipboard_detect),
             ) {
                 self.settings.dirty = true;
@@ -8015,8 +8214,8 @@ impl App {
             if setting_row(
                 ui,
                 pal,
-                "自动翻译 Komi 简介、RELEASE 与 README",
-                "打开 Komi 仓库详情时，自动把英文简介、最新 Release 说明与 README 译为中文；关闭后也可在详情页点按钮手动翻译",
+                "自动翻译 Komi 简介",
+                "仅自动翻译卡片与详情页的简介；Release 与 README 需在详情页手动点击翻译",
                 |ui| toggle_switch(ui, pal, &mut self.settings.auto_translate_komi),
             ) {
                 self.settings.dirty = true;
@@ -8077,138 +8276,141 @@ impl App {
         });
     }
 
-    // ---------- 设置 · 页签：更新与项目 ----------
+    // ---------- 设置 · 页签：应用更新 ----------
+    fn demo_self_update_info() -> selfupdate::ReleaseInfo {
+        selfupdate::ReleaseInfo {
+            tag: "v9.9.9".into(),
+            version: "9.9.9".into(),
+            name: "藏器 v9.9.9".into(),
+            body: "### 更新内容\n- 发现新版本提示支持点击直达更新页\n- 精简更新页排版与说明文案\n- 手动检查与自动检查统一在更新页展示结果".into(),
+            html_url: selfupdate::releases_page_url(),
+            published_at: "2026-12-31 10:00:00".into(),
+            assets: vec![selfupdate::Asset {
+                name: "Armory-Setup-9.9.9.exe".into(),
+                url: "https://example.invalid/setup.exe".into(),
+                size: 6_800_000,
+            }],
+            source: "演示数据".into(),
+        }
+    }
+
     fn settings_tab_repo(&mut self, ctx: &egui::Context, ui: &mut Ui, pal: &Palette) {
-        section_title(ui, pal, "藏器版本与更新");
+        section_title(ui, pal, "应用更新");
+        let checking = matches!(self.update_state, UpdateState::Checking);
+        let newer_pkg: Option<(String, String, String)> = self.update_state.newer().and_then(|info| {
+            selfupdate::pick_asset(&info.assets).map(|a| (a.url.clone(), a.name.clone(), info.version.clone()))
+        });
+        let mut download_self: Option<(String, String, String)> = None;
+        let mut manual_check = false;
+
         settings_card(ui, pal, |ui| {
             ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(bold("藏器", 16.0, pal.text));
-                        pill(ui, &format!("v{}", VERSION), pal.accent_bg, pal.accent);
-                    });
-                    let link = ui
-                        .add(egui::Label::new(mono(selfupdate::REPO_URL, 12.0, pal.accent)).sense(Sense::click()))
-                        .on_hover_text("点击在浏览器打开项目仓库");
-                    if link.clicked() {
-                        util::open_url(selfupdate::REPO_URL);
+                ui.horizontal(|ui| {
+                    ui.label(bold(format!("当前版本 v{}", VERSION), 14.5, pal.text));
+                    if checking {
+                        ui.add_space(6.0);
+                        ui.label(reg("检查中…", 12.0, pal.muted));
                     }
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if let Some(info) = self.update_state.newer() {
-                        if button_w(ui, pal, &format!("查看新版 v{}", info.version), Btn::Warn, 112.0).clicked() {
-                            self.update_open = true;
-                        }
+                    if button_w(ui, pal, "发布页 ↗", Btn::Ghost, 84.0).clicked() {
+                        util::open_url(&selfupdate::releases_page_url());
                     }
-                    let checking = matches!(self.update_state, UpdateState::Checking);
-                    let label = if checking { "正在检查…" } else { "检查新版" };
-                    if button_w(ui, pal, label, Btn::Primary, 96.0).clicked() && !checking {
-                        self.start_update_check(ctx);
+                    ui.add_enabled_ui(!checking, |ui| {
+                        let lbl = if checking { "检查中…" } else { "检查更新" };
+                        if button_w(ui, pal, lbl, Btn::Soft, 88.0).clicked() && !checking {
+                            manual_check = true;
+                        }
+                    });
+                    if newer_pkg.is_some() {
+                        if button_w(ui, pal, "下载并安装", Btn::Primary, 104.0).clicked() {
+                            download_self = newer_pkg.clone();
+                        }
                     }
                 });
             });
-            ui.add_space(2.0);
-            if button_w(ui, pal, "打开发布页 ↗", Btn::Ghost, 98.0).clicked() {
-                util::open_url(&selfupdate::releases_page_url());
-            }
+
+            let mut has_status = false;
             match &self.update_state {
                 UpdateState::Idle => {}
-                UpdateState::Checking => {
-                    pill(ui, "检查中", pal.sky_bg, pal.sky);
-                }
+                UpdateState::Checking => {}
                 UpdateState::Done(Ok(info)) => {
-                    egui::Frame::new()
-                        .fill(pal.panel_hover)
-                        .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::same(10))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                if selfupdate::is_newer(&info.version, VERSION) {
-                                    pill(ui, "发现新版本", pal.warn_bg, pal.warn);
-                                    ui.label(bold(format!("v{}（当前 v{}）", info.version, VERSION), 12.5, pal.text));
-                                } else {
-                                    pill(ui, "已是最新", pal.ok_bg, pal.ok);
-                                    ui.label(reg(format!("远端最新 {} · 当前 v{}", info.tag, VERSION), 12.5, pal.text2));
-                                }
-                            });
-                            if !info.published_at.is_empty() {
-                                ui.label(reg(
-                                    format!("发布于 {}", info.published_at.replace('T', " ").trim_end_matches('Z')),
-                                    11.5,
-                                    pal.muted,
-                                ));
-                            }
-                            // 有新版本时：直接展示该版本的更新内容（Markdown 轻量渲染，可滚动）
-                            if selfupdate::is_newer(&info.version, VERSION) {
-                                let notes = release_notes_of(&info.body);
-                                ui.add_space(4.0);
-                                if notes.trim().is_empty() {
-                                    ui.label(reg("该版本暂无更新说明，可点右上角「查看新版」打开发布页。", 11.5, pal.muted));
-                                } else {
-                                    ui.label(bold("更新内容", 12.5, pal.text));
-                                    let shown = md_preview(&notes);
-                                    ScrollArea::vertical()
-                                        .id_salt("settings_update_notes")
-                                        .max_height(150.0)
-                                        .show(ui, |ui| {
-                                            ui.add(egui::Label::new(reg(shown, 12.0, pal.text2)).wrap());
-                                        });
-                                }
-                            }
+                    has_status = true;
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(8.0);
+                    if selfupdate::is_newer(&info.version, VERSION) {
+                        ui.horizontal(|ui| {
+                            pill(ui, "发现新版本", pal.warn_bg, pal.warn);
+                            ui.label(bold(format!("v{}", info.version), 14.0, pal.text));
                         });
+                        if newer_pkg.is_none() {
+                            ui.label(reg("该版本暂无安装包，可点右上角「发布页」查看。", 11.5, pal.muted));
+                        }
+                        let notes = release_notes_of(&info.body);
+                        ui.add_space(6.0);
+                        if notes.trim().is_empty() {
+                            ui.label(reg("暂无更新说明", 11.5, pal.muted));
+                        } else {
+                            let shown = md_preview(&notes);
+                            ScrollArea::vertical()
+                                .id_salt("settings_update_notes")
+                                .max_height(190.0)
+                                .show(ui, |ui| {
+                                    ui.add(egui::Label::new(reg(shown, 12.0, pal.text2)).wrap());
+                                });
+                        }
+                    } else {
+                        ui.horizontal(|ui| {
+                            pill(ui, "已是最新", pal.ok_bg, pal.ok);
+                            ui.label(reg(format!("当前 v{} 已是最新版本", VERSION), 12.0, pal.text2));
+                        });
+                    }
                 }
                 UpdateState::Done(Err(e)) if e.contains("尚无") => {
+                    has_status = true;
+                    ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         pill(ui, "已是最新", pal.ok_bg, pal.ok);
-                        ui.label(reg(format!("{}，当前 v{} 即最新版本", e, VERSION), 12.0, pal.text2));
+                        ui.label(reg(format!("当前 v{} 已是最新版本", VERSION), 12.0, pal.text2));
                     });
                 }
                 UpdateState::Done(Err(e)) => {
-                    egui::Frame::new()
-                        .fill(pal.danger_bg)
-                        .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::same(10))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.label(reg(format!("检查失败：{}", e), 11.5, pal.danger));
-                        });
+                    has_status = true;
+                    ui.add_space(10.0);
+                    ui.label(reg(format!("检查失败：{}", e), 12.0, pal.danger));
                 }
             }
-        });
+            let _ = has_status;
 
-        settings_card(ui, pal, |ui| {
+            ui.add_space(8.0);
+            ui.separator();
             if setting_row(
                 ui,
                 pal,
-                "自动检测更新",
-                "启动约 2 秒后在后台检查 Gitee Release，之后每 6 小时检查一次；发现新版本时左下角「设置」按钮会变琥珀色并显示新版号（只提示，不会自动下载或安装）",
+                "自动检查更新",
+                "启动时及每 6 小时检查，仅提示不下载",
                 |ui| toggle_switch(ui, pal, &mut self.settings.auto_check_update),
             ) {
                 self.settings.dirty = true;
             }
         });
 
-        section_title(ui, pal, "Gitee 访问（进阶）");
         settings_card(ui, pal, |ui| {
             let has = !self.settings.gitee_token.trim().is_empty();
             egui::CollapsingHeader::new(reg(
-                format!("高级 · Gitee 私人令牌（{}）", if has { "已填写" } else { "可选，未填写" }),
+                format!("Gitee 令牌（可选 · {}）", if has { "已填写" } else { "未填写" }),
                 12.5,
                 pal.text2,
             ))
             .id_salt("token_collapse")
-            .default_open(has)
+            .default_open(false)
             .show(ui, |ui| {
-                ui.label(reg(
-                    "可选。用于提高 Gitee API 的调用配额（检查新版、读取 Release 说明）；不填也能正常检查更新。",
-                    11.5,
-                    pal.muted,
-                ));
+                ui.label(reg("提高接口限额，不填也可正常检查更新", 11.5, pal.muted));
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut self.settings.gitee_token)
                         .password(true)
-                        .hint_text(hint("gitee.com → 设置 → 安全设置 → 私人令牌", &pal))
+                        .hint_text(hint("输入 Gitee 私人令牌", &pal))
                         .desired_width(f32::INFINITY),
                 );
                 if r.changed() {
@@ -8216,8 +8418,16 @@ impl App {
                 }
             });
         });
-    }
 
+        if manual_check {
+            self.start_update_check(ctx);
+        }
+        if let Some((url, name, ver)) = download_self {
+            self.submit_url_download(&url, &name, &ver);
+            self.settings_open = false;
+            self.jobs_open = true;
+        }
+    }
     // ---------- 设置 · 页签：本机扫描 ----------
     fn settings_tab_rescan(&mut self, ui: &mut Ui, pal: &Palette) {
         section_title(ui, pal, "本机扫描与自动发现");
@@ -8471,7 +8681,7 @@ impl App {
                 ui,
                 pal,
                 "自动同步",
-                "启动后自动同步一次，之后每 10 分钟增量检查",
+                "启动后自动同步一次，修改同步配置后也会自动同步，之后每 10 分钟增量检查",
                 |ui| toggle_switch(ui, pal, &mut self.settings.sync_auto),
             ) {
                 self.settings.dirty = true;
@@ -8590,28 +8800,14 @@ impl App {
                 pill(ui, &format!("v{}", info.version), pal.accent_bg, pal.accent);
             });
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label(reg(format!("当前版本 v{}", VERSION), 12.5, pal.muted));
-                ui.label(reg("→", 12.5, pal.muted));
-                ui.label(bold(format!("v{}", info.version), 12.5, pal.text));
-                if !info.published_at.is_empty() {
-                    ui.label(reg(format!("· 发布于 {}", info.published_at.replace('T', " ").trim_end_matches('Z')), 12.0, pal.muted));
-                }
-                ui.label(reg(format!("· 来源：{}", info.source), 12.0, pal.muted));
-            });
-            if !info.name.is_empty() && info.name != info.tag && info.name != format!("v{}", info.version) {
-                ui.add_space(2.0);
-                ui.label(reg(info.name.clone(), 13.0, pal.text2));
-            }
-            ui.add_space(8.0);
+            ui.label(reg(format!("v{} → v{}", VERSION, info.version), 12.5, pal.muted));
+            ui.add_space(10.0);
             let notes = release_notes_of(&info.body);
             if notes.trim().is_empty() {
-                ui.label(reg("该版本没有填写更新说明，可打开发布页查看详情。", 12.5, pal.muted));
+                ui.label(reg("暂无更新说明", 12.0, pal.muted));
             } else {
-                ui.horizontal(|ui| {
-                    ui.label(bold("更新内容", 13.0, pal.text));
-                    ui.label(reg(format!("v{} 更新说明", info.version), 11.5, pal.muted));
-                });
+                ui.label(bold("更新内容", 12.5, pal.text));
+                ui.add_space(4.0);
                 egui::Frame::new()
                     .fill(pal.panel_hover)
                     .corner_radius(CornerRadius::same(6))
@@ -8634,34 +8830,18 @@ impl App {
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
-                                pill(ui, "推荐 · 安装向导", pal.accent, pal.accent_text);
-                                ui.label(mono(a.name.clone(), 12.5, pal.text));
+                                ui.label(bold("安装向导", 12.0, pal.accent));
+                                ui.label(mono(a.name.clone(), 12.0, pal.text));
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if a.size > 0 {
                                         ui.label(reg(util::fmt_bytes(a.size), 11.5, pal.muted));
                                     }
                                 });
                             });
-                            ui.label(reg(
-                                "Setup 安装向导：可自选安装目录，可选择创建桌面快捷方式、开机自启动，完成后可选择立即打开。",
-                                11.5,
-                                pal.muted,
-                            ));
                         });
                 }
                 None => {
-                    egui::Frame::new()
-                        .fill(pal.warn_bg)
-                        .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::same(10))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.label(reg(
-                                "该版本还没有上传安装包资产（只有版本标签 / Release 说明），请点「打开发布页」在浏览器中查看。",
-                                12.0,
-                                pal.warn,
-                            ));
-                        });
+                    ui.label(reg("该版本暂无安装包，可打开发布页查看。", 12.0, pal.warn));
                 }
             }
             ui.add_space(10.0);
@@ -8818,7 +8998,7 @@ impl App {
         let mut do_copy: Option<(String, String)> = None;
         let cur_plat = komi::current_platform();
 
-        // 设置里开启「自动翻译」后：自动翻译简介与 README（幂等；缓存命中优先回填，暂停/已失败会跳过）
+        // 设置里开启「自动翻译」后：只自动翻译简介（README 与 Release 均只由用户点翻译按钮触发）
         if self.settings.auto_translate_komi {
             if !self.komi_file.translations.contains_key(&repo.full_name) {
                 let d = repo.description.clone();
@@ -8830,11 +9010,6 @@ impl App {
                         self.komi_queue_translate(&repo.full_name, &d, true);
                     }
                 }
-            }
-            if let Some(Ok(md)) = &self.komi_readme {
-                let md = md.clone();
-                // 函数内部先查文本缓存（暂停期间命中也能直接出译文），再判断是否暂停
-                self.komi_translate_readme(ctx, &repo.full_name, &md, true);
             }
         }
 
@@ -9140,14 +9315,7 @@ impl App {
                 });
                 if has_rel_body {
                     ui.add_space(4.0);
-                    // 设置里开启「自动翻译」后：自动翻译 Release 说明（幂等；函数内部先查文本缓存，再判断是否暂停 / 已失败）
-                    if self.settings.auto_translate_komi
-                        && !rel_has_tr
-                        && !rel_busy
-                        && !self.komi_rel_tr_failed.contains(&rel_key)
-                    {
-                        self.komi_translate_release(ctx, &rel_key, &rel.body, true);
-                    }
+                    // Release 说明不自动翻译（「自动翻译」仅作用于简介），由用户点翻译按钮手动触发
                     let rel_text = if rel_showing_tr {
                         self.komi_file
                             .release_translations
@@ -11630,7 +11798,7 @@ impl App {
         if self.toasts.is_empty() {
             return;
         }
-        let life_ms = TOAST_LIFE_MS as f32;
+        let mut life_ms_max = TOAST_LIFE_MS as f32;
         const FADE_IN_MS: f32 = 160.0;
         const FADE_OUT_MS: f32 = 320.0;
         let pal = self.pal.clone();
@@ -11641,17 +11809,20 @@ impl App {
         let dot_d = 7.0f32;
         let dot_gap = 9.0f32;
         let mut repaint_fast = false;
+        let mut clicked_update_toast = false;
 
         egui::Area::new(egui::Id::new("toasts"))
             .order(egui::Order::Foreground)
             .anchor(Align2::CENTER_BOTTOM, [0.0, -24.0])
-            .interactable(false)
+            .interactable(true)
             .show(ctx, |ui| {
                 ui.set_max_width(max_w);
                 ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.y = 8.0;
                     // 最新的提示排在最下方，旧的向上叠
                     for t in self.toasts.iter().rev() {
+                        let life_ms = t.life_ms as f32;
+                        life_ms_max = life_ms_max.max(life_ms);
                         let age_ms = t.born.elapsed().as_secs_f32() * 1000.0;
                         let a_in = (age_ms / FADE_IN_MS).clamp(0.0, 1.0);
                         let a_out = ((life_ms - age_ms) / FADE_OUT_MS).clamp(0.0, 1.0);
@@ -11659,7 +11830,7 @@ impl App {
                         if alpha <= 0.0 {
                             continue;
                         }
-                        if alpha < 1.0 {
+                        if alpha < 1.0 || t.goto_repo {
                             repaint_fast = true;
                         }
                         let (dot, shadow_a) = match t.kind {
@@ -11673,7 +11844,18 @@ impl App {
                         let galley = ui.fonts(|f| f.layout(t.text.clone(), font, pal.text, text_max));
                         let w = (galley.size().x + dot_d + dot_gap + pad_x * 2.0).min(max_w).ceil();
                         let h = (galley.size().y.max(dot_d) + pad_y * 2.0).ceil();
-                        let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h), Sense::hover());
+                        let (rect, resp) = if t.goto_repo {
+                            let r = ui.allocate_exact_size(egui::vec2(w, h), Sense::click());
+                            (r.0, Some(r.1.on_hover_cursor(egui::CursorIcon::PointingHand)))
+                        } else {
+                            let r = ui.allocate_exact_size(egui::vec2(w, h), Sense::hover());
+                            (r.0, None)
+                        };
+                        if let Some(r) = &resp {
+                            if r.clicked() {
+                                clicked_update_toast = true;
+                            }
+                        }
                         // 入场时从下方 6px 上浮到位
                         let rect = rect.translate(egui::vec2(0.0, (1.0 - a_in) * 6.0));
                         let mut p = ui.painter().clone();
@@ -11685,11 +11867,16 @@ impl App {
                             color: Color32::from_black_alpha(shadow_a),
                         };
                         p.add(shadow.as_shape(rect, 10));
+                        let stroke = if t.goto_repo {
+                            Stroke::new(1.5, pal.warn)
+                        } else {
+                            Stroke::new(1.0, pal.border_strong)
+                        };
                         p.rect(
                             rect,
                             CornerRadius::same(10),
                             pal.panel,
-                            Stroke::new(1.0, pal.border_strong),
+                            stroke,
                             egui::StrokeKind::Inside,
                         );
                         let cy = rect.center().y;
@@ -11699,6 +11886,13 @@ impl App {
                     }
                 });
             });
+        let _ = life_ms_max;
+        if clicked_update_toast {
+            self.toasts.retain(|t| !t.goto_repo);
+            self.settings_backup = self.settings.clone();
+            self.settings_open = true;
+            self.settings_tab = SettingsTab::Repo;
+        }
         if repaint_fast {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
@@ -13367,11 +13561,8 @@ impl eframe::App for App {
             match &res {
                 Ok(info) => {
                     if selfupdate::is_newer(&info.version, VERSION) {
-                        // 自动检查发现新版：只提示（toast + 设置按钮角标），不打断当前操作弹窗
-                        self.toast(format!("发现新版本 v{}（当前 v{}）", info.version, VERSION), ToastKind::Ok);
-                        if !was_auto {
-                            self.update_open = true;
-                        }
+                        // 发现新版：可点击提示直达「应用更新」页签，不打断当前操作弹窗；手动检查结果直接显示在该页内
+                        self.push_update_toast(format!("发现新版本 v{} · 点击前往更新", info.version));
                     } else if !was_auto {
                         self.toast(format!("已是最新版本 v{}（远端最新 {}）", VERSION, info.tag), ToastKind::Info);
                     }
@@ -13452,6 +13643,18 @@ impl eframe::App for App {
             }
         } else {
             self.next_auto_sync = None;
+            self.cfg_auto_sync_at = None;
+        }
+        // 同步配置保存/应用后的防抖自动同步：8 秒到点且没有未保存编辑时执行（设置窗口开着也可执行）
+        if let Some(t) = self.cfg_auto_sync_at {
+            if Instant::now() >= t {
+                self.cfg_auto_sync_at = None;
+                let cfg = sync::SyncConfig::from_settings(&self.settings);
+                if self.settings.sync_auto && !self.settings.dirty && !self.sync_busy && cfg.is_configured() {
+                    self.next_auto_sync = Some(Instant::now() + Duration::from_secs(AUTO_SYNC_SECS));
+                    self.start_sync(ctx);
+                }
+            }
         }
         // 3.55) Komi Store 卡片图标（GitHub 头像）下载结果
         while let Ok((owner, res)) = self.komi_icon_rx.try_recv() {
@@ -13657,6 +13860,15 @@ impl eframe::App for App {
                 KomiRes::StarStatus { full_name, res } => {
                     if let Ok(b) = res {
                         self.komi_starred.insert(full_name, b);
+                    }
+                }
+                KomiRes::RepoMeta { full_name, res } => {
+                    if let Ok(info) = res {
+                        if let Some((cur, _)) = &mut self.komi_detail {
+                            if cur.full_name.eq_ignore_ascii_case(&full_name) {
+                                *cur = info;
+                            }
+                        }
                     }
                 }
                 KomiRes::Star { full_name, res } => {
@@ -14158,13 +14370,14 @@ impl eframe::App for App {
         };
         for evt in events {
             let id = evt.id;
-            let (title, status, upload_target) = {
+            let (title, status, upload_target, is_download) = {
                 let l = self.jobs.list.lock().unwrap();
                 match l.iter().find(|j| j.id == id) {
                     Some(j) => (
                         j.title.clone(),
                         j.status(),
                         if j.is_upload() { j.upload_target() } else { None },
+                        j.is_download(),
                     ),
                     None => continue,
                 }
@@ -14174,9 +14387,12 @@ impl eframe::App for App {
                     self.uninstall_fallback.remove(&id);
                     if let Some((p, dir)) = upload_target.clone() {
                         // 网盘上传完成：刷新当前所在的目标目录（并安排一次延迟补刷，网盘列表有短暂缓存）
-                        self.toast(format!("上传完成：{}", title.trim_start_matches("上传 ")), ToastKind::Ok);
+                        self.toast_visible(format!("上传完成：{}", title.trim_start_matches("上传 ")), ToastKind::Ok);
                         self.yunx_refresh_dir_if(ctx, p, &dir);
                         self.drive_upload_refresh_at = Some((Instant::now() + Duration::from_millis(2200), p, dir));
+                    } else if is_download {
+                        // 下载完成：明确提示（不受 Ok 静默过滤影响）
+                        self.toast_visible(format!("下载完成：{}", Self::download_done_name(&title)), ToastKind::Ok);
                     } else {
                         self.toast(format!("完成：{}", title), ToastKind::Ok);
                     }
@@ -14225,7 +14441,7 @@ impl eframe::App for App {
             self.jobs.persist();
         }
         // 5) 清理过期 toast
-        self.toasts.retain(|t| t.born.elapsed() < Duration::from_millis(TOAST_LIFE_MS));
+        self.toasts.retain(|t| t.born.elapsed() < Duration::from_millis(t.life_ms));
 
         // 5.5) 网盘拖入上传：仅当停在内嵌「云盘」页的个人网盘视图时接收拖入文件
         let in_drive_page = self.view == View::Yunx && self.yunx_tab == 1 && matches!(self.yunx_state, YunxUi::Drive(_));

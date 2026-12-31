@@ -17,6 +17,11 @@ mod win {
         fn CloseClipboard() -> i32;
         fn GetClipboardData(format: u32) -> HANDLE;
         fn IsClipboardFormatAvailable(format: u32) -> i32;
+        fn GetClipboardSequenceNumber() -> u32;
+    }
+
+    pub fn sequence_number() -> u32 {
+        unsafe { GetClipboardSequenceNumber() }
     }
 
     #[link(name = "kernel32")]
@@ -77,6 +82,71 @@ pub fn read_text() -> String {
     }
     #[cfg(not(windows))]
     {
+        String::new()
+    }
+}
+
+/// Windows 剪贴板序列号：每次剪贴板内容被写入都会递增（含重复复制同一段文本），无需打开剪贴板即可读取
+pub fn sequence_number() -> u32 {
+    #[cfg(windows)]
+    {
+        win::sequence_number()
+    }
+    #[cfg(not(windows))]
+    {
+        0
+    }
+}
+
+struct ClipSeqTrack {
+    base_seq: u32,
+    last_seq: u32,
+    changed_at: std::time::Instant,
+}
+
+static SEQ_TRACK: std::sync::OnceLock<std::sync::Arc<Mutex<ClipSeqTrack>>> = std::sync::OnceLock::new();
+
+/// 启动独立的剪贴板序列号追踪线程：每 500ms 记录一次真实复制发生时刻（Instant），
+/// 不依赖 egui 界面重绘——窗口最小化、停在其他页签或主窗口空闲时，复制时间依然准确。
+fn ensure_seq_tracker() -> std::sync::Arc<Mutex<ClipSeqTrack>> {
+    SEQ_TRACK
+        .get_or_init(|| {
+            let init_seq = sequence_number();
+            let shared = std::sync::Arc::new(Mutex::new(ClipSeqTrack {
+                base_seq: init_seq,
+                last_seq: init_seq,
+                changed_at: std::time::Instant::now(),
+            }));
+            let t = shared.clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                let seq = sequence_number();
+                if let Ok(mut st) = t.lock() {
+                    if seq != st.last_seq {
+                        st.last_seq = seq;
+                        st.changed_at = std::time::Instant::now();
+                    }
+                }
+            });
+            shared
+        })
+        .clone()
+}
+
+/// 仅返回「本进程启动后新复制且距今不超过 max_age_ms」的剪贴板文本；启动前已有的旧剪贴板一律视为不新鲜
+pub fn fresh_clipboard_text(max_age_ms: u64) -> String {
+    let shared = ensure_seq_tracker();
+    let seq_now = sequence_number();
+    let Ok(st) = shared.lock() else {
+        return String::new();
+    };
+    if st.last_seq != st.base_seq
+        && st.last_seq == seq_now
+        && st.changed_at.elapsed() <= std::time::Duration::from_millis(max_age_ms)
+    {
+        drop(st);
+        read_text()
+    } else {
         String::new()
     }
 }
@@ -1011,23 +1081,27 @@ pub fn ignored_text() -> String {
 /// 启动后台剪贴板检测线程（与 YunX 的 ClipboardLinkDetector 一致：独立于主窗口是否最小化到托盘，
 /// 每 1 秒读取一次剪贴板；主窗口不在前台且发现网盘 / GitHub 分享链接 → 弹右下角提示浮窗）。
 pub fn monitor_start() {
+    // 同步确保序列号追踪线程在应用启动时即开始记录基线序列号
+    let _ = ensure_seq_tracker();
     if MONITOR_STARTED.swap(true, Ordering::AcqRel) {
         return;
     }
     std::thread::spawn(|| {
-        // 以启动时的剪贴板为基线，启动前已有的旧链接不会弹窗
-        let mut last = read_text();
+        // 以启动时的剪贴板序列号为基线：启动前已复制的旧链接一律不弹；此后每次真实剪贴板写入（序列号递增）才检查，
+        // 1 秒轮询间隔意味着命中时必然是刚复制 1 秒内的内容；同时比文本比较更准（重复复制同一链接也会弹）。
+        let mut last_seq = crate::clipboard::sequence_number();
         loop {
             std::thread::sleep(std::time::Duration::from_millis(1000));
-            let text = read_text();
-            if text == last {
+            let seq = crate::clipboard::sequence_number();
+            if seq == last_seq {
                 continue;
             }
-            last = text;
+            last_seq = seq;
             if !MONITOR_ENABLED.load(Ordering::Acquire) {
                 continue;
             }
-            let trimmed = last.trim();
+            let text = read_text();
+            let trimmed = text.trim();
             if trimmed.is_empty() {
                 continue;
             }

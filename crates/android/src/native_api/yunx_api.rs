@@ -322,6 +322,7 @@ pub fn handle(svc: &Arc<Service>, action: &str, a: &Value) -> Option<Result<Valu
             | "drive.move_dirs"
             | "drive.preview"
             | "drive.upload_pick_start"
+            | "drive.upload_paths"
             | "drive.upload_cancel"
             | "files.pick_open"
             | "files.pick_wait"
@@ -618,6 +619,18 @@ pub fn handle(svc: &Arc<Service>, action: &str, a: &Value) -> Option<Result<Valu
             let dir_id = arg_s(a, "dir_id").to_string();
             drive_upload_picked(&svc, &pkey, &dir_id)
         }
+        "drive.upload_paths" => {
+            let pkey = arg_s(a, "platform").to_string();
+            let dir_id = arg_s(a, "dir_id").to_string();
+            let paths: Vec<String> = a.get("paths").and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                .unwrap_or_default();
+            if paths.is_empty() {
+                Err("没有要上传的文件".into())
+            } else {
+                queue_drive_uploads(&svc, &pkey, &dir_id, paths)
+            }
+        }
         "drive.upload_cancel" => {
             if let Ok(g) = svc.upload_cancel.lock() {
                 g.store(true, Ordering::Relaxed);
@@ -860,92 +873,22 @@ fn drive_upload_picked(svc: &Arc<Service>, pkey: &str, dir_id: &str) -> Result<V
     }
     let paths = crate::pick_files_take()?;
     if paths.is_empty() {
-        if let Ok(mut u) = svc.upload.lock() {
-            *u = json!({"running": false, "tasks": [], "note": ""});
-        }
         return Ok(json!({"cancelled": true, "msg": "已取消选择文件"}));
     }
+    queue_drive_uploads(svc, pkey, dir_id, paths)
+}
 
-    let cancel = {
-        let flag = Arc::new(AtomicBool::new(false));
-        if let Ok(mut g) = svc.upload_cancel.lock() {
-            *g = Arc::clone(&flag);
-        }
-        flag
-    };
-
-    let items_meta: Vec<Value> = paths.iter().map(|p| {
-        let path = std::path::PathBuf::from(p);
-        let name = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "文件".into());
-        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        json!({"name": name, "size": size, "sent": 0, "status": "等待上传", "fraction": 0.0})
-    }).collect();
-    if let Ok(mut u) = svc.upload.lock() {
-        *u = json!({"running": true, "tasks": items_meta, "note": "准备上传…"});
+/// 上传统一走任务队列（进度与结果在「任务」里展示，目录列表不再挂内嵌上传卡）
+fn queue_drive_uploads(svc: &Arc<Service>, pkey: &str, dir_id: &str, paths: Vec<String>) -> Result<Value, String> {
+    let pl = drive::platform_of_key(pkey).ok_or_else(|| "未知网盘平台".to_string())?;
+    if !drive::supports_upload(pl) {
+        return Err(format!("{}暂不支持上传", pl.label()));
     }
-
-    let mut ok = 0usize;
-    let mut fail = 0usize;
-    let mut canceled_any = false;
-    for (i, p) in paths.iter().enumerate() {
-        if cancel.load(Ordering::Relaxed) {
-            canceled_any = true;
-            break;
-        }
-        let path = std::path::PathBuf::from(p);
-        let name = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-        let total = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        if let Ok(mut u) = svc.upload.lock() {
-            if let Some(item) = u.get_mut("tasks").and_then(|t| t.get_mut(i)) {
-                item["status"] = Value::String("上传中".into());
-            }
-        }
-        let mut last_emit = Instant::now() - Duration::from_millis(200);
-        let svc_c = Arc::clone(svc);
-        let cancel_c = Arc::clone(&cancel);
-        let res = drive::drive_upload(
-            pl,
-            dir_id,
-            &path,
-            &name,
-            &mut |sent| {
-                if last_emit.elapsed() >= Duration::from_millis(120) || (total > 0 && sent >= total) {
-                    last_emit = Instant::now();
-                    if let Ok(mut u) = svc_c.upload.lock() {
-                        if let Some(item) = u.get_mut("tasks").and_then(|t| t.get_mut(i)) {
-                            item["sent"] = json!(sent);
-                            item["fraction"] = json!(if total > 0 { (sent as f64 / total as f64).min(1.0) } else { 0.0 });
-                            item["status"] = Value::String(format!("{} / {}", super::format_size(sent), super::format_size(total)));
-                        }
-                    }
-                }
-            },
-            &|| cancel_c.load(Ordering::Relaxed),
-        );
-        if let Ok(mut u) = svc.upload.lock() {
-            if let Some(item) = u.get_mut("tasks").and_then(|t| t.get_mut(i)) {
-                item["status"] = Value::String(match &res {
-                    Ok(()) => "已完成".to_string(),
-                    Err(e) if e == drive::UPLOAD_CANCELED => "已取消".to_string(),
-                    Err(e) => format!("失败：{}", e),
-                });
-                if res.is_ok() {
-                    item["fraction"] = json!(1.0);
-                }
-            }
-        }
-        match &res {
-            Ok(()) => ok += 1,
-            Err(e) if e == drive::UPLOAD_CANCELED => {
-                canceled_any = true;
-            }
-            Err(_) => fail += 1,
-        }
+    if paths.is_empty() {
+        return Err("没有要上传的文件".into());
     }
-    let note = format!("上传完成：成功 {} · 失败 {}{}", ok, fail, if canceled_any { " · 部分已取消" } else { "" });
-    if let Ok(mut u) = svc.upload.lock() {
-        (*u)["running"] = Value::Bool(false);
-        (*u)["note"] = Value::String(note.clone());
-    }
-    Ok(json!({"ok": ok, "fail": fail, "cancelled": canceled_any, "msg": note}))
+    // 刷新登录态，确保多账号场景下切换到用户选中的目标账号
+    yunx::load_login();
+    let n = svc.tasks.add_uploads(pl, pl.label(), dir_id, paths)?;
+    Ok(json!({"count": n, "queued": true, "msg": format!("已加入任务队列上传 {} 个文件", n)}))
 }

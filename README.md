@@ -34,7 +34,7 @@
 **客户端形态**：
 
 - **Windows 桌面端**：**Rust + egui/eframe** 原生实现（单 exe），支持 **明 / 暗 / 跟随系统** 外观与 **简洁黑白（灰阶 + 琥珀提示）** 配色。
-- **Android 客户端**：原生 Android 界面 + 共享 Rust 核心（`minSdk 29` / `targetSdk 33`），与桌面端功能对齐；提供 `arm64-v8a` 真机包、`x86_64` 模拟器包与含双 ABI 的通用包。
+- **Android 客户端**：原生 Android 界面 + 共享 Rust 核心（`minSdk 28` / `targetSdk 33`，支持 Android 9 及以上），与桌面端功能对齐；提供 `arm64-v8a` 真机包、`x86_64` 模拟器包与含双 ABI 的通用包。
 
 > **源码仓库**：<https://gitee.com/luoronghui/soft-manager> （Gitee，已开源，`main` 分支）
 >

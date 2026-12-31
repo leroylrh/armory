@@ -86,6 +86,69 @@ public class KomiScreen extends Page {
     private final Map<String, String> cardTrans = new HashMap<>();
     private final Set<String> cardOrigSet = new HashSet<>();
     private final Set<String> cardTrBusy = new HashSet<>();
+    // 卡片简介动态翻译队列（和头像加载一样按可见卡片触发，只翻卡片简介，不翻 Release/README）
+    private final List<String[]> cardAutoQueue = new ArrayList<>();
+    private final Set<String> cardAutoFailed = new HashSet<>();
+    private int cardAutoInFlight = 0;
+
+    @Override
+    public void onShow() {
+        // 重绑可见卡片，让每张可见卡片按开关状态动态检查/触发简介翻译
+        if (adapter != null) adapter.notifyDataSetChanged();
+    }
+
+    private boolean cardAutoEnabled() {
+        JSONObject s = act.settingsCache != null ? act.settingsCache.optJSONObject("settings") : null;
+        return s != null && s.optBoolean("auto_translate_komi", false);
+    }
+
+    private boolean hasCardTrans(String full) {
+        String zh = cardTrans.get(full);
+        return zh != null && !zh.trim().isEmpty();
+    }
+
+    /** 每张可见卡片渲染时调用：开关开启且该卡片简介尚无译文、非中文时，按动态队列请求翻译 */
+    private void maybeAutoTranslateCardDesc(final JSONObject r) {
+        if (r == null || !cardAutoEnabled()) return;
+        final String full = Ui.s(r, "full_name");
+        final String desc = Ui.s(r, "description");
+        if (full.isEmpty() || desc.trim().isEmpty()) return;
+        if (hasCardTrans(full) || cardTrBusy.contains(full) || cardAutoFailed.contains(full)) return;
+        if (hasCjk(desc) || mostlyCjk(desc)) return;
+        for (String[] q : cardAutoQueue) { if (full.equals(q[0])) return; }
+        cardAutoQueue.add(new String[]{full, desc});
+        drainCardAutoQueue();
+    }
+
+    private void drainCardAutoQueue() {
+        while (cardAutoInFlight < 3 && !cardAutoQueue.isEmpty()) {
+            final String[] item = cardAutoQueue.remove(0);
+            final String full = item[0], desc = item[1];
+            if (!cardAutoEnabled() || hasCardTrans(full) || cardTrBusy.contains(full) || cardAutoFailed.contains(full)) continue;
+            cardTrBusy.add(full);
+            cardAutoInFlight++;
+            act.async("komi.translate", Ui.kv("kind", 0, "key", full, "text", desc, "auto", true), new MainActivity.Cb() {
+                @Override public void done(boolean ok, Object data, String err) {
+                    cardAutoInFlight = Math.max(0, cardAutoInFlight - 1);
+                    cardTrBusy.remove(full);
+                    if (ok) {
+                        JSONObject d = Ui.jo(data);
+                        String zh = d != null ? Ui.s(d, "zh") : "";
+                        if (zh.trim().length() > 0) {
+                            cardTrans.put(full, zh);
+                            cardOrigSet.remove(full);
+                        } else {
+                            cardAutoFailed.add(full);
+                        }
+                    } else {
+                        cardAutoFailed.add(full);
+                    }
+                    if (adapter != null) adapter.notifyDataSetChanged();
+                    drainCardAutoQueue();
+                }
+            });
+        }
+    }
 
     private void loadCardTranslations() {
         try {
@@ -720,6 +783,23 @@ public class KomiScreen extends Page {
         String url = (htmlUrl == null || htmlUrl.trim().isEmpty()) ? ("https://github.com/" + clean) : htmlUrl.trim();
         JSONObject pseudo = Ui.kv("full_name", clean, "name", name, "description", "", "html_url", url, "stars", 0);
         openRepo(pseudo);
+        // 外部跳入时补拉仓库真实简介 / 星数，填进详情概览卡，并让「自动翻译简介」拿到真实英文简介
+        act.async("komi.repo_info", Ui.kv("full_name", clean), new MainActivity.Cb() {
+            @Override public void done(boolean ok, Object data, String err) {
+                if (!ok || currentRepo == null || detailBox == null) return;
+                if (!clean.equals(Ui.s(currentRepo, "full_name"))) return;
+                JSONObject info = Ui.jo(data);
+                if (info == null) return;
+                String desc = Ui.s(info, "description");
+                if (!desc.isEmpty()) Ui.put(currentRepo, "description", desc);
+                Ui.put(currentRepo, "stars", info.optLong("stars", 0));
+                if (!Ui.s(info, "html_url").isEmpty()) Ui.put(currentRepo, "html_url", Ui.s(info, "html_url"));
+                if (detailData != null && detailBox.getVisibility() == View.VISIBLE) {
+                    renderDetailContentPreservingScroll();
+                    maybeAutoTranslate();
+                }
+            }
+        });
     }
     // ---------------- Detail ----------------
     private Button refreshDetailBtn;
@@ -987,16 +1067,12 @@ public class KomiScreen extends Page {
         JSONObject s = act.settingsCache != null ? act.settingsCache.optJSONObject("settings") : null;
         if (s == null || !s.optBoolean("auto_translate_komi", false)) return;
         String full = Ui.s(currentRepo, "full_name");
-        if (Ui.s(detailData, "desc_zh").isEmpty() && !hasCjk(Ui.s(currentRepo, "description"))) {
-            runTranslate(0, full, Ui.s(currentRepo, "description"), true);
+        String desc = Ui.s(currentRepo, "description");
+        if (desc.isEmpty()) desc = Ui.s(detailData, "description");
+        if (Ui.s(detailData, "desc_zh").isEmpty() && !desc.trim().isEmpty() && !hasCjk(desc)) {
+            runTranslate(0, full, desc, true);
         }
-        JSONObject rel = Ui.jo(detailData.opt("release"));
-        String relBody = rel != null ? Ui.s(rel, "body") : "";
-        String relKey = Ui.s(detailData, "release_tr_key", full);
-        if (Ui.s(detailData, "release_zh").isEmpty() && !hasCjk(relBody) && !relBody.isEmpty()) {
-            runTranslate(2, relKey, relBody, true);
-        }
-        // README 不自动后台翻译（长文分段耗时久会卡住按钮且失败静默），由用户点击「翻译 README」触发
+        // 「自动翻译」只自动翻译简介：Release 与 README 均不自动后台翻译，由用户点击对应「翻译」按钮手动触发
     }
 
     private void runTranslate(final int kind, final String key, final String text, final boolean auto) {
@@ -1323,10 +1399,7 @@ public class KomiScreen extends Page {
     private void downloadAsset(final JSONObject a, final boolean installAfter) {
         final String name = Ui.s(a, "name"), url = Ui.s(a, "url");
         if (url.isEmpty()) { act.toast("该资产缺少下载地址"); return; }
-        if (installAfter && !act.hasInstallPermission()) {
-            showInstallPermDialog("安装 APK 需要允许「藏器」安装应用。可去授权后再点安装，或选择「仅下载」把安装包保存到下载目录稍后手动安装。", a);
-            return;
-        }
+        // 车机上 canRequestPackageInstalls 常误报 false：不预拦下载，完成后直接唤起系统安装器，失败再引导授权
         final JSONObject args = Ui.kv("name", name, "url", url);
         if (installAfter && currentRepo != null) {
             JSONObject rel = detailData != null ? Ui.jo(detailData.opt("release")) : null;
@@ -1883,6 +1956,7 @@ public class KomiScreen extends Page {
         }
 
         private View buildCardView(final JSONObject r) {
+            maybeAutoTranslateCardDesc(r);
             LinearLayout wrap = new LinearLayout(act);
             wrap.setOrientation(LinearLayout.VERTICAL);
             wrap.setPadding(Ui.dp(2), 0, Ui.dp(2), 0);

@@ -148,7 +148,7 @@ public class FilePickerActivity extends Activity {
         super.onDestroy();
     }
 
-    private static String queryName(Activity a, Uri u) {
+    static String queryName(Activity a, Uri u) {
         Cursor c = null;
         try {
             c = a.getContentResolver().query(u, null, null, null, null);
@@ -168,7 +168,7 @@ public class FilePickerActivity extends Activity {
         return last == null ? "" : last;
     }
 
-    private static String sanitize(String name) {
+    static String sanitize(String name) {
         String s = name.replace('/', '_').replace('\\', '_').replace('\0', '_').trim();
         if (s.isEmpty() || s.equals(".") || s.equals("..")) {
             s = "file";
@@ -187,7 +187,7 @@ public class FilePickerActivity extends Activity {
         return s;
     }
 
-    private static File uniqueFile(File dir, String name) {
+    static File uniqueFile(File dir, String name) {
         File f = new File(dir, name);
         if (!f.exists()) {
             return f;
@@ -204,7 +204,7 @@ public class FilePickerActivity extends Activity {
         return f;
     }
 
-    private static void deleteRec(File f) {
+    static void deleteRec(File f) {
         if (f == null || !f.exists()) {
             return;
         }

@@ -1385,6 +1385,41 @@ pub fn official_latest_version(html: &str, local_ver: &str) -> Option<String> {
     };
 
     let ver_pat = r"(\d+\.\d+(?:\.\d+){0,2})";
+    // 0a) 原始 HTML 中 .apk 下载链接文件名里的版本号（很多官网只把版本写进下载文件名，不在正文）
+    if let Ok(href_apk_re) = regex::Regex::new(r#"(?i)href\s*=\s*["']([^"']+\.apk(?:\?[^"']*)?)["']"#) {
+        if let Ok(vre) = regex::Regex::new(ver_pat) {
+            for cap in href_apk_re.captures_iter(html) {
+                let href = cap.get(1).map(|m| m.as_str()).unwrap_or("");
+                let clean_href = href.split('?').next().unwrap_or(href);
+                let fname = clean_href.rsplit('/').next().unwrap_or(clean_href);
+                if let Some(vm) = vre.captures(fname).and_then(|c| c.get(1)) {
+                    let vstr = vm.as_str();
+                    let before = fname[..vm.start()].to_ascii_lowercase();
+                    if before.ends_with("android-") || before.ends_with("android_") || before.ends_with("sdk-") {
+                        continue;
+                    }
+                    let dots = vstr.matches('.').count();
+                    let first_num = vstr.split('.').next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+                    let w = if first_num == local_major && dots >= 1 {
+                        90
+                    } else if dots >= 2 {
+                        78
+                    } else {
+                        40
+                    };
+                    consider(vstr, w, &mut best);
+                }
+            }
+        }
+    }
+    // 0b) 页面 JSON 中的 "version":"x.y.z" 字段（部分 SPA 官网把版本号放在内联数据里）
+    if let Ok(jre) = regex::Regex::new(r#""version"\s*:\s*"[vV]?(\d+\.\d+(?:\.\d+){0,2})""#) {
+        for cap in jre.captures_iter(html) {
+            if let Some(m) = cap.get(1) {
+                consider(m.as_str(), 86, &mut best);
+            }
+        }
+    }
     // 1) 显式 version / 版本 关键词附近（含标题）
     if let Ok(re) = regex::Regex::new(&format!(r"(?i)(?:latest\s+version|current\s+version|version|ver\.?|版本号?|最新版本|最新版)\s*(?:is|为|是)?\s*[:：]?\s*[vV]?{}", ver_pat)) {
         for cap in re.captures_iter(&text) {
@@ -1932,6 +1967,14 @@ mod tests {
         // meta description 里的版本
         let html4 = r#"<html><head><meta name="description" content="Download App 1.2.7 now"></head><body></body></html>"#;
         assert_eq!(official_latest_version(html4, "1.2.5"), Some("1.2.7".to_string()));
+
+        // 正文无版本，仅下载按钮 href 文件名带版本
+        let html5 = r#"<html><body><h1>MyApp</h1><a href="https://cdn.example.com/dl/MyApp-4.2.1-arm64.apk">下载 APK</a></body></html>"#;
+        assert_eq!(official_latest_version(html5, "4.1.0"), Some("4.2.1".to_string()));
+
+        // 正文无版本，仅内联 JSON "version" 字段
+        let html6 = r#"<html><body><script>window.__DATA__={"appName":"MyApp","version":"5.0.2"};</script></body></html>"#;
+        assert_eq!(official_latest_version(html6, "5.0.0"), Some("5.0.2".to_string()));
     }
 
     #[test]

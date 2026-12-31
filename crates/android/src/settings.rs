@@ -831,8 +831,8 @@ impl SettingsUi {
             if setting_row(
                 ui,
                 pal,
-                "自动翻译 Komi 简介、RELEASE 与 README",
-                "打开 Komi 仓库详情时，自动把英文简介、最新 Release 说明与 README 译为中文",
+                "自动翻译 Komi 简介",
+                "仅自动翻译简介；Release 与 README 需在详情页手动点翻译",
                 |ui| toggle_switch(ui, pal, &mut self.settings.auto_translate_komi),
             ) {
                 self.settings.dirty = true;

@@ -446,6 +446,22 @@ pub struct KomiFile {
     pub translate_paused_until: u64,
 }
 
+/// 拉取单个 GitHub 仓库的基础信息（简介 / 星数 / 头像等），用于从本机软件跳入 Komi Store 详情时补全伪 Repo 简介
+pub fn repo_info(agent: &ureq::Agent, full_name: &str, token: &str) -> Result<Repo, String> {
+    let full = full_name.trim();
+    if full.is_empty() || !full.contains('/') {
+        return Err("仓库名格式不正确".into());
+    }
+    let url = format!("{}/repos/{}", API, full);
+    let resp = with_auth(agent.get(&url), token).call().map_err(|e| match e {
+        ureq::Error::Status(c, r) => status_msg(c, &r.into_string().unwrap_or_default()),
+        other => format!("网络请求失败: {}", other),
+    })?;
+    let body = resp.into_string().map_err(|e| format!("读取仓库信息失败: {}", e))?;
+    let raw: RawRepo = serde_json::from_str(&body).map_err(|e| format!("解析仓库信息失败: {}", e))?;
+    Ok(raw_repo_to_repo(raw))
+}
+
 /// 查询某仓库是否已被当前 GitHub 账号 Star（需令牌）：204 = 已 Star，404 = 未 Star
 pub fn star_status(agent: &ureq::Agent, full_name: &str, token: &str) -> Result<bool, String> {
     if token.trim().is_empty() {

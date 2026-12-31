@@ -43,7 +43,12 @@ public class MainActivity extends android.app.Activity {
     private Page[] pages = new Page[4];
     private int currentTab = 0;
     private boolean askedNotifPermThisSession = false;
+    private boolean askedLegacyStoragePermThisSession = false;
     private String lastHandledClipText = "";
+    private long lastHandledClipCopyMs = Long.MIN_VALUE;
+    private String clipObservedText = null;
+    private long clipObservedSinceMs = 0L;
+    private boolean clipObservedInit = false;
     private android.app.AlertDialog clipDialog = null;
     private final Runnable clipCheckRunnable = new Runnable() {
         @Override public void run() { runClipboardCheck(); }
@@ -55,6 +60,13 @@ public class MainActivity extends android.app.Activity {
     public int runningTasks = 0;
     public JSONObject settingsCache = null;
     public boolean bridgeReady = false;
+    // 藏器自身 Gitee 更新检查（启动时静默检查；发现新版只显示可点击的小胶囊，不发通知、不弹横幅）
+    public volatile String selfUpdateVer = "";
+    public volatile JSONObject selfUpdateInfo = null;
+    public volatile String selfUpdateErr = "";
+    public volatile boolean selfUpdateChecking = false;
+    private TextView selfUpdatePill = null;
+    private String selfUpdatePillFor = "";
     private JobsDialog jobsDialog = null;
     private long lastBackMs = 0;
     private final Runnable tickRunnable = new Runnable() {
@@ -90,6 +102,7 @@ public class MainActivity extends android.app.Activity {
             if (settingsCache != null) {
                 JSONObject s = settingsCache.optJSONObject("settings");
                 applyThemeColors(s != null ? s.optString("theme", "system") : "system");
+                BootReceiver.saveEnabled(this, s != null && s.optBoolean("auto_start", false));
             }
         }
 
@@ -136,7 +149,28 @@ public class MainActivity extends android.app.Activity {
             tabViews[i] = t;
         }
         rootColumn.addView(tabBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        setContentView(rootColumn);
+        FrameLayout rootFrame = new FrameLayout(this);
+        rootFrame.addView(rootColumn, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        selfUpdatePill = new TextView(this);
+        selfUpdatePill.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        selfUpdatePill.setTextColor(Ui.warnFg);
+        selfUpdatePill.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        selfUpdatePill.setSingleLine(true);
+        selfUpdatePill.setBackground(Ui.shapeStroke(Ui.warnBg, Ui.warnFg, 20));
+        selfUpdatePill.setPadding(Ui.dp(14), Ui.dp(9), Ui.dp(14), Ui.dp(9));
+        selfUpdatePill.setElevation(Ui.dp(6));
+        selfUpdatePill.setVisibility(View.GONE);
+        selfUpdatePill.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                selfUpdatePill.setVisibility(View.GONE);
+                openSettingsSection(3);
+            }
+        });
+        FrameLayout.LayoutParams pillLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.END);
+        pillLp.rightMargin = Ui.dp(12);
+        pillLp.bottomMargin = Ui.dp(66);
+        rootFrame.addView(selfUpdatePill, pillLp);
+        setContentView(rootFrame);
         applyWindowTheme();
 
         pages[0] = new LocalScreen(this);
@@ -175,10 +209,73 @@ public class MainActivity extends android.app.Activity {
                     @Override public void run() { showJobs(); }
                 }, 300);
             }
+            handleOpenUpdatesIntent(launch);
+            handleShareFilesIntent(launch);
+        } catch (Throwable ignored) {}
+        // 清理上一版本遗留的更新检查定时任务，彻底取消系统后台唤醒（只做应用内静默检查）
+        try {
+            android.app.job.JobScheduler js = (android.app.job.JobScheduler) getSystemService(JOB_SCHEDULER_SERVICE);
+            if (js != null) js.cancel(1013);
         } catch (Throwable ignored) {}
         if (!bridgeReady) {
             armoryShowToast("核心初始化失败：" + initErr);
+        } else {
+            boolean autoSelf = true;
+            if (settingsCache != null && settingsCache.optJSONObject("settings") != null) {
+                autoSelf = settingsCache.optJSONObject("settings").optBoolean("auto_check_update", true);
+            }
+            if (autoSelf) {
+                ui.postDelayed(new Runnable() {
+                    @Override public void run() { startSelfUpdateCheck(false); }
+                }, 2500);
+            }
         }
+    }
+
+    /** 检查藏器自身新版本（Gitee Release）：manual=false 为启动静默检查，检出新版弹可点击胶囊直达「设置 / 更新」。 */
+    public void startSelfUpdateCheck(final boolean manual) {
+        if (!bridgeReady || selfUpdateChecking) return;
+        selfUpdateChecking = true;
+        selfUpdateErr = "";
+        notifySelfUpdateStateChanged();
+        async("settings.check_update", Ui.kv(), new Cb() {
+            @Override public void done(boolean ok, Object data, String err) {
+                selfUpdateChecking = false;
+                JSONObject d = data instanceof JSONObject ? (JSONObject) data : null;
+                if (ok && d != null) {
+                    selfUpdateInfo = d;
+                    boolean newer = d.optBoolean("is_newer", false);
+                    String ver = d.optString("version", "");
+                    selfUpdateVer = newer ? ver : "";
+                    selfUpdateErr = "";
+                    if (!manual && newer) showSelfUpdatePill(ver);
+                    notifySelfUpdateStateChanged();
+                } else {
+                    selfUpdateInfo = null;
+                    selfUpdateErr = err != null && err.length() > 0 ? err : "网络请求失败";
+                    notifySelfUpdateStateChanged();
+                }
+            }
+        });
+    }
+
+    private void showSelfUpdatePill(final String ver) {
+        if (selfUpdatePill == null || ver == null || ver.length() == 0) return;
+        if (currentTab == 3 && pages[3] instanceof SettingsScreen && ((SettingsScreen) pages[3]).getSectionIdx() == 3) {
+            return; // 已经停在更新页时无需再叠提示
+        }
+        selfUpdatePillFor = ver;
+        selfUpdatePill.setText("发现新版本 v" + ver + "  ›");
+        selfUpdatePill.setVisibility(View.VISIBLE);
+        ui.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (ver.equals(selfUpdatePillFor) && selfUpdatePill != null) selfUpdatePill.setVisibility(View.GONE);
+            }
+        }, 20000);
+    }
+
+    private void notifySelfUpdateStateChanged() {
+        if (pages[3] instanceof SettingsScreen) ((SettingsScreen) pages[3]).onSelfUpdateStateChanged();
     }
 
     /** 冷启动按设置「默认主选项」进入指定主页；有分享文本时不抢占解析跳转。 */
@@ -488,6 +585,7 @@ public class MainActivity extends android.app.Activity {
         }
     }
     public void openSettingsSection(int idx) {
+        if (idx == 3 && selfUpdatePill != null) selfUpdatePill.setVisibility(View.GONE);
         switchTab(3);
         if (pages[3] instanceof SettingsScreen) ((SettingsScreen) pages[3]).openSectionByIndex(idx);
     }
@@ -523,6 +621,13 @@ public class MainActivity extends android.app.Activity {
                 askedNotifPermThisSession = true;
                 requestNotificationPermission();
             }
+            // Android 9 及以下保存到公共「下载」目录需要存储权限：有下载任务时申请一次
+            if (runningTasks > 0 && !LegacyDownloads.hasWritePermission(this)
+                    && !askedLegacyStoragePermThisSession && android.os.Build.VERSION.SDK_INT < 29
+                    && android.os.Build.VERSION.SDK_INT >= 23) {
+                askedLegacyStoragePermThisSession = true;
+                requestLegacyStoragePermission();
+            }
             String sh = t.optString("share_text", "");
             if (sh != null && sh.trim().length() > 0) {
                 switchTab(2);
@@ -555,6 +660,7 @@ public class MainActivity extends android.app.Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        appInForeground = true;
         ui.removeCallbacks(tickRunnable);
         ui.postDelayed(tickRunnable, 120);
         if (pages[currentTab] != null) pages[currentTab].onShow();
@@ -569,6 +675,7 @@ public class MainActivity extends android.app.Activity {
 
     @Override
     protected void onPause() {
+        appInForeground = false;
         super.onPause();
         ui.removeCallbacks(tickRunnable);
         ui.removeCallbacks(clipCheckRunnable);
@@ -593,7 +700,32 @@ public class MainActivity extends android.app.Activity {
             String clip = Ui.readClipboard(this);
             if (clip == null) return;
             clip = clip.trim();
-            if (clip.length() < 8 || clip.equals(lastHandledClipText)) return;
+            if (clip.length() < 8) return;
+
+            // 只识别「最近复制」的内容（1 分钟内）：
+            // 1) Android 13+ 原生 ClipDescription.getTimestamp() 直接给出本次复制时间（兼容 wall-clock / elapsedRealtime 两种时钟基准）；
+            // 2) 老系统拿不到原生时间时，以「App 启动后首次观察到剪贴板内容变化的时刻」为准，冷启动时剪贴板已有的旧内容不弹。
+            long nowWall = System.currentTimeMillis();
+            long nativeCopyWallMs = nativeClipCopyWallMs();
+            long freshRefMs;
+            if (nativeCopyWallMs > 0) {
+                freshRefMs = nativeCopyWallMs;
+                if (freshRefMs - nowWall > 15_000L) return; // 时间异常超前，忽略
+            } else {
+                if (!clipObservedInit) {
+                    clipObservedInit = true;
+                    clipObservedText = clip;
+                    clipObservedSinceMs = nowWall;
+                    return;
+                }
+                if (!clip.equals(clipObservedText)) {
+                    clipObservedText = clip;
+                    clipObservedSinceMs = nowWall;
+                }
+                freshRefMs = clipObservedSinceMs;
+            }
+            if (nowWall - freshRefMs > 60_000L) return;
+            if (clip.equals(lastHandledClipText) && freshRefMs == lastHandledClipCopyMs) return;
 
             JSONObject d = syncData("clipboard.detect", Ui.kv("text", clip));
             if (d == null || !d.optBoolean("supported", false)) return;
@@ -602,8 +734,9 @@ public class MainActivity extends android.app.Activity {
             String kind = d.optString("kind", "分享链接");
             if (url.isEmpty()) return;
 
-            // 先记下已处理，避免弹窗期间焦点切换重复弹同一内容
+            // 先记下已处理，避免弹窗期间焦点切换重复弹同一内容（重新复制同一链接会产生新的复制时间，可再次提示）
             lastHandledClipText = clip;
+            lastHandledClipCopyMs = freshRefMs;
             String msg = kind + "\n\n" + url + (pass.isEmpty() ? "" : "\n\n提取码：" + pass);
             final String clipToUse = clip;
             try {
@@ -635,6 +768,26 @@ public class MainActivity extends android.app.Activity {
         } catch (Throwable ignored) {}
     }
 
+    /** 返回剪贴板最近一次复制对应的 wall-clock 毫秒时间；系统不支持或时间无效时返回 -1 */
+    private long nativeClipCopyWallMs() {
+        try {
+            android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(android.content.Context.CLIPBOARD_SERVICE);
+            android.content.ClipData cd = cm != null && cm.hasPrimaryClip() ? cm.getPrimaryClip() : null;
+            if (cd == null || cd.getDescription() == null) return -1L;
+            long ts = cd.getDescription().getTimestamp();
+            if (ts < 1_000_000L) return -1L;
+            long nowWall = System.currentTimeMillis();
+            long nowEl = android.os.SystemClock.elapsedRealtime();
+            long ageWall = nowWall - ts;
+            long ageEl = nowEl - ts;
+            // 谁算出的“复制距今时长”更接近 0，说明 ts 用的是哪个时钟基准
+            if (Math.abs(ageWall) <= Math.abs(ageEl)) return nowWall - ageWall;
+            return nowWall - ageEl;
+        } catch (Throwable ignored) {
+            return -1L;
+        }
+    }
+
     @Override
     protected void onDestroy() {
         super.onDestroy();
@@ -656,6 +809,27 @@ public class MainActivity extends android.app.Activity {
         }
     }
 
+    public static volatile boolean appInForeground = false;
+
+    private void handleOpenUpdatesIntent(final Intent intent) {
+        if (intent == null) return;
+        try {
+            if (intent.getBooleanExtra("armory_open_local_updates", false)) {
+                intent.removeExtra("armory_open_local_updates");
+                ui.postDelayed(new Runnable() {
+                    @Override public void run() {
+                        try {
+                            switchTab(0);
+                            if (pages[0] instanceof LocalScreen) {
+                                ((LocalScreen) pages[0]).showUpdatesOnly();
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                }, 250);
+            }
+        } catch (Throwable ignored) {}
+    }
+
     @Override
     public void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
@@ -666,6 +840,8 @@ public class MainActivity extends android.app.Activity {
                 @Override public void run() { showJobs(); }
             });
         }
+        handleOpenUpdatesIntent(intent);
+        if (handleShareFilesIntent(intent)) return;
         String txt = RustBridge.extractShareText(intent);
         if (txt != null && txt.length() > 0) {
             RustBridge.nativeCall("share.push", Ui.kv("text", txt).toString());
@@ -858,16 +1034,607 @@ public class MainActivity extends android.app.Activity {
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                try {
-                    Intent it = new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                            Uri.parse("package:" + getPackageName()));
-                    it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    startActivity(it);
-                } catch (Throwable e) {
+                openInstallPermissionSettings();
+            }
+        });
+    }
+
+    /** 车机 ROM 设置页入口不一：逐个尝试未知来源设置、安全设置、总设置 */
+    private void openInstallPermissionSettings() {
+        Intent[] candidates = new Intent[]{
+                new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())),
+                new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES),
+                new Intent(android.provider.Settings.ACTION_SECURITY_SETTINGS),
+                new Intent(android.provider.Settings.ACTION_SETTINGS),
+        };
+        for (Intent it : candidates) {
+            try {
+                it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(it);
+                return;
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 固定下载目录（Downloads/armory，即公共 Download/armory）与系统安装器
+    // ------------------------------------------------------------------
+
+    /**
+     * 把下载完成的文件固定保存到公共「下载/armory」（参考原版 YunX：能直写公共目录则直写，失败回退 MediaStore）。
+     * 车机文件管理器多按物理目录浏览，直写文件最稳；MediaStore 路径以独立 content:// 返回。
+     * 返回 "位置标签\ncontent://URI"。
+     */
+    public String publishArmoryFile(String srcPath, String displayName) throws Exception {
+        final File src = new File(srcPath);
+        if (!src.isFile()) throw new Exception("下载暂存文件不存在");
+        String name = (displayName == null || displayName.trim().isEmpty()) ? "download.bin" : displayName.trim();
+        name = name.replace('/', '_').replace('\\', '_');
+
+        // 1) 直接写入公共 Download/armory（有「所有文件访问」或旧版存储权限时成功，车机最常见）
+        try {
+            File pub = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS);
+            if (pub != null) {
+                File dir = new File(pub, "armory");
+                if (canWriteDirDirect(dir)) {
+                    File out = uniqueArmoryFile(dir, name);
                     try {
-                        startActivity(new Intent(android.provider.Settings.ACTION_SECURITY_SETTINGS));
-                    } catch (Throwable ignored) {
+                        copyFileTo(src, out);
+                        scanSavedFile(out);
+                        return "Download/armory/" + out.getName() + "\n" + ArmoryFilesProvider.uriFor(out).toString();
+                    } catch (Throwable t) {
+                        // 清理直写半成品后再走 MediaStore
+                        try { out.delete(); } catch (Throwable ignored) {}
                     }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+
+        // 2) Android 10+ MediaStore.Downloads 写入 Download/armory（无需存储权限）
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            try {
+                return publishViaMediaStore(src, name, "Download/armory");
+            } catch (Throwable ignored) {
+            }
+        }
+
+        // 3) 兜底：应用专属外部目录 Download/armory（始终可写，保证任务有明确可用文件与 URI）
+        File ext = getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS);
+        if (ext == null) ext = getFilesDir();
+        File base = new File(ext, "armory");
+        if (!base.isDirectory() && !base.mkdirs()) throw new Exception("无法创建下载目录");
+        File out = uniqueArmoryFile(base, name);
+        copyFileTo(src, out);
+        return "应用外部目录/Download/armory/" + out.getName() + "\n" + ArmoryFilesProvider.uriFor(out).toString();
+    }
+
+    private String publishViaMediaStore(File src, String name, String relPath) throws Exception {
+        android.content.ContentResolver resolver = getContentResolver();
+        android.net.Uri collection = android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+        android.net.Uri uri = null;
+        Exception lastErr = null;
+        for (String col : new String[]{"_display_name", "display_name"}) {
+            android.content.ContentValues cv = new android.content.ContentValues();
+            cv.put(col, name);
+            cv.put("mime_type", mimeForName(name));
+            cv.put("relative_path", relPath);
+            cv.put("is_pending", 1);
+            try {
+                uri = resolver.insert(collection, cv);
+                if (uri != null) break;
+            } catch (Exception e) {
+                lastErr = e;
+            }
+        }
+        if (uri == null) throw lastErr != null ? lastErr : new Exception("MediaStore 插入失败");
+        boolean ok = false;
+        try {
+            java.io.OutputStream os = resolver.openOutputStream(uri, "w");
+            if (os == null) throw new Exception("MediaStore 输出流为空");
+            try {
+                copyStream(src, os);
+            } finally {
+                try { os.close(); } catch (Throwable ignored) {}
+            }
+            android.content.ContentValues done = new android.content.ContentValues();
+            done.put("is_pending", 0);
+            resolver.update(uri, done, null, null);
+            ok = true;
+            String actualName = name;
+            try (android.database.Cursor c = resolver.query(uri, new String[]{"_display_name"}, null, null, null)) {
+                if (c != null && c.moveToFirst() && !c.isNull(0)) actualName = c.getString(0);
+            } catch (Throwable ignored) {}
+            return relPath + "/" + actualName + "\n" + uri.toString();
+        } finally {
+            if (!ok) {
+                // 不遗留「看不见却占空间」的 IS_PENDING 半成品（同原版 YunX abort 策略）
+                try { resolver.delete(uri, null, null); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private static String mimeForName(String name) {
+        String n = name.toLowerCase(java.util.Locale.ROOT);
+        if (n.endsWith(".apk")) return "application/vnd.android.package-archive";
+        if (n.endsWith(".mp4")) return "video/mp4";
+        if (n.endsWith(".zip")) return "application/zip";
+        if (n.endsWith(".json")) return "application/json";
+        return "application/octet-stream";
+    }
+
+    private boolean canWriteDirDirect(File dir) {
+        java.io.File probe = null;
+        try {
+            if (!dir.isDirectory() && !dir.mkdirs()) return false;
+            if (!dir.canWrite()) return false;
+            probe = new java.io.File(dir, ".armory_probe_" + System.currentTimeMillis() + ".tmp");
+            boolean created = probe.createNewFile();
+            return created;
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            if (probe != null) { try { probe.delete(); } catch (Throwable ignored) {} }
+        }
+    }
+
+    private static File uniqueArmoryFile(File dir, String name) {
+        String stem = name, ext = "";
+        int dot = name.lastIndexOf('.');
+        if (dot > 0) { stem = name.substring(0, dot); ext = name.substring(dot); }
+        File f = new File(dir, name);
+        int i = 1;
+        while (f.exists() && i < 1000) {
+            f = new File(dir, stem + " (" + i + ")" + ext);
+            i++;
+        }
+        return f;
+    }
+
+    private static void copyFileTo(File src, File dst) throws Exception {
+        java.io.FileOutputStream out = new java.io.FileOutputStream(dst);
+        try {
+            copyStream(src, out);
+            out.getFD().sync();
+        } finally {
+            try { out.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static void copyStream(File src, java.io.OutputStream out) throws Exception {
+        java.io.FileInputStream in = new java.io.FileInputStream(src);
+        try {
+            byte[] buf = new byte[128 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            out.flush();
+        } finally {
+            try { in.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private void scanSavedFile(File out) {
+        try {
+            android.media.MediaScannerConnection.scanFile(this, new String[]{out.getAbsolutePath()}, null, null);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 唤起系统安装器安装 APK（参考原版 YunX）。
+     * uriStr 可为 content:// URI 或本地文件绝对路径；主线程内执行 Intent 跳转，失败时返回后抛带中文说明的异常。
+     */
+    public void installApkFile(final String uriStr, final String displayName) throws Exception {
+        Uri uri = null;
+        if (uriStr != null && uriStr.startsWith("content://")) {
+            uri = Uri.parse(uriStr);
+        } else if (uriStr != null && !uriStr.isEmpty()) {
+            String p = uriStr.startsWith("file://") ? uriStr.substring(7) : uriStr;
+            File f = new File(p);
+            if (f.isFile()) uri = ArmoryFilesProvider.uriFor(f);
+        }
+        if (uri == null) throw new Exception("找不到安装包文件，请到 Download/armory 手动安装");
+        final Intent view = new Intent(Intent.ACTION_VIEW);
+        view.setDataAndType(uri, "application/vnd.android.package-archive");
+        view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            view.setClipData(android.content.ClipData.newRawUri("apk", uri));
+        } catch (Throwable ignored) {
+        }
+
+        final boolean hasPerm = hasInstallPermission();
+        final String[] errBox = new String[1];
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        Runnable job = new Runnable() {
+            @Override
+            public void run() {
+                Throwable err = null;
+                if (hasPerm) {
+                    // 已授予安装权限：走原来的直接拉起系统安装器路线
+                    try {
+                        startActivity(view);
+                        latch.countDown();
+                        return;
+                    } catch (Throwable t1) {
+                        err = t1;
+                    }
+                }
+                // 未授权或车机误报未授权：按原版 YunX 尝试唤起系统安装器（Chooser → 直接拉起）
+                try {
+                    startActivity(Intent.createChooser(view, "安装应用"));
+                    err = null;
+                } catch (Throwable t2) {
+                    try {
+                        startActivity(view);
+                        err = null;
+                    } catch (Throwable t3) {
+                        if (err == null) err = t3;
+                    }
+                }
+                if (err != null) errBox[0] = err.getMessage() != null ? err.getMessage() : err.toString();
+                else errBox[0] = null;
+                latch.countDown();
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            job.run();
+        } else {
+            runOnUiThread(job);
+            try { latch.await(10, java.util.concurrent.TimeUnit.SECONDS); } catch (Throwable ignored) {}
+            if (latch.getCount() > 0) return; // 已投递主线程执行，避免后台线程死等
+        }
+        if (errBox[0] == null) return;
+
+        // 唤起失败：车机上 canRequestPackageInstalls 常误报 false，不据此拦截下载；仅在唤起失败时引导授权
+        if (!hasInstallPermission()) {
+            openInstallPermissionSettings();
+            throw new Exception("请允许藏器「安装应用」后重试；文件已保存在 Download/armory");
+        }
+        throw new Exception("无法唤起系统安装器（" + errBox[0] + "）；请到 Download/armory 手动点击安装包");
+    }
+
+    // ------------------------------------------------------------------
+    // 系统分享列表 → 上传到指定网盘（ACTION_SEND / ACTION_SEND_MULTIPLE 带 EXTRA_STREAM）
+    // ------------------------------------------------------------------
+
+    private boolean shareUploadDialogShowing = false;
+
+    private boolean handleShareFilesIntent(final Intent intent) {
+        if (intent == null) return false;
+        String action = intent.getAction();
+        if (!Intent.ACTION_SEND.equals(action) && !Intent.ACTION_SEND_MULTIPLE.equals(action)) return false;
+        if (intent.getBooleanExtra("armory_share_consumed", false)) return false;
+
+        final java.util.ArrayList<Uri> uris = new java.util.ArrayList<Uri>();
+        try {
+            Object s = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            if (s instanceof Uri) uris.add((Uri) s);
+            java.util.ArrayList<android.os.Parcelable> list = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+            if (list != null) {
+                for (android.os.Parcelable p : list) {
+                    if (p instanceof Uri && !uris.contains(p)) uris.add((Uri) p);
+                }
+            }
+            android.content.ClipData cd = intent.getClipData();
+            if (cd != null) {
+                for (int i = 0; i < cd.getItemCount(); i++) {
+                    Uri u = cd.getItemAt(i).getUri();
+                    if (u != null && !uris.contains(u)) uris.add(u);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        if (uris.isEmpty()) return false; // 纯文字分享仍走原解析链路
+
+        intent.putExtra("armory_share_consumed", true);
+        // 文件分享进来一律先跳到「YunX 下载-账号」页，再弹目标选择或登录提示
+        switchTab(2);
+        if (pages[2] instanceof YunxScreen) ((YunxScreen) pages[2]).selectMainSubTab(1);
+        toast("正在读取分享的文件…");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                File dir = new File(getCacheDir(), "share_upload");
+                FilePickerActivity.deleteRec(dir);
+                java.util.ArrayList<File> files = new java.util.ArrayList<File>();
+                if (!dir.isDirectory() && !dir.mkdirs()) {
+                    ui.post(new Runnable() { @Override public void run() { toast("无法创建分享暂存目录"); } });
+                    return;
+                }
+                for (int i = 0; i < uris.size(); i++) {
+                    Uri u = uris.get(i);
+                    String name = FilePickerActivity.queryName(MainActivity.this, u);
+                    name = FilePickerActivity.sanitize(name);
+                    if (name.indexOf('.') < 0) {
+                        try {
+                            String mime = getContentResolver().getType(u);
+                            String ext = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime);
+                            if (ext != null && !ext.isEmpty()) name = name + "." + ext;
+                        } catch (Throwable ignored) {}
+                    }
+                    File out = FilePickerActivity.uniqueFile(dir, name);
+                    java.io.InputStream in = null;
+                    java.io.FileOutputStream fo = null;
+                    boolean okCopy = false;
+                    try {
+                        in = getContentResolver().openInputStream(u);
+                        if (in != null) {
+                            fo = new java.io.FileOutputStream(out);
+                            byte[] buf = new byte[128 * 1024];
+                            int n;
+                            while ((n = in.read(buf)) > 0) fo.write(buf, 0, n);
+                            fo.flush();
+                            okCopy = true;
+                        }
+                    } catch (Throwable ignored) {
+                    } finally {
+                        try { if (fo != null) fo.close(); } catch (Throwable ignored) {}
+                        try { if (in != null) in.close(); } catch (Throwable ignored) {}
+                    }
+                    if (okCopy && out.isFile() && out.length() >= 0) files.add(out);
+                    else { try { out.delete(); } catch (Throwable ignored) {} }
+                }
+                final java.util.List<File> finalFiles = files;
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (isFinishing() || finalFiles.isEmpty()) {
+                            toast("未能读取分享的可用文件");
+                            FilePickerActivity.deleteRec(new File(getCacheDir(), "share_upload"));
+                            return;
+                        }
+                        showShareUploadTargets(finalFiles);
+                    }
+                });
+            }
+        }).start();
+        return true;
+    }
+
+    private String shareFilesSummary(java.util.List<File> files) {
+        StringBuilder sb = new StringBuilder();
+        int max = Math.min(files.size(), 3);
+        for (int i = 0; i < max; i++) {
+            if (i > 0) sb.append("、");
+            sb.append(files.get(i).getName());
+        }
+        if (files.size() > max) sb.append(" 等 ").append(files.size()).append(" 个文件");
+        return sb.toString();
+    }
+
+    private void cleanupShareFiles(final java.util.List<File> files) {
+        new Thread(new Runnable() {
+            @Override public void run() {
+                for (File f : files) {
+                    try { File p = f.getParentFile(); if (f.delete() && p != null) p.delete(); } catch (Throwable ignored) {}
+                }
+            }
+        }).start();
+    }
+
+    private View shareListRow(String title, String sub) {
+        LinearLayout box = Ui.vBox(this);
+        box.setBackground(Ui.pressableBg(Ui.card, Ui.border, 8));
+        box.setPadding(Ui.dp(12), Ui.dp(10), Ui.dp(12), Ui.dp(10));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = Ui.dp(8);
+        box.setLayoutParams(lp);
+        box.addView(Ui.tv(this, title, 14, Ui.text, true));
+        if (sub != null && sub.length() > 0) {
+            TextView st = Ui.tv(this, sub, 11.5f, Ui.muted, false);
+            st.setPadding(0, Ui.dp(2), 0, 0);
+            box.addView(st);
+        }
+        return box;
+    }
+
+    private void showShareUploadTargets(final java.util.List<File> files) {
+        showShareUploadTargets(files, 0);
+    }
+
+    private void showShareUploadTargets(final java.util.List<File> files, final int retry) {
+        if (!bridgeReady) {
+            if (retry < 50 && !isFinishing()) {
+                ui.postDelayed(new Runnable() { @Override public void run() { showShareUploadTargets(files, retry + 1); } }, 100);
+            } else { cleanupShareFiles(files); }
+            return;
+        }
+        toast("正在读取可上传的网盘账号…");
+        runSyncInBg("accounts.list", Ui.kv(), new Cb() {
+            @Override public void done(boolean ok, Object data, String err) {
+                if (isFinishing()) { cleanupShareFiles(files); return; }
+                final java.util.List<String[]> opts = new java.util.ArrayList<String[]>(); // {platformKey, accountId, label, sub}
+                if (ok) {
+                    JSONObject d = Ui.jo(data);
+                    org.json.JSONArray pan = d != null ? d.optJSONArray("pan") : null;
+                    if (pan != null) {
+                        for (int i = 0; i < pan.length(); i++) {
+                            JSONObject card = pan.optJSONObject(i);
+                            if (card == null) continue;
+                            String pk = Ui.s(card, "key");
+                            String label = Ui.s(card, "label", pk);
+                            if (!card.optBoolean("logged", false) || !card.optBoolean("supports_upload", false) || pk.isEmpty()) continue;
+                            org.json.JSONArray accs = card.optJSONArray("accounts");
+                            boolean addedAcc = false;
+                            if (accs != null && accs.length() > 0) {
+                                for (int j = 0; j < accs.length(); j++) {
+                                    JSONObject a = accs.optJSONObject(j);
+                                    if (a == null) continue;
+                                    String aid = Ui.s(a, "id");
+                                    String aname = Ui.s(a, "name", "账号");
+                                    String prim = a.optBoolean("is_primary", false) ? "主账号" : "";
+                                    opts.add(new String[]{pk, aid, label + " · " + aname, prim});
+                                    addedAcc = true;
+                                }
+                            }
+                            if (!addedAcc) opts.add(new String[]{pk, "", label, "当前账号"});
+                        }
+                    }
+                }
+                if (shareUploadDialogShowing) return;
+                shareUploadDialogShowing = true;
+
+                final LinearLayout body = Ui.vBox(MainActivity.this);
+                body.setPadding(Ui.dp(16), Ui.dp(16), Ui.dp(16), Ui.dp(8));
+                final android.app.AlertDialog dlg = new android.app.AlertDialog.Builder(MainActivity.this).create();
+                dlg.setOnDismissListener(new android.content.DialogInterface.OnDismissListener() {
+                    @Override public void onDismiss(android.content.DialogInterface di) {
+                        shareUploadDialogShowing = false;
+                    }
+                });
+
+                if (opts.isEmpty()) {
+                    // 先切到底层 YunX 下载-账号页，再弹提示；关掉弹窗即可直接登录
+                    switchTab(2);
+                    if (pages[2] instanceof YunxScreen) ((YunxScreen) pages[2]).selectMainSubTab(1);
+                    body.addView(Ui.tv(MainActivity.this, "上传到网盘", 16, Ui.text, true));
+                    body.addView(Ui.tv(MainActivity.this, "请先在「账号」页登录支持上传的网盘（如夸克、阿里云盘、百度网盘、123 云盘等），登录后重新分享文件即可选目录上传", 13, Ui.text2, false));
+                    body.addView(Ui.btnRow(MainActivity.this, Ui.BTN_NORMAL, new String[]{"去登录网盘"}, new View.OnClickListener[]{
+                            new View.OnClickListener() { @Override public void onClick(View v) {
+                                dlg.dismiss(); cleanupShareFiles(files);
+                                switchTab(2);
+                                if (pages[2] instanceof YunxScreen) ((YunxScreen) pages[2]).selectMainSubTab(1);
+                            } }
+                    }));
+                    dlg.setView(body);
+                    dlg.show();
+                    return;
+                }
+
+                body.addView(Ui.tv(MainActivity.this, "上传到网盘（选择目标网盘）", 16, Ui.text, true));
+                TextView sumTv = Ui.tv(MainActivity.this, "文件：" + shareFilesSummary(files), 12, Ui.muted, false);
+                sumTv.setPadding(0, Ui.dp(4), 0, Ui.dp(10));
+                body.addView(sumTv);
+                android.widget.ScrollView sv = new android.widget.ScrollView(MainActivity.this);
+                LinearLayout list = Ui.vBox(MainActivity.this);
+                sv.addView(list);
+                for (final String[] o : opts) {
+                    View row = shareListRow(o[2], o[3]);
+                    row.setOnClickListener(new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            dlg.dismiss();
+                            shareUploadDialogShowing = false;
+                            showShareFolderPicker(o[0], o[1], o[2], files);
+                        }
+                    });
+                    list.addView(row);
+                }
+                body.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(330)));
+                body.addView(Ui.btnRow(MainActivity.this, Ui.BTN_NORMAL, new String[]{"取消"}, new View.OnClickListener[]{
+                        new View.OnClickListener() { @Override public void onClick(View v) { dlg.dismiss(); cleanupShareFiles(files); } },
+                }));
+                dlg.setView(body);
+                dlg.show();
+            }
+        });
+    }
+
+    private void showShareFolderPicker(final String platformKey, final String accountId, final String targetLabel, final java.util.List<File> files) {
+        final java.util.List<String[]> trail = new java.util.ArrayList<>();
+        trail.add(new String[]{"", "根目录"});
+        final LinearLayout body = Ui.vBox(this);
+        body.setPadding(Ui.dp(16), Ui.dp(16), Ui.dp(16), Ui.dp(8));
+        final android.app.AlertDialog dlg = new android.app.AlertDialog.Builder(this).create();
+        final boolean[] started = new boolean[]{false};
+
+        body.addView(Ui.tv(this, "选择上传到 " + targetLabel + " 的目录", 15, Ui.text, true));
+        final TextView pathTv = Ui.tv(this, "", 12.5f, Ui.warnFg, true);
+        pathTv.setPadding(0, Ui.dp(8), 0, Ui.dp(8));
+        body.addView(pathTv);
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        final LinearLayout listBox = Ui.vBox(this);
+        sv.addView(listBox);
+        body.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(310)));
+
+        final Runnable[] reload = new Runnable[1];
+        reload[0] = new Runnable() {
+            @Override public void run() {
+                final String curId = trail.get(trail.size() - 1)[0];
+                StringBuilder crumb = new StringBuilder();
+                for (int i = 0; i < trail.size(); i++) {
+                    if (i > 0) crumb.append(" / ");
+                    crumb.append(trail.get(i)[1]);
+                }
+                pathTv.setText("当前位置：" + crumb + (trail.size() > 1 ? "（点上方「上一级」返回）" : ""));
+                listBox.removeAllViews();
+                listBox.addView(Ui.tv(MainActivity.this, "正在加载文件夹…", 12.5f, Ui.muted, false));
+                async("drive.move_dirs", Ui.kv("platform", platformKey, "dir_id", curId), new Cb() {
+                    @Override public void done(boolean ok, Object data, String err) {
+                        if (!dlg.isShowing()) return;
+                        if (!curId.equals(trail.get(trail.size() - 1)[0])) return; // 已切到其他目录，丢弃过期回调
+                        listBox.removeAllViews();
+                        if (!ok) {
+                            listBox.addView(Ui.tv(MainActivity.this, "目录加载失败：" + err, 12.5f, Ui.text2, false));
+                            return;
+                        }
+                        JSONObject d = Ui.jo(data);
+                        org.json.JSONArray dirs = d != null ? d.optJSONArray("dirs") : null;
+                        if (dirs == null || dirs.length() == 0) {
+                            listBox.addView(Ui.tv(MainActivity.this, "当前目录暂无子文件夹", 12.5f, Ui.muted, false));
+                        }
+                        if (dirs != null) {
+                            for (int i = 0; i < dirs.length(); i++) {
+                                final JSONObject e = dirs.optJSONObject(i);
+                                if (e == null) continue;
+                                View row = shareListRow(Ui.s(e, "name", "未命名"), "点击进入子文件夹");
+                                row.setOnClickListener(new View.OnClickListener() {
+                                    @Override public void onClick(View v) {
+                                        trail.add(new String[]{Ui.s(e, "id"), Ui.s(e, "name", "未命名")});
+                                        reload[0].run();
+                                    }
+                                });
+                                listBox.addView(row);
+                            }
+                        }
+                    }
+                });
+            }
+        };
+
+        body.addView(Ui.btnRow(this, Ui.BTN_NORMAL, new String[]{"上一级", "上传到当前目录", "取消"}, new View.OnClickListener[]{
+                new View.OnClickListener() { @Override public void onClick(View v) {
+                    if (trail.size() > 1) { trail.remove(trail.size() - 1); reload[0].run(); }
+                    else toast("已经是根目录");
+                } },
+                new View.OnClickListener() { @Override public void onClick(View v) {
+                    started[0] = true;
+                    dlg.dismiss();
+                    startSharedFilesUpload(platformKey, targetLabel, trail.get(trail.size() - 1)[0], files);
+                } },
+                new View.OnClickListener() { @Override public void onClick(View v) { dlg.dismiss(); } },
+        }));
+        dlg.setView(body);
+        dlg.setOnDismissListener(new android.content.DialogInterface.OnDismissListener() {
+            @Override public void onDismiss(android.content.DialogInterface di) {
+                if (!started[0]) cleanupShareFiles(files);
+            }
+        });
+
+        // 先切到选中的网盘账号（多账号场景）再加载目录
+        if (accountId != null && !accountId.isEmpty()) {
+            runSyncInBg("accounts.manage", Ui.kv("key", platformKey, "id", accountId, "op", "set_primary"), new Cb() {
+                @Override public void done(boolean ok, Object data, String err) { if (dlg.isShowing()) reload[0].run(); }
+            });
+        } else {
+            reload[0].run();
+        }
+        dlg.show();
+    }
+
+    private void startSharedFilesUpload(final String platformKey, final String targetLabel, final String dirId, final java.util.List<File> files) {
+        org.json.JSONArray arr = new org.json.JSONArray();
+        for (File f : files) arr.put(f.getAbsolutePath());
+        toast("正在加入上传任务…");
+        async("drive.upload_paths", Ui.kv("platform", platformKey, "dir_id", dirId, "paths", arr), new Cb() {
+            @Override public void done(boolean ok, Object data, String err) {
+                if (ok) {
+                    // 上传进度与结果统一在任务队列展示；临时缓存文件由上传线程完成后清理
+                    toast("已开始上传到 " + targetLabel + "，可在任务队列查看");
+                    showJobs();
+                } else {
+                    cleanupShareFiles(files);
+                    toast("加入上传任务失败：" + err);
                 }
             }
         });
@@ -956,6 +1723,27 @@ public class MainActivity extends android.app.Activity {
                         startActivity(new Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
                     } catch (Throwable ignored) {
                     }
+                }
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------
+    // Android 9（API 28）：保存到公共「下载」目录（MediaStore.Downloads 不存在）
+    // ------------------------------------------------------------------
+
+    /** 供 Rust 侧调用：返回 "位置标签\ncontent://URI"（失败的异常由 JNI 侧捕获并提示） */
+    public String legacyPublishFile(String srcPath, String displayName, String relPath) throws Exception {
+        return LegacyDownloads.publish(this, srcPath, displayName, relPath);
+    }
+
+    private void requestLegacyStoragePermission() {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    requestPermissions(new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE}, 1002);
+                } catch (Throwable ignored) {
                 }
             }
         });

@@ -1578,7 +1578,7 @@ impl ArmoryApp {
         });
     }
 
-    /// 设置里开启「自动翻译」后：详情页依次自动翻译简介、Release 说明与 README
+    /// 设置里开启「自动翻译」后：仅自动翻译简介（Release 与 README 由用户手动触发）
     fn store_auto_translate(&mut self, ctx: &egui::Context) {
         if !crate::settings::active().auto_translate_komi {
             return;
@@ -1594,22 +1594,9 @@ impl ArmoryApp {
         }
         let full = d.repo.full_name.clone();
         let desc = d.repo.description.clone();
-        let rel = d.release.clone();
-        let readme = d.readme.clone();
         let mut jobs: Vec<(u8, String, String)> = Vec::new();
-        if !self.store.komi_file.translations.contains_key(&full) {
-            jobs.push((0, full.clone(), desc));
-        }
-        if let Some(rel) = rel {
-            let key = format!("{}@{}", full, rel.display_ver());
-            if !self.store.komi_file.release_translations.contains_key(&key) {
-                jobs.push((2, key, rel.body));
-            }
-        }
-        if let Some(md) = readme {
-            if !self.store.komi_file.readme_translations.contains_key(&full) {
-                jobs.push((1, full, md));
-            }
+        if !self.store.komi_file.translations.contains_key(&full) && !desc.trim().is_empty() {
+            jobs.push((0, full, desc));
         }
         for (kind, key, text) in jobs {
             self.store_translate(ctx, kind, key, text, true);

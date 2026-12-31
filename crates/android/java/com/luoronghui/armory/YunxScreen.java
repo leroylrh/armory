@@ -37,7 +37,7 @@ public class YunxScreen extends Page {
     private Button parseTabBtn, accountTabBtn, multiBtn;
     private EditText inputEdit, driveSearch;
     private TextView suggestTv, parseStatusTv;
-    private LinearLayout parseResultBox, favBox, accountsBox, shareHeaderBox, uploadCardBox;
+    private LinearLayout parseResultBox, favBox, accountsBox, shareHeaderBox;
     private boolean quotaRefreshing = false;
     private long lastQuotaRefreshAt = 0L;
     private int lastSeenPanLogged = -1;
@@ -60,6 +60,7 @@ public class YunxScreen extends Page {
     private boolean inDrive = false;
     private String driveKey = "", driveLabel = "";
     private boolean driveSupportsUpload = false;
+    private int lastRunningUploads = 0;
     private final List<String[]> driveTrail = new ArrayList<>();
     private final List<JSONObject> driveAll = new ArrayList<>();
     private final List<JSONObject> driveShown = new ArrayList<>();
@@ -71,6 +72,15 @@ public class YunxScreen extends Page {
     private HorizontalScrollView driveCrumbScroll;
 
     private static final class FavRowTag {}
+
+    /** 限高滚动框：内容少时自适应高度，内容多时最多 maxH 像素并在内部滚动 */
+    private static final class BoundedScrollView extends ScrollView {
+        private final int maxH;
+        BoundedScrollView(android.content.Context c, int maxPx) { super(c); this.maxH = maxPx; }
+        @Override protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(maxH, MeasureSpec.AT_MOST));
+        }
+    }
 
     public YunxScreen(MainActivity act) { super(act); }
 
@@ -237,9 +247,6 @@ public class YunxScreen extends Page {
             @Override public void afterTextChanged(android.text.Editable s) {}
         });
 
-        uploadCardBox = Ui.vBox(act);
-        uploadCardBox.setVisibility(View.GONE);
-        driveView.addView(uploadCardBox);
 
         driveMultiBar = Ui.vBox(act);
         driveView.addView(driveMultiBar);
@@ -491,16 +498,7 @@ public class YunxScreen extends Page {
             }));
             parseResultBox.addView(c);
         } else if ("video".equals(type)) {
-            LinearLayout info = Ui.card(act);
-            info.addView(Ui.tv(act, Ui.s(r, "title", "未命名视频"), 15, Ui.text, true));
-            String author = Ui.s(r, "author");
-            String pl = Ui.s(r, "platform_label");
-            String sub = (author.length() > 0 ? author + " · " : "") + pl;
-            info.addView(Ui.sub(act, sub));
-            String notice = Ui.s(r, "notice");
-            if (notice.length() > 0) info.addView(Ui.sub(act, notice));
-            parseResultBox.addView(info);
-
+            // 下载卡优先放在最上面，避免被长标题/文案挤到屏幕外
             JSONArray medias = r.optJSONArray("medias");
             if (medias == null || medias.length() == 0) {
                 TextView none = Ui.tv(act, "没有解析到可下载的视频/图片资源", 13, Ui.muted, false);
@@ -514,26 +512,67 @@ public class YunxScreen extends Page {
                     String quality = Ui.s(m, "quality");
                     String head = Ui.s(m, "kind_label", "视频") + (quality.length() > 0 ? (" · " + quality) : "");
                     String sz = Ui.s(m, "size_text");
-                    mc.addView(Ui.tv(act, head + (sz.length() > 0 ? ("  " + sz) : ""), 13, Ui.text, true));
-                    TextView fn = Ui.tv(act, Ui.s(m, "file_name"), 12, Ui.muted, false);
-                    fn.setMaxLines(2);
+                    TextView hd = Ui.tv(act, head + (sz.length() > 0 ? ("  " + sz) : ""), 13, Ui.text, true);
+                    Ui.oneLine(hd);
+                    mc.addView(hd);
+                    TextView fn = Ui.tv(act, Ui.s(m, "file_name"), 11.5f, Ui.muted, false);
+                    Ui.oneLine(fn);
                     mc.addView(fn);
-                    Button dl = Ui.btn(act, "下载", Ui.BTN_NORMAL);
+                    Button dl = Ui.btn(act, "下载", Ui.BTN_PRIMARY);
                     dl.setOnClickListener(new View.OnClickListener() {
                         @Override public void onClick(View v) {
-                            JSONObject env = act.sync("task.add_video", Ui.kv(
+                            act.async("task.add_video", Ui.kv(
                                     "url", Ui.s(m, "url"), "file_name", Ui.s(m, "file_name"), "quality", Ui.s(m, "quality"),
-                                    "headers", m.optJSONArray("headers"), "is_hls", m.optBoolean("is_hls", false), "title", Ui.s(r, "title")));
-                            if (env.optBoolean("ok", false)) act.toast("已加入下载任务");
-                            else act.toast(env.optString("error", "添加任务失败"));
+                                    "headers", m.optJSONArray("headers"), "is_hls", m.optBoolean("is_hls", false), "title", Ui.s(r, "title")),
+                                    new MainActivity.Cb() {
+                                        @Override public void done(boolean ok, Object data, String err) {
+                                            if (ok) act.toast("已加入下载任务");
+                                            else act.toast(err != null ? err : "添加任务失败");
+                                        }
+                                    });
                         }
                     });
-                    LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(40));
                     blp.topMargin = Ui.dp(6);
                     mc.addView(dl, blp);
                     parseResultBox.addView(mc);
                 }
             }
+
+            // 长文案窗口放在下载卡下面：标题区限 1 行来源行 + 固定限高内部滚动文字框
+            LinearLayout info = Ui.card(act);
+            String author = Ui.s(r, "author");
+            String pl = Ui.s(r, "platform_label");
+            String sub = (author.length() > 0 ? author + " · " : "") + pl;
+            TextView subTv = Ui.tv(act, sub, 12, Ui.muted, false);
+            Ui.oneLine(subTv);
+            info.addView(subTv);
+
+            boolean land = Ui.isLandscape(act);
+            String fullText = Ui.s(r, "title", "");
+            String extra = Ui.s(r, "text", "");
+            if (extra.length() > 0 && !fullText.contains(extra)) {
+                fullText = fullText.length() > 0 ? (fullText + "\n" + extra) : extra;
+            }
+            if (fullText.length() > 0) {
+                BoundedScrollView bsv = new BoundedScrollView(act, Ui.dp(land ? 72 : 120));
+                bsv.setBackground(Ui.shapeStroke(Ui.bg, Ui.border, 8));
+                TextView tv = Ui.tv(act, fullText, 12.5f, Ui.text2, false);
+                tv.setLineSpacing(0, 1.15f);
+                tv.setPadding(Ui.dp(10), Ui.dp(8), Ui.dp(10), Ui.dp(8));
+                bsv.addView(tv);
+                LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                slp.topMargin = Ui.dp(8);
+                info.addView(bsv, slp);
+            }
+            String notice = Ui.s(r, "notice");
+            if (notice.length() > 0) {
+                TextView ntv = Ui.tv(act, notice, 11.5f, Ui.warnFg, false);
+                ntv.setMaxLines(2);
+                ntv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                info.addView(ntv);
+            }
+            parseResultBox.addView(info);
         }
     }
 
@@ -1817,14 +1856,14 @@ public class YunxScreen extends Page {
         d.show();
     }
     private void startUpload() {
-        // 先打开系统文件选择器，再由 Rust 后台线程等待拷贝完成并上传
+        // 先打开系统文件选择器，再由 Rust 把上传任务加入任务队列
         act.runSyncInBg("files.pick_open", Ui.kv(), new MainActivity.Cb() {
             @Override public void done(boolean ok, Object data, String err) {
                 if (ok) {
                     act.toast("请在系统窗口中选择要上传的文件");
                     act.async("drive.upload_pick_start", Ui.kv("platform", driveKey, "dir_id", currentDriveDirId()), new MainActivity.Cb() {
                         @Override public void done(boolean ok2, Object d2, String e2) {
-                            if (ok2) loadDrive();
+                            if (ok2) act.toast("已开始上传，点右上角「任务」查看进度");
                             else act.toast(e2);
                         }
                     });
@@ -1833,47 +1872,23 @@ public class YunxScreen extends Page {
         });
     }
 
-    private void renderUploadProgress(JSONObject up) {
-        if (up == null) { uploadCardBox.setVisibility(View.GONE); return; }
-        boolean running = up.optBoolean("running", false);
-        String note = Ui.s(up, "note");
-        JSONArray tasks = up.optJSONArray("tasks");
-        if (!running && tasks != null && tasks.length() == 0) {
-            uploadCardBox.setVisibility(View.GONE);
-            return;
-        }
-        uploadCardBox.setVisibility(View.VISIBLE);
-        uploadCardBox.removeAllViews();
-        LinearLayout card = Ui.card(act);
-        StringBuilder sb = new StringBuilder();
-        if (running) sb.append("正在上传到当前目录…\n");
-        if (tasks != null) {
-            for (int i = 0; i < tasks.length(); i++) {
-                JSONObject t = tasks.optJSONObject(i);
-                if (t != null) {
-                    sb.append(Ui.s(t, "name")).append("  ·  ").append(Ui.s(t, "status")).append("\n");
-                }
-            }
-        }
-        if (note.length() > 0) sb.append(note);
-        TextView tv = Ui.tv(act, sb.toString().trim(), 12, Ui.text2, false);
-        tv.setMaxLines(8);
-        card.addView(tv);
-        if (running) {
-            card.addView(Ui.btnRow(act, Ui.BTN_NORMAL, new String[]{"取消上传"}, new View.OnClickListener[]{
-                    new View.OnClickListener() { @Override public void onClick(View v) {
-                        act.sync("drive.upload_cancel", Ui.kv());
-                    } },
-            }));
-        }
-        uploadCardBox.addView(card);
-    }
-
     @Override
     public void onTick(JSONObject t) {
-        if (inDrive) {
-            Object u = t.opt("uploads");
-            if (u instanceof JSONObject) renderUploadProgress((JSONObject) u);
+        // 上传进度统一在「任务队列」展示；当前目录有上传任务刚全部结束时自动刷新文件列表
+        int runningUploads = 0;
+        JSONArray tks = t != null ? t.optJSONArray("tasks") : null;
+        if (tks != null) {
+            for (int i = 0; i < tks.length(); i++) {
+                JSONObject o = tks.optJSONObject(i);
+                if (o != null && "upload".equals(Ui.s(o, "kind")) && o.optInt("status", 0) == 1) runningUploads++;
+            }
+        }
+        boolean justFinished = lastRunningUploads > 0 && runningUploads == 0;
+        lastRunningUploads = runningUploads;
+        if (justFinished && inDrive) {
+            act.ui.postDelayed(new Runnable() {
+                @Override public void run() { if (inDrive) loadDrive(); }
+            }, 1200);
         }
     }
 

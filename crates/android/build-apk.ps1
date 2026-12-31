@@ -36,8 +36,10 @@ $version = $Matches[1]
 $parts = $version.Split(".")
 $versionCode = [int]$parts[0] * 1000000 + [int]$parts[1] * 1000 + [int]$parts[2]
 
-# minSdk 29：使用 MediaStore.Downloads（分区存储）把下载文件发布到系统公共「下载」目录
-$minSdk = 29
+# minSdk 28：兼容 Android 9（API 28）。
+# 29+ 仍用 MediaStore.Downloads（分区存储）发布到系统公共「下载」目录；
+# 28 及以下没有该 API，由 Java 侧 LegacyDownloads 写公共 Download/Armory + ArmoryFilesProvider 提供 content:// URI。
+$minSdk = 28
 $targetSdk = 33
 $package = "com.luoronghui.armory"
 $appName = "armory_android"
@@ -176,7 +178,10 @@ function Build-Apk([string[]]$abis, [string]$fileName) {
     if ($LASTEXITCODE -ne 0) { throw "zipalign failed" }
 
     Write-Host ">> apksigner ($fileName)"
-    & (Join-Path $buildTools "apksigner.bat") sign --ks $Keystore --ks-pass "pass:$KeystorePassword" --out $outApk $aligned
+    # 显式打开 v1/v2/v3：兼容老设备（Android 9），也避免新版 build-tools 默认只出 v3 导致的安装兼容问题
+    & (Join-Path $buildTools "apksigner.bat") sign --ks $Keystore --ks-pass "pass:$KeystorePassword" `
+        --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true `
+        --out $outApk $aligned
     if ($LASTEXITCODE -ne 0) { throw "apksigner failed" }
 
     $size = [math]::Round((Get-Item $outApk).Length / 1MB, 2)

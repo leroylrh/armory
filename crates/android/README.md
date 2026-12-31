@@ -1,7 +1,7 @@
 # Armory Android（藏器 · 移动端）
 
 复用 `crates/core`（`armory-core`）的纯逻辑，UI 用 eframe/egui（NativeActivity + glow）。
-包名 `com.luoronghui.armory`，应用名「藏器」，`minSdk 29` / `targetSdk 33`。
+包名 `com.luoronghui.armory`，应用名「藏器」，`minSdk 28` / `targetSdk 33`（Android 9 及以上）。
 
 ## 功能（与桌面端一致，仅做竖屏自适应）
 
@@ -25,7 +25,7 @@
   - 所有下载任务统一进入底部「任务日志」：进度 / 速度、取消 / 移除，完成后发布到公共目录
 - **分享接收**：系统分享面板（文本 / 链接）与「打开方式」直达，冷启动和热启动（`singleTask` + `onNewIntent`）都能自动解析并跳到 YunX 解析下载
 - **后台保活**：下载线程持有 `PARTIAL_WAKE_LOCK`（标签 `Armory:download`，引用计数），任务结束释放
-- **保存到公共目录**：下载完成后通过 MediaStore 发布到系统「下载」目录 `Download/Armory/<文件名>`（Android 16 自动回退 `_display_name` 列），成功后删除应用目录中的临时副本
+- **保存到公共目录**：下载完成后通过 MediaStore 发布到系统「下载」目录 `Download/Armory/<文件名>`（Android 16 自动回退 `_display_name` 列），成功后删除应用目录中的临时副本；Android 9（API 28）没有 `MediaStore.Downloads`，改由 `LegacyDownloads` 直接写公共 `Download/Armory`（需存储权限，未授权时降级写应用私有目录），文件打开 / APK 安装统一走 `ArmoryFilesProvider` 提供的 `content://` URI
 - **面板与提示**：底部任务日志面板可收起 / 展开；异步操作结果用顶部悬浮提示条展示，任意滚动位置可见
 - 内嵌 Noto Sans SC 中文字体（`assets/NotoSansSC-Regular.otf`，SIL OFL 1.1）
 - 数据目录：应用私有 `files/armory`；临时下载目录：`Android/data/com.luoronghui.armory/files/Download/SoftwareHub`（免存储权限）
