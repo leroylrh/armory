@@ -309,7 +309,7 @@ impl TaskManager {
         mgr
     }
 
-    fn bump_rev(&self) {
+    pub(crate) fn bump_rev(&self) {
         self.rev.fetch_add(1, Ordering::Relaxed);
     }
 
@@ -324,6 +324,12 @@ impl TaskManager {
             prog.total.store(rec.total, Ordering::Relaxed);
             let (result, resume, interrupted_restore) = match rec.state {
                 SavedState::Running => {
+                    // 自更新任务一次性有效：下载完成就会发布安装包并调起系统安装器，旧进程随安装被结束。
+                    // 若磁盘上仍是 Running，说明上次正是自更新过程被打断（包通常已下完甚至已安装），
+                    // 不能当成中断任务恢复，否则会在重启后把自更新安装包再下一遍
+                    if matches!(rec.resume, Some(TaskResume::Update { .. })) {
+                        continue;
+                    }
                     if rec.resume.is_some() {
                         (TaskResult::Paused("上次退出时未完成，点击「继续」恢复".into()), rec.resume, true)
                     } else {
@@ -577,6 +583,12 @@ impl TaskManager {
                 _ => {}
             }
             *result.lock().unwrap_or_else(|e| e.into_inner()) = outcome;
+            // 下载线程直接落盘最终状态：安装包任务会在调起系统安装器后随进程结束，
+            // 等界面下一次 tick 再落盘可能来不及，导致重启后把已完成任务误判为中断
+            if let Some(s) = super::service() {
+                s.tasks.bump_rev();
+                s.tasks.persist();
+            }
         });
         Some(id)
     }
@@ -984,6 +996,8 @@ impl TaskManager {
                     let r = t.resume.lock().map(|g| g.clone()).unwrap_or(None);
                     match r {
                         Some(TaskResume::Drive { ref entry, .. }) if entry.to_entry().is_dir => false,
+                        // 自更新包不自动重下（上一次可能已下完并启动过系统安装器）
+                        Some(TaskResume::Update { .. }) => false,
                         Some(_) => true,
                         None => false,
                     }

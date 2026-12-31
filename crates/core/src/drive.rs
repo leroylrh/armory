@@ -9,8 +9,11 @@ use std::io::Read;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const UA_WIN: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-/// 夸克网盘 PC 客户端 UA：下载直链接口对「客户端」身份给直链更宽松，网页 UA 更容易触发大小限制（23018）
-const UA_QK_CLIENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.12-a038f7b798 Safari/537.36 Channel/pckk_other_ch";
+/// 夸克网盘桌面客户端 v3 UA：下载直链接口按客户端身份下放直链，且 2026-12 起旧版 2.5 客户端 UA
+/// 会被 CDN 拦截返回 403；取链与后续下载请求必须使用同一个 UA
+const UA_QK_CLIENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/3.24.0 Chrome/112.0.5615.165 Electron/24.1.3.8 Safari/537.36 Channel/pckk_other_ch";
+/// 旧版 2.5 客户端 UA：仅在 v3 UA 被拒时兜底重试
+const UA_QK_CLIENT_LEGACY: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.12-a038f7b798 Safari/537.36 Channel/pckk_other_ch";
 const UA_115: &str = "Mozilla/5.0 115Browser/36.0.1";
 const UA_BAIDU_APP: &str = "netdisk;12.24.6;piano;android-android;16;JSbridge4.4.0;jointBridge;1.1.0";
 
@@ -519,6 +522,91 @@ fn http_raw(
     }
 }
 
+/// 与 http_raw_any 相同，但返回全部 Set-Cookie（夸克会话续签需要合并新的 __puus）
+fn http_raw_cookies(
+    agent: &ureq::Agent,
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: Option<&str>,
+) -> Result<(u16, String, Vec<String>), String> {
+    let mut req = match method {
+        "POST" => agent.post(url),
+        "PATCH" => agent.patch(url),
+        _ => agent.get(url),
+    };
+    for (k, v) in headers {
+        if !k.is_empty() && !v.is_empty() {
+            req = req.set(k, v);
+        }
+    }
+    let resp = match body {
+        Some(b) => req.send_string(b),
+        None => req.call(),
+    };
+    match resp {
+        Ok(r) => {
+            let status = r.status();
+            let scs: Vec<String> = r.all("set-cookie").into_iter().map(|s| s.to_string()).collect();
+            let txt = r.into_string().unwrap_or_default();
+            Ok((status, txt, scs))
+        }
+        Err(ureq::Error::Status(code, r)) => {
+            let scs: Vec<String> = r.all("set-cookie").into_iter().map(|s| s.to_string()).collect();
+            let txt = r.into_string().unwrap_or_default();
+            Ok((code, txt, scs))
+        }
+        Err(e) => Err(format!("网络错误：{}", e)),
+    }
+}
+
+/// 从整行 Cookie 中移除指定名称
+fn cookie_strip(raw: &str, name: &str) -> String {
+    let prefix = format!("{}=", name);
+    raw.split(';')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && !s.starts_with(&prefix))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// 把 Set-Cookie 响应头里的 name=value 合并进整行 Cookie（覆盖同名、补入新增、删除已过期项）
+fn cookie_merge(raw: &str, set_cookies: &[String]) -> String {
+    let mut pairs: Vec<(String, String)> = raw
+        .split(';')
+        .filter_map(|part| {
+            let p = part.trim();
+            let (k, v) = p.split_once('=')?;
+            let k = k.trim();
+            if k.is_empty() {
+                None
+            } else {
+                Some((k.to_string(), v.trim().to_string()))
+            }
+        })
+        .collect();
+    for sc in set_cookies {
+        let first = sc.split(';').next().unwrap_or("").trim();
+        let Some((k, v)) = first.split_once('=') else { continue };
+        let k = k.trim();
+        if k.is_empty() {
+            continue;
+        }
+        let lower = sc.to_ascii_lowercase();
+        let expired = lower.contains("max-age=0") || lower.contains("max-age=-");
+        if let Some(pos) = pairs.iter().position(|(mk, _)| mk == k) {
+            if expired {
+                pairs.remove(pos);
+            } else {
+                pairs[pos].1 = v.trim().to_string();
+            }
+        } else if !expired {
+            pairs.push((k.to_string(), v.trim().to_string()));
+        }
+    }
+    pairs.into_iter().map(|(k, v)| format!("{}={}", k, v)).collect::<Vec<_>>().join("; ")
+}
+
 /// 与 http_raw 相同，但 HTTP 4xx/5xx 也返回状态码与响应体（网盘接口常在 400 里带 JSON 业务码）
 fn http_raw_any(
     agent: &ureq::Agent,
@@ -749,45 +837,147 @@ fn qk_dl_err(p: Platform, code: Option<i64>, msg: &str) -> String {
 }
 
 fn qk_dl(agent: &ureq::Agent, p: Platform, fid: &str) -> Result<DlSpec, String> {
-    let q = qk(p);
-    let ck = cookie_of(p);
     let body = json!({"fids": [fid]}).to_string();
-    let client_ua = if q.uc { q.ua } else { UA_QK_CLIENT };
-    let primary = if q.uc {
-        format!("{}/file/download?entry=ft&fr=pc&pr=UCBrowser", q.api)
-    } else {
-        format!("{}/file/download?pr=ucpro&fr=pc&sys=win32&ve=3.23.2", q.api)
-    };
-    let mut dl_ua = client_ua;
-    let (mut found, mut code, mut msg) = qk_dl_request(agent, p, &primary, &body, client_ua, &ck)?;
-    // 触发 23018（大文件直链限制）时，换网页端域名 + 网页 UA 再试一次
-    if found.is_none() && code == Some(23018) {
-        let alt = if q.uc {
-            format!("{}/file/download?entry=ft&fr=pc&pr=UCBrowser", q.api)
-        } else {
-            "https://drive.quark.cn/1/clouddrive/file/download?pr=ucpro&fr=pc&uc_param_str=".to_string()
-        };
-        if let Ok((u2, c2, m2)) = qk_dl_request(agent, p, &alt, &body, q.ua, &ck) {
-            if u2.is_some() {
-                found = u2;
-                code = None;
-                msg.clear();
-                dl_ua = q.ua;
-            } else if c2.is_some() {
-                code = c2;
-                msg = m2;
+    let variants = qk_client_variants(p);
+    let mut ck = cookie_of(p);
+    let mut last = String::new();
+    for attempt in 0..2 {
+        if attempt > 0 {
+            match qk_refresh_cookie(agent, p) {
+                Some(c) if c != ck => {
+                    ck = c;
+                }
+                _ => break,
             }
         }
+        for (client_ua, ver) in &variants {
+            let q = qk(p);
+            let primary = if q.uc {
+                format!("{}/file/download?entry=ft&fr=pc&pr=UCBrowser", q.api)
+            } else {
+                format!("{}/file/download?pr=ucpro&fr=pc&sys=win32&ve={}", q.api, ver)
+            };
+            let mut dl_ua = *client_ua;
+            let (mut found, mut code, mut msg) = match qk_dl_request(agent, p, &primary, &body, client_ua, &ck) {
+                Ok(v) => v,
+                Err(e) => {
+                    last = e;
+                    continue;
+                }
+            };
+            // 触发 23018（大文件直链限制）时，换网页端域名 + 网页 UA 再试一次
+            if found.is_none() && code == Some(23018) {
+                let alt = if q.uc {
+                    format!("{}/file/download?entry=ft&fr=pc&pr=UCBrowser", q.api)
+                } else {
+                    "https://drive.quark.cn/1/clouddrive/file/download?pr=ucpro&fr=pc&uc_param_str=".to_string()
+                };
+                if let Ok((u2, c2, m2)) = qk_dl_request(agent, p, &alt, &body, q.ua, &ck) {
+                    if u2.is_some() {
+                        found = u2;
+                        code = None;
+                        msg.clear();
+                        dl_ua = q.ua;
+                    } else if c2.is_some() {
+                        code = c2;
+                        msg = m2;
+                    }
+                }
+            }
+            let url = match found {
+                Some(u) => u,
+                None => {
+                    last = qk_dl_err(p, code, &msg);
+                    continue;
+                }
+            };
+            let headers = qk_dl_headers(p, &ck, dl_ua);
+            // 直链探活：CDN 按取链时的 UA + Cookie 校验，403/412 表示被风控或会话过期
+            match crate::download::probe_size(agent, &url, &headers) {
+                Ok(_) => return Ok(DlSpec { url, headers }),
+                Err(e) => last = e,
+            }
+        }
+        if !qk_blocked(&last) {
+            break;
+        }
     }
-    let url = match found {
-        Some(u) => u,
-        None => return Err(qk_dl_err(p, code, &msg)),
-    };
-    let mut h = vec![hdr("Referer", &format!("{}/", q.origin)), hdr("User-Agent", dl_ua)];
+    Err(qk_dl_fail_msg(p, &last))
+}
+
+/// 夸克/UC 下载被 403/412 拦截时的统一说明（普通业务错误原样返回）
+fn qk_dl_fail_msg(p: Platform, last: &str) -> String {
+    if qk_blocked(last) {
+        format!(
+            "无法连接下载源：{}（{}下载直链被风控拦截，已自动刷新登录会话重试仍失败；请在「账号」页退出{}后重新登录再试）",
+            last,
+            p.label(),
+            p.label()
+        )
+    } else if last.is_empty() {
+        format!("{}未返回下载直链", p.label())
+    } else {
+        last.to_string()
+    }
+}
+
+fn qk_blocked(e: &str) -> bool {
+    e.contains("403") || e.contains("412")
+}
+
+/// 取链用的客户端 UA 与版本号（夸克：桌面客户端 v3 优先、旧版兜底；UC：网页 UA）
+fn qk_client_variants(p: Platform) -> Vec<(&'static str, &'static str)> {
+    let q = qk(p);
+    if q.uc {
+        vec![(UA_WIN, "")]
+    } else {
+        vec![(UA_QK_CLIENT, "3.24.0"), (UA_QK_CLIENT_LEGACY, "3.23.2")]
+    }
+}
+
+fn qk_dl_headers(p: Platform, ck: &str, ua: &str) -> Vec<(String, String)> {
+    let q = qk(p);
+    let mut h = vec![hdr("Referer", &format!("{}/", q.origin)), hdr("User-Agent", ua)];
     if !ck.is_empty() {
-        h.push(hdr("Cookie", &ck));
+        h.push(hdr("Cookie", ck));
     }
-    Ok(DlSpec { url, headers: h })
+    h
+}
+
+/// 夸克/UC 会话续签：保留 __pus 等身份凭证、剥掉过期的 __puus，调用 member/config 接口
+/// 让服务端下发新的 __puus，合并后写回登录态。成功返回新的整行 Cookie。
+fn qk_refresh_cookie(agent: &ureq::Agent, p: Platform) -> Option<String> {
+    let raw = cookie_of(p);
+    if raw.is_empty() {
+        return None;
+    }
+    let base = cookie_strip(&raw, "__puus");
+    let q = qk(p);
+    let ua = if q.uc { q.ua } else { UA_QK_CLIENT };
+    let referer = format!("{}/", q.origin);
+    let mut scs: Vec<String> = Vec::new();
+    for path in ["/member", "/config"] {
+        let url = format!("{}{}?{}&uc_param_str=", q.api, path, q.prfr);
+        let h = vec![
+            hdr("Accept", "application/json, text/plain, */*"),
+            hdr("Referer", &referer),
+            hdr("Origin", q.origin),
+            hdr("User-Agent", ua),
+            hdr("Cookie", &base),
+        ];
+        if let Ok((_, _, got)) = http_raw_cookies(agent, "GET", &url, &h, None) {
+            scs.extend(got);
+        }
+    }
+    if scs.is_empty() {
+        return None;
+    }
+    let merged = cookie_merge(&raw, &scs);
+    if merged == raw || merged.is_empty() {
+        return None;
+    }
+    yunx::update_credential(key_of(p), &merged);
+    Some(merged)
 }
 
 fn qk_mkdir(agent: &ureq::Agent, p: Platform, parent: &str, name: &str) -> Result<(), String> {
@@ -1030,35 +1220,56 @@ fn share_entry_from(it: &Value) -> Option<Entry> {
 fn qk_share_dl(agent: &ureq::Agent, ctx: &ShareCtx, e: &Entry) -> Result<DlSpec, String> {
     let p = ctx.platform;
     let q = qk(p);
-    let ck = cookie_of(p);
-    if ck.is_empty() {
+    if cookie_of(p).is_empty() {
         return Err(format!("{}分享下载需要先在账号页登录", p.label()));
     }
-    let path = if q.uc {
-        "/file/download?entry=ft&fr=pc&pr=UCBrowser".to_string()
-    } else {
-        "/file/download?pr=ucpro&fr=pc&sys=win32&ve=3.23.2".to_string()
-    };
     let body = json!({
         "fids": [e.id], "fids_token": [e.token], "pwd_id": ctx.pwd_id, "stoken": ctx.stoken,
         "speedup_session": "", "token": ""
     })
     .to_string();
-    let client_ua = if q.uc { q.ua } else { UA_QK_CLIENT };
-    let url_full = format!("{}{}", q.api, path);
-    let (found, code, msg) = qk_dl_request(agent, p, &url_full, &body, client_ua, &ck)?;
-    let url = match found {
-        Some(u) => u,
-        None => return Err(qk_dl_err(p, code, &msg)),
-    };
-    Ok(DlSpec {
-        url,
-        headers: vec![
-            hdr("Cookie", &ck),
-            hdr("Referer", &format!("{}/", q.origin)),
-            hdr("User-Agent", client_ua),
-        ],
-    })
+    let variants = qk_client_variants(p);
+    let mut ck = cookie_of(p);
+    let mut last = String::new();
+    for attempt in 0..2 {
+        if attempt > 0 {
+            match qk_refresh_cookie(agent, p) {
+                Some(c) if c != ck => ck = c,
+                _ => break,
+            }
+        }
+        for (client_ua, ver) in &variants {
+            let path = if q.uc {
+                "/file/download?entry=ft&fr=pc&pr=UCBrowser".to_string()
+            } else {
+                format!("/file/download?pr=ucpro&fr=pc&sys=win32&ve={}", ver)
+            };
+            let url_full = format!("{}{}", q.api, path);
+            let (found, code, msg) = match qk_dl_request(agent, p, &url_full, &body, client_ua, &ck) {
+                Ok(v) => v,
+                Err(e) => {
+                    last = e;
+                    continue;
+                }
+            };
+            let url = match found {
+                Some(u) => u,
+                None => {
+                    last = qk_dl_err(p, code, &msg);
+                    continue;
+                }
+            };
+            let headers = qk_dl_headers(p, &ck, client_ua);
+            match crate::download::probe_size(agent, &url, &headers) {
+                Ok(_) => return Ok(DlSpec { url, headers }),
+                Err(e) => last = e,
+            }
+        }
+        if !qk_blocked(&last) {
+            break;
+        }
+    }
+    Err(qk_dl_fail_msg(p, &last))
 }
 
 fn qk_share_save(agent: &ureq::Agent, ctx: &ShareCtx, entries: &[Entry], to_dir: &str) -> Result<(), String> {
@@ -8515,6 +8726,24 @@ mod tests {
         assert!(!crc32_hex("1234567890").is_empty());
         let (y, m, d, h, mi, _) = civil(0);
         assert_eq!((y, m, d, h, mi), (1970, 1, 1, 0, 0));
+    }
+
+    #[test]
+    fn qk_cookie_refresh_helpers() {
+        let raw = "__pus=p1; __puus=old; b-user-id=u1";
+        let base = cookie_strip(raw, "__puus");
+        assert_eq!(base, "__pus=p1; b-user-id=u1");
+        let merged = cookie_merge(
+            raw,
+            &[
+                "__puus=new; Path=/; Max-Age=259200; HttpOnly".to_string(),
+                "ctoken=c2; Path=/".to_string(),
+            ],
+        );
+        assert_eq!(merged, "__pus=p1; __puus=new; b-user-id=u1; ctoken=c2");
+        // 服务端下发过期指令时移除对应项
+        let dropped = cookie_merge("a=1; __puus=old; b=2", &["__puus=; Max-Age=0".to_string()]);
+        assert_eq!(dropped, "a=1; b=2");
     }
 
     #[test]
