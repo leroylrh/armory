@@ -1671,6 +1671,7 @@ impl App {
                             account: "13800001234".into(),
                             used: Some(812 * g),
                             total: Some(6 * 1024 * g),
+                            unlimited: false,
                             err: String::new(),
                         },
                     );
@@ -1683,6 +1684,7 @@ impl App {
                             account: "13900005678".into(),
                             used: Some(3 * g),
                             total: Some(6 * 1024 * g),
+                            unlimited: false,
                             err: String::new(),
                         },
                     );
@@ -1694,6 +1696,7 @@ impl App {
                             account: "13800005678".into(),
                             used: Some(120 * g),
                             total: Some(2 * 1024 * g),
+                            unlimited: false,
                             err: String::new(),
                         },
                     );
@@ -1705,6 +1708,7 @@ impl App {
                             account: "13800009999".into(),
                             used: None,
                             total: None,
+                            unlimited: false,
                             err: String::new(),
                         },
                     );
@@ -7158,14 +7162,15 @@ impl App {
                                     }
                                     JobStatus::Done => {
                                         if let Some(p) = &out_path {
-                                            if p.is_file() && !job.is_app_update() {
-                                                btns.push((
-                                                    "打开".into(),
-                                                    Btn::Primary,
-                                                    true,
-                                                    "用默认程序打开下载好的文件".into(),
-                                                    6,
-                                                ));
+                                            if p.is_file() {
+                                                // 本机软件更新任务下载的是安装包：静默安装完成后仍保留「安装」入口，
+                                                // 方便用户手动运行安装包（重新安装 / 修复，或静默安装未生效时手动装）
+                                                let (label, hover) = if job.is_app_update() {
+                                                    ("安装", "运行下载好的安装程序（手动安装 / 修复）")
+                                                } else {
+                                                    ("打开", "用默认程序打开下载好的文件")
+                                                };
+                                                btns.push((label.into(), Btn::Primary, true, hover.into(), 6));
                                             }
                                             if p.parent().map(|d| d.exists()).unwrap_or(false) {
                                                 btns.push(("目录".into(), Btn::Soft, true, "打开所在目录".into(), 5));
@@ -10880,8 +10885,28 @@ impl App {
                                                     ui.set_min_width(text_w);
                                                     ui.set_min_height(44.0);
                                                     ui.spacing_mut().item_spacing.y = 3.0;
+                                                    // 显示名：备注 > 昵称 > 脱敏后的登录账号（与安卓卡片一致放在标题行）；手机号昵称同样脱敏
+                                                    let name = {
+                                                        let n = a.display_name();
+                                                        if n.is_empty() {
+                                                            "已登录账号".to_string()
+                                                        } else if a.remark.trim().is_empty() && drive::raw_phone_digits(&n).is_some() {
+                                                            drive::mask_raw_phone(&n)
+                                                        } else if a.remark.trim().is_empty() && a.nickname.trim().is_empty() {
+                                                            drive::mask_account(&n)
+                                                        } else {
+                                                            n
+                                                        }
+                                                    };
                                                     ui.horizontal(|ui| {
                                                         ui.label(bold(p.label, 14.0, pal.text));
+                                                        if name != "已登录账号" {
+                                                            ui.add(egui::Label::new(reg(
+                                                                name,
+                                                                12.0,
+                                                                if ainvalid { pal.warn } else { pal.muted },
+                                                            )).truncate());
+                                                        }
                                                         pill(ui, "已登录", pal.ok_bg, pal.ok);
                                                         if is_primary {
                                                             pill(ui, "主账号", pal.accent_bg, pal.accent);
@@ -10889,16 +10914,6 @@ impl App {
                                                             pill(ui, "子账号", pal.panel_hover, pal.muted);
                                                         }
                                                     });
-                                                    let name = {
-                                                        let n = a.display_name();
-                                                        if n.is_empty() {
-                                                            "已登录账号".to_string()
-                                                        } else if a.remark.trim().is_empty() && a.nickname.trim().is_empty() {
-                                                            drive::mask_account(&n)
-                                                        } else {
-                                                            n
-                                                        }
-                                                    };
                                                     let acct_txt = {
                                                         let acc = ainfo
                                                             .as_ref()
@@ -10919,8 +10934,8 @@ impl App {
                                                             _ => None,
                                                         }
                                                     });
+                                                    let unlimited = !ainvalid && ainfo.as_ref().map(|i| i.unlimited).unwrap_or(false);
                                                     ui.horizontal_centered(|ui| {
-                                                        ui.add(egui::Label::new(bold(name, 13.0, pal.text)).truncate());
                                                         if !acct_txt.is_empty() {
                                                             ui.add(egui::Label::new(reg(acct_txt, 11.5, pal.muted)).truncate());
                                                         }
@@ -10941,6 +10956,8 @@ impl App {
                                                                 11.0,
                                                                 pal.muted,
                                                             )).truncate());
+                                                        } else if unlimited {
+                                                            ui.add(egui::Label::new(reg("存储空间：不限", 11.5, pal.muted)).truncate());
                                                         }
                                                     });
                                                 },
@@ -11057,23 +11074,34 @@ impl App {
                                 ui.spacing_mut().item_spacing.y = 3.0;
                                 ui.horizontal(|ui| {
                                     ui.label(bold(p.label, 14.0, pal.text));
+                                    if logged {
+                                        if let Some(a) = &primary {
+                                            // 显示名：备注 > 昵称 > 脱敏后的登录账号；位置对齐安卓卡片（标题行右侧）
+                                            let n = a.display_name();
+                                            let shown = if n.is_empty() {
+                                                "已登录账号".to_string()
+                                            } else if a.remark.trim().is_empty() && drive::raw_phone_digits(&n).is_some() {
+                                                drive::mask_raw_phone(&n)
+                                            } else if a.remark.trim().is_empty() && a.nickname.trim().is_empty() {
+                                                drive::mask_account(&n)
+                                            } else {
+                                                n
+                                            };
+                                            if shown != "已登录账号" {
+                                                ui.add(egui::Label::new(reg(
+                                                    shown,
+                                                    12.0,
+                                                    if invalid { pal.warn } else { pal.muted },
+                                                )).truncate());
+                                            }
+                                        }
+                                    }
                                     if logged && accounts.len() > 1 {
                                         pill(ui, &format!("{} 个账号", accounts.len()), pal.accent_bg, pal.accent);
                                     }
                                 });
                                 if logged {
                                     if let Some(a) = &primary {
-                                        // 显示名：备注 > 昵称 > 脱敏后的登录账号
-                                        let name = {
-                                            let n = a.display_name();
-                                            if n.is_empty() {
-                                                "已登录账号".to_string()
-                                            } else if a.remark.trim().is_empty() && a.nickname.trim().is_empty() {
-                                                drive::mask_account(&n)
-                                            } else {
-                                                n
-                                            }
-                                        };
                                         let acct_txt = {
                                             let acc = info
                                                 .as_ref()
@@ -11094,11 +11122,11 @@ impl App {
                                                 _ => None,
                                             }
                                         });
-                                        // 第二行：用户名 + 容量合并展示（单行，不再单独占用一行进度条）
+                                        let unlimited = !invalid && info.as_ref().map(|i| i.unlimited).unwrap_or(false);
+                                        // 第二行：登录账号 / 登录态 + 容量（或「存储空间：不限」）
                                         ui.horizontal_centered(|ui| {
-                                            ui.add(egui::Label::new(bold(name, 13.0, pal.text)).truncate());
                                             if !acct_txt.is_empty() {
-                                                ui.add(egui::Label::new(reg(acct_txt, 11.5, pal.muted)).truncate());
+                                                ui.add(egui::Label::new(reg(acct_txt.clone(), 11.5, pal.muted)).truncate());
                                             }
                                             if invalid {
                                                 pill(ui, "登录态失效", pal.warn_bg, pal.warn);
@@ -11117,6 +11145,10 @@ impl App {
                                                     11.0,
                                                     pal.muted,
                                                 )).truncate());
+                                            } else if unlimited {
+                                                ui.add(egui::Label::new(reg("存储空间：不限", 11.5, pal.muted)).truncate());
+                                            } else if acct_txt.is_empty() && !invalid {
+                                                ui.add(egui::Label::new(reg("已登录", 11.5, pal.muted)).truncate());
                                             }
                                         });
                                     }
@@ -11461,6 +11493,7 @@ impl App {
                 // 首次登录后配额接口偶尔晚于登录态生效：校验有效但还没拿到容量时短退避重试一次
                 if info.valid == Some(true)
                     && info.total.unwrap_or(0) == 0
+                    && !info.unlimited
                     && drive::supports_quota_info(pl)
                 {
                     std::thread::sleep(Duration::from_millis(1200));
@@ -11596,7 +11629,9 @@ impl App {
                     info_row(ui, &pal, "登录时间", &fmt_pan_time(primary.login_at));
                     info_row(ui, &pal, "登录方式", primary.via_label());
                     if let Some(inf) = &info {
-                        if let (Some(used), Some(total)) = (inf.used, inf.total) {
+                        if inf.unlimited && inf.valid == Some(true) {
+                            info_row(ui, &pal, "空间容量", "不限");
+                        } else if let (Some(used), Some(total)) = (inf.used, inf.total) {
                             if total > 0 {
                                 let frac = (used as f64 / total as f64).clamp(0.0, 1.0) as f32;
                                 ui.horizontal(|ui| {
@@ -14338,8 +14373,8 @@ impl eframe::App for App {
             for (key, id, info) in list {
                 // 旧的全量刷新晚于单账号刷新返回时，不要用旧结果覆盖更新过的同一账号
                 if let Some(old) = self.pan_infos.get(&id) {
-                    let old_has_quota = old.used.is_some() && old.total.unwrap_or(0) > 0;
-                    let new_has_quota = info.used.is_some() && info.total.unwrap_or(0) > 0;
+                    let old_has_quota = old.unlimited || (old.used.is_some() && old.total.unwrap_or(0) > 0);
+                    let new_has_quota = info.unlimited || (info.used.is_some() && info.total.unwrap_or(0) > 0);
                     if old.valid == Some(true) && info.valid == Some(true) && old_has_quota && !new_has_quota {
                         continue;
                     }

@@ -126,10 +126,14 @@ public class WebLoginActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String pageUrl) {
                 super.onPageFinished(view, pageUrl);
-                // 页面脚本可能在 onPageFinished 之后才撑开宽度（如百度网盘首页），延迟多次复检并缩放适配
-                scheduleWidePageFit(view, 500);
-                scheduleWidePageFit(view, 1600);
-                scheduleWidePageFit(view, 3000);
+                // 页面脚本可能稍后才撑开宽度（如登录面板 iframe 渲染完），延迟再复检一次
+                applyDesktopViewport(view);
+                view.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        applyDesktopViewport(web);
+                    }
+                }, 1500);
             }
         });
         web.setWebChromeClient(new WebChromeClient());
@@ -138,27 +142,38 @@ public class WebLoginActivity extends Activity {
     }
 
     /**
-     * 桌面网页版按 1200+ px 设计，手机 WebView 的布局视口可能只按 device-width 排版导致右侧被裁掉。
-     * 页面加载完后若内容比视口宽，则用 CSS zoom 自动缩放到整页可见（仍可双指缩放 / 点按操作）。
+     * 桌面网页版按 1200+ px 设计，而 WebView 开了 useWideViewPort 后：
+     * - 没有 viewport meta 的页面布局宽度固定 980px，右侧内容（如天翼云盘的扫码登录面板）会被裁到屏幕外；
+     * - 带 viewport width=device-width 但样式仍按桌面最小宽度排版的页面（如 123 云盘登录页）内容会溢出右侧。
+     * 统一按「页面实际内容宽度」设置 viewport，让 WebView 把整页等比缩放适配屏幕。
+     * 不再对根元素做 CSS zoom：root zoom 会把 iframe 与固定宽度面板挤坏，导致二维码只露出一条。
      */
-    private void scheduleWidePageFit(final WebView view, long delayMs) {
+    private void applyDesktopViewport(final WebView view) {
         if (view == null) return;
-        view.postDelayed(new Runnable() {
+        view.post(new Runnable() {
             @Override
             public void run() {
                 if (!running || web == null) return;
                 try {
                     view.evaluateJavascript(
-                        "(function(){try{var d=document.documentElement;" +
-                        "var v=window.innerWidth;var w=d.scrollWidth;" +
-                        "if(w>v+8&&v>0){d.style.zoom=String(Math.max(0.2,v/w));}" +
-                        "return d.style.zoom;}catch(e){return '';}})()",
+                        "(function(){try{" +
+                        "var d=document.documentElement;" +
+                        "var iw=window.innerWidth;" +
+                        "var sw=Math.max(d.scrollWidth,document.body?document.body.scrollWidth:0);" +
+                        "var m=document.querySelector('meta[name=\"viewport\"]');" +
+                        "if(sw>iw+8){" +
+                        "var w=Math.max(sw,iw);" +
+                        "if(!m){m=document.createElement('meta');m.name='viewport';m.content='width='+w;(document.head||d).appendChild(m);}" +
+                        "else{var sc=iw/w;m.content='width='+w+', initial-scale='+sc+', minimum-scale='+sc;}" +
+                        "return;}" +
+                        "if(!m){m=document.createElement('meta');m.name='viewport';m.content='width=1440';(document.head||d).appendChild(m);}" +
+                        "}catch(e){}})()",
                         null);
                 } catch (Throwable t) {
                     // ignore
                 }
             }
-        }, delayMs);
+        });
     }
 
     /** 非 http(s) 的唤起协议（支付宝 / 微信 / 网盘 App scheme 等）交给系统处理，其余继续留在 WebView 内 */

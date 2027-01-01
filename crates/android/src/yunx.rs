@@ -1042,7 +1042,7 @@ impl YunxUi {
             for (key, id, pl, cred) in targets {
                 let mut info = drive::account_info(pl, &cred);
                 // 首次登录成功但容量暂缺时短退避重试（对齐主线 v1.23.1）
-                if info.valid == Some(true) && info.total.unwrap_or(0) == 0 && drive::supports_quota_info(pl) {
+                if info.valid == Some(true) && info.total.unwrap_or(0) == 0 && !info.unlimited && drive::supports_quota_info(pl) {
                     std::thread::sleep(Duration::from_millis(1200));
                     let again = drive::account_info(pl, &cred);
                     if again.used.is_some() || again.total.unwrap_or(0) > 0 {

@@ -3638,12 +3638,28 @@ fn ali_account_info(agent: &ureq::Agent, cred: &str) -> AccountInfo {
                     }
                 }
             }
+            // 个人空间容量（Web 端 v2 接口）：personal_space_info.used_size / total_size
+            let mut used = None;
+            let mut total = None;
+            if let Ok(q) = ali_api(agent, &c, "POST", "https://api.alipan.com/v2/databox/get_personal_info", &json!({})) {
+                let ps = q
+                    .get("personal_space_info")
+                    .or_else(|| q.get("personalSpaceInfo"))
+                    .unwrap_or(&Value::Null);
+                let u = val_u64(ps, &["used_size", "usedSize"]);
+                let t = val_u64(ps, &["total_size", "totalSize"]);
+                if t > 0 {
+                    used = Some(u);
+                    total = Some(t);
+                }
+            }
             AccountInfo {
                 valid: Some(true),
                 nickname: if c.nickname.is_empty() { "阿里云盘用户".into() } else { c.nickname },
                 account: c.user_id,
-                used: None,
-                total: None,
+                used,
+                total,
+                unlimited: false,
                 err: String::new(),
             }
         }
@@ -7825,6 +7841,8 @@ pub struct AccountInfo {
     /// 已用 / 总容量（字节）；None = 该平台无配额接口或获取失败
     pub used: Option<u64>,
     pub total: Option<u64>,
+    /// 总容量不限（如蓝奏云免费账号「存储空间：不限制」）；为 true 时 total 为 None
+    pub unlimited: bool,
     /// 失败原因（给用户看的简短说明）
     pub err: String,
 }
@@ -7975,7 +7993,8 @@ fn p123_account_info(agent: &ureq::Agent, cred: &str) -> AccountInfo {
             if code == 0 || code == 200 {
                 let d = v.get("data").cloned().unwrap_or(Value::Null);
                 info.valid = Some(true);
-                info.nickname = val_str(&d, &["Nickname", "nickname"]);
+                // 123 部分账号的 Nickname 直接返回手机号：昵称落盘前先脱敏，登录账号字段保留原值用于识别
+                info.nickname = mask_raw_phone(&val_str(&d, &["Nickname", "nickname"]));
                 info.account = val_str(&d, &["Phone", "phone", "Passport", "passport", "Email", "email"]);
                 let total = val_u64(&d, &["SpacePermanent"]) + val_u64(&d, &["SpaceTemp"]);
                 let used = val_u64(&d, &["SpaceUsed"]);
@@ -8369,10 +8388,126 @@ fn xl_account_info(agent: &ureq::Agent, cred: &str) -> AccountInfo {
     info
 }
 
+/// 解析蓝奏云个人中心页（mydisk.php?item=profile&action=mypower）中的用户名与存储空间。
+/// 返回 (脱敏手机号用户名, 已用字节, 总容量字节, 是否不限容量)。
+fn parse_lz_profile(html: &str) -> (String, Option<u64>, Option<u64>, bool) {
+    let phone_re = regex::Regex::new(r#"id=["']phone_id["'][^>]*>\s*([^<\s]+)\s*<"#).unwrap();
+    let mut name = phone_re
+        .captures(html)
+        .map(|c| c[1].trim().to_string())
+        .unwrap_or_default();
+    if name.is_empty() {
+        let masked_re = regex::Regex::new(r"\d{3}\*{4}\d{4}").unwrap();
+        if let Some(m) = masked_re.find(html) {
+            name = m.as_str().to_string();
+        }
+    }
+
+    // 去掉 HTML 注释（模板里有一段被注释掉的旧「已用 0.0 B / 不限」），只解析页面上实际展示的块
+    let visible = regex::Regex::new(r"(?s)<!--.*?-->").unwrap().replace_all(html, "");
+    let mut used = None;
+    let mut total = None;
+    let mut unlimited = false;
+    let quota_re = regex::Regex::new(
+        r#"(?s)云存储统计.{0,400}?<div[^>]*class=["'][^"']*mf2[^"']*["'][^>]*>(.*?)</div>"#,
+    )
+    .unwrap();
+    if let Some(cap) = quota_re.captures(&visible) {
+        let text = regex::Regex::new(r"<[^>]+>")
+            .unwrap()
+            .replace_all(&cap[1], " ")
+            .replace("&nbsp;", " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let (u, t, unl) = parse_lz_quota_text(&text);
+        used = u;
+        total = t;
+        unlimited = unl;
+    }
+    if !unlimited && total.is_none() {
+        // 兜底：存储空间一栏直接写「不限制」
+        let space_re = regex::Regex::new(r#"(?s)存储空间.{0,300}?不限制"#).unwrap();
+        if space_re.is_match(&visible) {
+            unlimited = true;
+        }
+    }
+    (name, used, total, unlimited)
+}
+
+/// 解析「已用 X / Y (pct%)」文本；支持「不限 / 不限制」与 B/KB/MB/GB/TB/PB 单位。
+fn parse_lz_quota_text(text: &str) -> (Option<u64>, Option<u64>, bool) {
+    let t = text.trim();
+    if t.is_empty() {
+        return (None, None, false);
+    }
+    let (left, right) = match t.split_once('/') {
+        Some(x) => x,
+        None => {
+            let unl = t.contains("不限") || t.contains("无限");
+            return (None, None, unl);
+        }
+    };
+    let parse_size = |s: &str| -> Option<u64> {
+        let num_re = regex::Regex::new(r"(?i)(\d+(?:\.\d+)?)\s*([kmgtp]?i?b|[kmgtp])?").unwrap();
+        let c = num_re.captures(s)?;
+        let v: f64 = c[1].parse().ok()?;
+        let unit = c
+            .get(2)
+            .map(|m| m.as_str().to_ascii_uppercase())
+            .unwrap_or_else(|| "B".to_string());
+        let exp = match unit.as_str() {
+            "B" => 0u32,
+            "K" | "KB" | "KIB" => 1,
+            "M" | "MB" | "MIB" => 2,
+            "G" | "GB" | "GIB" => 3,
+            "T" | "TB" | "TIB" => 4,
+            "P" | "PB" | "PIB" => 5,
+            _ => 0,
+        };
+        Some((v * 1024f64.powi(exp as i32)).round() as u64)
+    };
+    let unlimited = right.contains("不限") || right.contains("无限") || left.contains("不限") || left.contains("无限");
+    let used = parse_size(left);
+    if unlimited {
+        return (used, None, true);
+    }
+    let total = parse_size(right);
+    match total {
+        Some(t) if t > 0 => (Some(used.unwrap_or(0)), Some(t), false),
+        _ => (None, None, false),
+    }
+}
+
 fn lz_account_info(agent: &ureq::Agent, cred: &str) -> AccountInfo {
     let mut info = AccountInfo::default();
     match lz_params(agent, cred) {
-        Ok(_) => info.valid = Some(true),
+        Ok(_) => {
+            info.valid = Some(true);
+            // 个人中心页包含脱敏手机号用户名与存储空间（免费账号显示「已用 不限 / 不限」）
+            let h = vec![
+                hdr("Cookie", cred),
+                hdr("User-Agent", LZ_WEB_UA),
+                hdr("Referer", "https://pc.woozooo.com/mydisk.php"),
+            ];
+            if let Ok((st, html, _)) = http_raw(
+                agent,
+                "GET",
+                "https://pc.woozooo.com/mydisk.php?item=profile&action=mypower",
+                &h,
+                None,
+            ) {
+                if st == 200 {
+                    let (name, used, total, unlimited) = parse_lz_profile(&html);
+                    if !name.is_empty() {
+                        info.nickname = name;
+                    }
+                    info.used = used;
+                    info.total = total;
+                    info.unlimited = unlimited;
+                }
+            }
+        }
         Err(e) => {
             if e.contains("登录态无效") {
                 info.valid = Some(false);
@@ -8398,6 +8533,8 @@ pub fn supports_quota_info(p: Platform) -> bool {
             | Platform::Chengtong
             | Platform::Guangya
             | Platform::Webdav
+            | Platform::Aliyun
+            | Platform::Lanzou
     )
 }
 
@@ -8705,6 +8842,35 @@ pub fn mask_account(s: &str) -> String {
     format!("{}***{}", head, tail)
 }
 
+/// 是否为未脱敏的中国大陆手机号（支持 +86 / 86 前缀与空格、短横线分隔）
+pub fn raw_phone_digits(s: &str) -> Option<String> {
+    let compact: String = s
+        .trim()
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '-' | '(' | ')'))
+        .collect();
+    let d = if let Some(x) = compact.strip_prefix("+86") {
+        x
+    } else if compact.len() == 13 && compact.starts_with("86") {
+        &compact[2..]
+    } else {
+        compact.as_str()
+    };
+    if d.len() == 11 && d.starts_with('1') && d.chars().all(|c| c.is_ascii_digit()) {
+        Some(d.to_string())
+    } else {
+        None
+    }
+}
+
+/// 若字符串是未脱敏手机号则脱敏为 `138****1234`，否则原样返回（去首尾空白）
+pub fn mask_raw_phone(s: &str) -> String {
+    match raw_phone_digits(s) {
+        Some(d) => mask_account(&d),
+        None => s.trim().to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -8755,9 +8921,49 @@ mod tests {
     }
 
     #[test]
+    fn mask_raw_phone_works() {
+        assert_eq!(mask_raw_phone("13456884664"), "134****4664");
+        assert_eq!(mask_raw_phone("+86 134-5688-4664"), "134****4664");
+        assert_eq!(mask_raw_phone("8613456884664"), "134****4664");
+        assert_eq!(mask_raw_phone("134****4664"), "134****4664");
+        assert_eq!(mask_raw_phone("轨迹"), "轨迹");
+        assert_eq!(mask_raw_phone("1380000123"), "1380000123");
+    }
+
+    #[test]
     fn lanzou_acw_sc_v2_vector() {
         assert_eq!(lz_acw_sc_v2("0123456789ABCDEF0123456789ABCDEF01234567"), "d2c7186598ab1a508a4f6064e4fa746323ab17c6");
         assert_eq!(lz_acw_sc_v2("short"), "");
+    }
+
+    #[test]
+    fn parse_lanzou_profile_unlimited_and_finite_quota() {
+        let html = r##"<span id="phone_id">134****4664</span>
+            <div class="mf"><div class="mf1">云存储统计: </div>
+            <!--<div class="mf2"><img src="images/ds.gif" /> 已用 <font>0.0 B</font> / 不限 (<b> 0% </b>)</div>-->
+            <div class="mf2"><img src="images/ds.gif" /> 已用 <font color="#FF8800" size="5">不限</font> / 不限 (<b> 0% </b>)</div></div>
+            <div class="mf"><div class="mf1">存储空间: </div><div class="mf2">不限制</div></div>"##;
+        let (name, used, total, unlimited) = parse_lz_profile(html);
+        assert_eq!(name, "134****4664");
+        assert_eq!(used, None);
+        assert_eq!(total, None);
+        assert!(unlimited);
+
+        let finite = r#"<span id="phone_id">138****0000</span>
+            <div class="mf"><div class="mf1">云存储统计: </div>
+            <div class="mf2"><img src="images/ds.gif" /> 已用 <font>1.50 GB</font> / 10 GB (<b> 15% </b>)</div></div>"#;
+        let (name, used, total, unlimited) = parse_lz_profile(finite);
+        assert_eq!(name, "138****0000");
+        assert_eq!(used, Some(1610612736));
+        assert_eq!(total, Some(10737418240));
+        assert!(!unlimited);
+        assert_eq!(parse_lz_quota_text("已用 12 MB / 不限 ( 0% )"), (Some(12 * 1024 * 1024), None, true));
+    }
+
+    #[test]
+    fn aliyun_and_lanzou_report_quota() {
+        assert!(supports_quota_info(Platform::Aliyun));
+        assert!(supports_quota_info(Platform::Lanzou));
     }
 
     #[test]

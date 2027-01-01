@@ -169,6 +169,57 @@ public class JobsDialog extends Dialog {
         emptyTv.setVisibility(empty ? View.VISIBLE : View.GONE);
     }
 
+    private void refreshLater() {
+        act.ui.postDelayed(new Runnable() {
+            @Override public void run() { refreshFromServer(); }
+        }, 200);
+    }
+
+    /**
+     * 删除任务：还有已下载的文件时先弹确认窗（与桌面端一致），让用户选
+     * 「删除记录和文件」或「仅移除记录」；没有文件（上传任务、文件已不在）则直接移除记录。
+     */
+    private void confirmRemove(final long id, final JSONObject t) {
+        if (t == null || !t.optBoolean("has_file", false)) {
+            act.taskOp(id, "remove", true);
+            refreshLater();
+            return;
+        }
+        String label = Ui.s(t, "label", Ui.s(t, "name", "任务"));
+        String fileName = Ui.s(t, "name");
+        int status = t.optInt("status", 0);
+        StringBuilder msg = new StringBuilder();
+        msg.append("任务：").append(label);
+        if (!fileName.isEmpty()) msg.append("\n文件：").append(fileName);
+        if (status == 3) {
+            msg.append("\n\n是否同时删除已下载的文件（下载/armory 里的文件）？");
+        } else {
+            msg.append("\n\n是否同时删除已下载的文件？未下载完的文件删掉后无法断点续传。");
+        }
+        android.app.AlertDialog.Builder b = Ui.alert(act)
+                .setTitle("删除任务")
+                .setMessage(msg.toString())
+                .setPositiveButton("删除记录和文件", new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface d, int w) {
+                        act.taskOp(id, "remove", true);
+                        refreshLater();
+                    }
+                })
+                .setNegativeButton("仅移除记录", new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface d, int w) {
+                        act.taskOp(id, "remove", false);
+                        refreshLater();
+                    }
+                })
+                .setNeutralButton("取消", null);
+        android.app.AlertDialog d = b.create();
+        d.show();
+        // 按钮文字颜色跟主题走（与 KomiScreen 的弹窗一致）
+        try { d.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setTextColor(Ui.text); } catch (Throwable ignored) {}
+        try { d.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).setTextColor(Ui.text); } catch (Throwable ignored) {}
+        try { d.getButton(android.app.AlertDialog.BUTTON_NEUTRAL).setTextColor(Ui.text); } catch (Throwable ignored) {}
+    }
+
     private final class Adapter extends BaseAdapter {
         @Override public int getCount() { return items.size(); }
         @Override public Object getItem(int position) { return items.get(position); }
@@ -257,10 +308,12 @@ public class JobsDialog extends Dialog {
                 if (status == 1 && t.optBoolean("pausing", false) && "pause".equals(op)) b.setEnabled(false);
                 b.setOnClickListener(new View.OnClickListener() {
                     @Override public void onClick(View v) {
+                        if ("remove".equals(op)) {
+                            confirmRemove(id, t);
+                            return;
+                        }
                         act.taskOp(id, op);
-                        act.ui.postDelayed(new Runnable() {
-                            @Override public void run() { refreshFromServer(); }
-                        }, 200);
+                        refreshLater();
                     }
                 });
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, Ui.dp(38), 1f);

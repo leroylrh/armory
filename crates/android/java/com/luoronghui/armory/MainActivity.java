@@ -571,8 +571,11 @@ public class MainActivity extends android.app.Activity {
         }
     }
 
-    public void taskOp(long id, String op) {
-        JSONObject env = sync("task.op", Ui.kv("id", id, "op", op));
+    public void taskOp(long id, String op) { taskOp(id, op, true); }
+
+    /** deleteFile 仅对 remove 生效：false = 只移除任务记录、保留已下载的文件 */
+    public void taskOp(long id, String op, boolean deleteFile) {
+        JSONObject env = sync("task.op", Ui.kv("id", id, "op", op, "delete_file", deleteFile));
         if (!env.optBoolean("ok", false)) armoryShowToast(env.optString("error", "操作失败"));
     }
 
@@ -1116,6 +1119,55 @@ public class MainActivity extends android.app.Activity {
         File out = uniqueArmoryFile(base, name);
         copyFileTo(src, out);
         return "应用外部目录/Download/armory/" + out.getName() + "\n" + ArmoryFilesProvider.uriFor(out).toString();
+    }
+
+    /**
+     * 删除下载完成时发布到公共「下载/armory」的文件（uri 为发布时记录的 content:// URI）。
+     * - 直写公共目录 / 应用外部目录的文件：URI 里编码了绝对路径（ArmoryFilesProvider），校验在允许目录内后按路径删除；
+     * - Android 10+ MediaStore 写入的条目：由本应用创建，直接经 ContentResolver 删除；
+     * 文件已不在（用户自己删过）视为成功；真正删不掉时抛异常由调用方提示。
+     */
+    public void deleteArmoryFile(String uriStr) throws Exception {
+        if (uriStr == null) return;
+        String s = uriStr.trim();
+        if (s.isEmpty()) return;
+        Uri uri = Uri.parse(s);
+        if ("content".equals(uri.getScheme()) && ArmoryFilesProvider.AUTHORITY.equals(uri.getAuthority())) {
+            String enc = uri.getEncodedPath();
+            if (enc == null || !enc.startsWith("/f/")) throw new Exception("无法识别的文件地址");
+            File f = new File(Uri.decode(enc.substring(3)));
+            if (!isArmoryDeletable(f)) throw new Exception("拒绝删除不在下载目录里的文件");
+            if (f.isFile() && !f.delete() && f.isFile()) throw new Exception("文件无法删除：可能被占用或没有权限");
+            return;
+        }
+        try {
+            getContentResolver().delete(uri, null, null);
+        } catch (SecurityException e) {
+            throw new Exception("没有权限删除该文件：" + e.getMessage());
+        }
+    }
+
+    /** 只允许删除本应用目录与公共「下载/armory」下的文件（与 ArmoryFilesProvider 的放行范围一致） */
+    private boolean isArmoryDeletable(File f) {
+        try {
+            String cp = f.getCanonicalPath();
+            java.util.ArrayList<String> roots = new java.util.ArrayList<>();
+            if (getFilesDir() != null) roots.add(getFilesDir().getAbsolutePath());
+            if (getCacheDir() != null) roots.add(getCacheDir().getAbsolutePath());
+            if (getExternalFilesDir(null) != null) roots.add(getExternalFilesDir(null).getAbsolutePath());
+            if (getExternalCacheDir() != null) roots.add(getExternalCacheDir().getAbsolutePath());
+            File pub = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS);
+            if (pub != null) {
+                roots.add(new File(pub, "armory").getAbsolutePath());
+                roots.add(new File(pub, "Armory").getAbsolutePath());
+            }
+            for (String r0 : roots) {
+                String r = new File(r0).getCanonicalPath();
+                if (cp.startsWith(r + File.separator)) return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 
     private String publishViaMediaStore(File src, String name, String relPath) throws Exception {

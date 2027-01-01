@@ -908,7 +908,7 @@ public class YunxScreen extends Page {
                 JSONObject it = pan.optJSONObject(i);
                 if (it == null || !it.optBoolean("logged", false) || !it.optBoolean("can_drive", false)) continue;
                 JSONObject info = quotaInfoOf(it);
-                if (info == null || info.optLong("total", 0L) <= 0L || !info.optBoolean("valid", true)) { need = true; break; }
+                if (info == null || (!info.optBoolean("unlimited", false) && info.optLong("total", 0L) <= 0L) || !info.optBoolean("valid", true)) { need = true; break; }
             }
         }
         if (!need) return;
@@ -1064,6 +1064,7 @@ public class YunxScreen extends Page {
 
         JSONObject info = quotaInfoOf(item);
         boolean hasQuota = logged && !acctInvalid && info != null && info.optLong("total", 0L) > 0L;
+        boolean unlimited = logged && !acctInvalid && info != null && info.optBoolean("unlimited", false);
 
         if (hasQuota) {
             final long used = info.optLong("used", 0L);
@@ -1109,6 +1110,8 @@ public class YunxScreen extends Page {
                 String pa = pObj != null ? Ui.s(pObj, "acct_text") : "";
                 if (isVideo) {
                     secondLine = pa.length() > 0 ? pa : (nickShownOnTop ? "已登录 · 点卡片查看账号详情" : (pn.length() > 0 && !pn.equals(title) && !pn.startsWith("已登录") ? pn : "已登录"));
+                } else if (unlimited) {
+                    secondLine = pa.length() > 0 ? (pa + " · 存储空间：不限") : "存储空间：不限";
                 } else {
                     String base = pa.length() > 0 ? pa : pn;
                     if (base.length() == 0) base = "已登录";

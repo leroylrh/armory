@@ -240,7 +240,7 @@ pub fn account_platforms() -> Vec<AccountPlatform> {
             label: "123 云盘",
             web: "https://www.123pan.com/",
             embed: false,
-            hint: "网页登录会自动读取网页端 authorToken；手动兜底：F12 → Application → Local Storage → www.123pan.com → 复制 authorToken 的值，按 authorToken=值 粘贴",
+            hint: "网页登录会自动读取网页端 authorToken；手动兜底：F12 → Application → Local Storage → user.123pan.cn → 复制 authorToken 的值，按 authorToken=值 粘贴",
         },
         AccountPlatform {
             key: "115",

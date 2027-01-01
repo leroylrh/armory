@@ -160,6 +160,9 @@ impl NativeTask {
             TaskResult::Done { uri, .. } => uri.clone().unwrap_or_default(),
             _ => String::new(),
         };
+        // 是否还有已下载到本地的文件：已完成任务已发布到公共「下载/armory」（以 uri 标识），
+        // 未完成 / 保存失败的任务则是下载目录里的暂存文件本身；删除任务时据此询问是否连文件一起删
+        let has_file = !uri.is_empty() || self.dest.is_file();
         json!({
             "id": self.id,
             "label": self.label,
@@ -177,6 +180,7 @@ impl NativeTask {
             "has_resume": has_resume,
             "can_open": can_open,
             "can_pause": can_pause,
+            "has_file": has_file,
             "uri": uri,
             "kind": "download",
         })
@@ -227,6 +231,7 @@ impl NativeTask {
             "has_resume": false,
             "can_open": false,
             "can_pause": false,
+            "has_file": false,
             "uri": "",
             "kind": "upload",
         })
@@ -1050,7 +1055,10 @@ impl TaskManager {
         self.persist();
     }
 
-    fn op(&self, id: u64, op: &str) -> Result<Value, String> {
+    /// `delete_file`：仅对 `remove` / `delete` 有意义，true 时同时删除已下载的文件
+    /// （完成时发布到公共「下载/armory」的文件 + 未完成时的暂存文件与断点信息），
+    /// false 时只移除任务记录、保留文件。
+    fn op(&self, id: u64, op: &str, delete_file: bool) -> Result<Value, String> {
         match op {
             "open_downloads_dir" => {
                 crate::open_downloads_dir()?;
@@ -1100,13 +1108,26 @@ impl TaskManager {
                     t.pause.store(false, Ordering::Relaxed);
                     t.cancel.store(true, Ordering::Relaxed);
                 }
+                let published_uri = match &*t.result.lock().unwrap_or_else(|e| e.into_inner()) {
+                    TaskResult::Done { uri, .. } => uri.clone().unwrap_or_default(),
+                    _ => String::new(),
+                };
                 if let Ok(mut list) = self.tasks.lock() {
                     list.retain(|x| x.id != id);
                 }
-                // 清理残留临时文件，避免下次同名误判（上传任务的缓存文件由上传线程自行清理）
-                if !t.is_upload {
+                if delete_file && !t.is_upload {
+                    // 清理残留临时文件，避免下次同名误判（上传任务的缓存文件由上传线程自行清理）
                     let _ = std::fs::remove_file(&t.dest);
                     let _ = std::fs::remove_file(format!("{}.shxmeta", t.dest.display()));
+                    // 已完成的下载在保存时会发布到公共「下载/armory」并删掉暂存文件，
+                    // 这里按发布时记录的 content:// URI 把公共目录里的文件也删掉
+                    if !published_uri.is_empty() {
+                        if let Err(e) = crate::delete_published_file(&published_uri) {
+                            if let Some(s) = super::service() {
+                                s.push_notice(format!("已移除任务，但删除已下载的文件失败：{}", e));
+                            }
+                        }
+                    }
                 }
             }
             "open" => {
@@ -1195,7 +1216,7 @@ pub fn handle(svc: &Arc<Service>, action: &str, a: &Value) -> Option<Result<Valu
             arg_bool(a, "is_hls", false),
             arg_s(a, "title").to_string(),
         ).map(|id| json!({"id": id})),
-        "task.op" => tm.op(arg_i64(a, "id", 0) as u64, arg_s(a, "op")),
+        "task.op" => tm.op(arg_i64(a, "id", 0) as u64, arg_s(a, "op"), arg_bool(a, "delete_file", true)),
         _ => return None,
     })
 }

@@ -68,6 +68,7 @@ fn info_to_json(i: &drive::AccountInfo) -> Value {
         "account": i.account,
         "used": i.used,
         "total": i.total,
+        "unlimited": i.unlimited,
         "err": i.err,
     })
 }
@@ -88,7 +89,10 @@ fn account_json(key: &str, a: &yunx::PanAccount, is_primary: bool, info: Option<
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
     let name = if !dn.is_empty() {
-        if !is_vid && a.remark.trim().is_empty() && a.nickname.trim().is_empty() {
+        if !is_vid && a.remark.trim().is_empty() && drive::raw_phone_digits(&dn).is_some() {
+            // 手机号作为昵称（如 123 云盘）时脱敏展示
+            drive::mask_raw_phone(&dn)
+        } else if !is_vid && a.remark.trim().is_empty() && a.nickname.trim().is_empty() {
             drive::mask_account(&dn)
         } else {
             dn
@@ -433,7 +437,7 @@ pub fn handle(svc: &Arc<Service>, action: &str, a: &Value) -> Option<Result<Valu
                     None => video::account_info(&key, &cred),
                 };
                 if let Some(pl) = pl_opt {
-                    if info.valid == Some(true) && info.total.unwrap_or(0) == 0 && drive::supports_quota_info(pl) {
+                    if info.valid == Some(true) && info.total.unwrap_or(0) == 0 && !info.unlimited && drive::supports_quota_info(pl) {
                         std::thread::sleep(Duration::from_millis(1200));
                         let again = drive::account_info(pl, &cred);
                         if again.used.is_some() || again.total.unwrap_or(0) > 0 {

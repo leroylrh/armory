@@ -230,6 +230,38 @@ pub fn publish_preview_uri(src: &Path, display_name: &str) -> Result<(String, St
     }
 }
 
+/// 删除下载完成时发布到公共「下载/armory」的文件（`uri` 为发布时记录的 content:// URI）：
+/// 直写公共目录 / 应用外部目录的文件按路径删除，MediaStore 写入的条目走 ContentResolver 删除；
+/// 文件已不在（用户自己删过）视为成功。
+pub fn delete_published_file(uri: &str) -> Result<(), String> {
+    if uri.trim().is_empty() {
+        return Ok(());
+    }
+    let (vm_ptr, act) = share::target().ok_or_else(|| "未初始化 Android 环境".to_string())?;
+    let vm = unsafe { JavaVM::from_raw(vm_ptr as *mut RawJavaVM) }.map_err(|e| format!("JavaVM: {}", e))?;
+    let mut env = vm.attach_current_thread().map_err(|e| format!("attach: {}", e))?;
+    let activity = unsafe { JObject::from_raw(act as jobject) };
+    let res: jni::errors::Result<()> = (|| {
+        let u = env.new_string(uri)?;
+        let _r = env.call_method(
+            &activity,
+            "deleteArmoryFile",
+            "(Ljava/lang/String;)V",
+            &[(&u).into()],
+        )?;
+        let _ = env.delete_local_ref(u);
+        Ok(())
+    })();
+    if let Err(e) = res {
+        let text = take_exception_text(&mut env);
+        return Err(match text {
+            Some(t) if !t.is_empty() => t,
+            _ => format!("删除已下载文件失败: {}", e),
+        });
+    }
+    Ok(())
+}
+
 /// 用系统文件管理器打开公共「下载/Armory」目录（不存在时回退到「下载」）
 pub fn open_downloads_dir() -> Result<(), String> {
     let (vm_ptr, act) = share::target().ok_or_else(|| "未初始化 Android 环境".to_string())?;

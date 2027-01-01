@@ -42,7 +42,7 @@ pub use share::{init as init_share, poll_shared_text, store_shared_text, take_sh
 
 #[cfg(target_os = "android")]
 pub use sys::{
-    app_icon_rgba, back_toast, clipboard_text, cancel_download_notification, copy_text, exit_app, has_all_files_permission, has_install_permission,
+    app_icon_rgba, back_toast, clipboard_text, cancel_download_notification, copy_text, delete_published_file, exit_app, has_all_files_permission, has_install_permission,
     has_notification_permission, ime_bottom_px, install_apk, is_ignoring_battery_optimizations, list_installed_apps_json,
     notification_permission_applicable, notify_download, open_app, open_app_info, open_downloads_dir, open_file_uri, open_url,
     pick_files_open, pick_files_running, pick_files_take, publish_preview_uri, publish_to_downloads,

@@ -126,7 +126,8 @@ pub fn specs() -> &'static [LoginSpec] {
         LoginSpec {
             key: "123",
             label: "123 云盘",
-            url: "https://www.123pan.com/",
+            // 直接进登录页：www.123pan.com 是官网宣传主页，没有登录入口
+            url: "https://user.123pan.cn/centerlogin",
             probe: Probe::Script { js: SCRIPT_123, parse: parse_123 },
         },
         LoginSpec {
@@ -361,6 +362,16 @@ mod tests {
         assert!(parse_aliyun(&raw).unwrap().contains("refresh_token"));
         assert!(parse_aliyun("\"abcdefghijklmnop1234\"").unwrap().contains("refresh_token"));
         assert!(parse_aliyun("\"short\"").is_none());
+    }
+
+    #[test]
+    fn drive_login_urls_are_direct_login_pages() {
+        // 123 云盘首页（www.123pan.com）只是官网宣传页，必须直接打开登录页才能看到登录入口
+        let p123 = spec_for("123").expect("123 云盘应有网页登录规格");
+        assert!(p123.url.contains("user.123pan.cn/centerlogin"), "123 url={}", p123.url);
+        // 天翼云盘桌面登录页（页面内嵌 open.e.189.cn 的扫码登录 iframe）
+        let tianyi = spec_for("tianyi").expect("天翼云盘应有网页登录规格");
+        assert_eq!(tianyi.url, "https://cloud.189.cn/web/login.html");
     }
 
     #[test]
