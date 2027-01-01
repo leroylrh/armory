@@ -53,6 +53,9 @@ fn entry_json(svc: &Service, e: &AndroidApp, upd_cache: &HashMap<String, Value>)
         "update_avail": upd.is_some(),
         "latest_version": upd.and_then(|v| v.get("latest")).and_then(|x| x.as_str()).unwrap_or(""),
         "release_url": upd.and_then(|v| v.get("url")).and_then(|x| x.as_str()).unwrap_or(""),
+        // 直装安装包信息：GitHub Release 的 .apk 资产，或官网下载页里找到的 .apk 直链；找不到时为空，界面回退打开发布页
+        "apk_url": upd.and_then(|v| v.get("apk_url")).and_then(|x| x.as_str()).unwrap_or(""),
+        "apk_name": upd.and_then(|v| v.get("apk_name")).and_then(|x| x.as_str()).unwrap_or(""),
     })
 }
 
@@ -938,7 +941,7 @@ fn start_update_check(svc: &Arc<Service>, manual: bool) -> Result<Value, String>
                     let mut gh_ok = false;
                     let mut last_err = String::new();
 
-                    // 1) GitHub Release（优先级最高，版本号规整可靠）
+                    // 1) GitHub Release（优先级最高，版本号规整可靠）；有 .apk 资产时顺带记下直装链接
                     if !c.repo.is_empty() {
                         match armory_core::komi::latest_release(&gh_agent, &c.repo, &token) {
                             Ok(rel) => {
@@ -951,7 +954,14 @@ fn start_update_check(svc: &Arc<Service>, manual: bool) -> Result<Value, String>
                                         } else {
                                             rel.html_url.clone()
                                         };
-                                        found = Some(json!({"latest": raw, "tag": tag, "url": url, "src": "github"}));
+                                        let mut item = json!({"latest": raw, "tag": tag, "url": url, "src": "github"});
+                                        if let Some(a) = android_apps::pick_apk_asset(&rel.assets) {
+                                            if let Some(obj) = item.as_object_mut() {
+                                                obj.insert("apk_url".into(), json!(a.url));
+                                                obj.insert("apk_name".into(), json!(a.name));
+                                            }
+                                        }
+                                        found = Some(item);
                                     }
                                 }
                             }
@@ -961,26 +971,46 @@ fn start_update_check(svc: &Arc<Service>, manual: bool) -> Result<Value, String>
                         }
                     }
 
-                    // 2) 官网网页提取版本号：GitHub 未检出更新时也兜底；先看首页，再跟进首页里的「下载」子页面
+                    // 2) 官网网页提取版本号：GitHub 未检出更新时也兜底；先看首页，再跟进首页里的「下载」子页面；
+                    //    同时在首页与下载页里找 .apk 直链，作为「更新」按钮的直接下载安装包
                     if found.is_none() && !c.home.is_empty() {
                         match fetch_html(&c.home) {
                             Ok(html) => {
+                                let mut ver_hit: Option<(String, String)> = None;
+                                let mut apk_hit: Option<(String, String)> = android_apps::find_apk_link(&c.home, &html);
                                 if let Some(ver) = armory_core::android_apps::official_latest_version(&html, &c.local_ver) {
                                     if ver_gt_local(&ver, &c.local_ver) {
-                                        found = Some(json!({"latest": ver, "tag": ver, "url": c.home, "src": "homepage"}));
+                                        ver_hit = Some((ver, c.home.clone()));
                                     }
                                 }
-                                if found.is_none() {
+                                if ver_hit.is_none() || apk_hit.is_none() {
                                     for page_url in find_download_page_urls(&c.home, &html) {
                                         if let Ok(page_html) = fetch_html(&page_url) {
-                                            if let Some(ver) = armory_core::android_apps::official_latest_version(&page_html, &c.local_ver) {
-                                                if ver_gt_local(&ver, &c.local_ver) {
-                                                    found = Some(json!({"latest": ver, "tag": ver, "url": page_url, "src": "homepage"}));
-                                                    break;
+                                            if apk_hit.is_none() {
+                                                apk_hit = android_apps::find_apk_link(&page_url, &page_html);
+                                            }
+                                            if ver_hit.is_none() {
+                                                if let Some(ver) = armory_core::android_apps::official_latest_version(&page_html, &c.local_ver) {
+                                                    if ver_gt_local(&ver, &c.local_ver) {
+                                                        ver_hit = Some((ver, page_url.clone()));
+                                                    }
                                                 }
+                                            }
+                                            if ver_hit.is_some() && apk_hit.is_some() {
+                                                break;
                                             }
                                         }
                                     }
+                                }
+                                if let Some((ver, page_url)) = ver_hit {
+                                    let mut item = json!({"latest": ver, "tag": ver, "url": page_url, "src": "homepage"});
+                                    if let Some((apk_url, apk_name)) = apk_hit {
+                                        if let Some(obj) = item.as_object_mut() {
+                                            obj.insert("apk_url".into(), json!(apk_url));
+                                            obj.insert("apk_name".into(), json!(apk_name));
+                                        }
+                                    }
+                                    found = Some(item);
                                 }
                             }
                             Err(e) => {
@@ -1210,3 +1240,4 @@ fn rediscover_one(svc: &Arc<Service>, pkg: &str) -> Result<Value, String> {
         "list": build_list_json(svc),
     }))
 }
+

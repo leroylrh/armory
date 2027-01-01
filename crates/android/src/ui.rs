@@ -145,6 +145,13 @@ pub(crate) enum TaskResume {
         name: String,
         url: String,
     },
+    /// 本机软件更新：下载完成后调起系统安装器，不记入 Komi Store 已安装列表
+    LocalUpdate {
+        name: String,
+        url: String,
+        #[serde(default)]
+        pkg: String,
+    },
     Direct {
         url: String,
         name: String,
@@ -764,6 +771,11 @@ impl ArmoryApp {
         match resume {
             TaskResume::Asset { name, url, meta } => self.start_asset_download(ctx, name, url, meta),
             TaskResume::Update { name, url } => self.start_update_install(ctx, name, url),
+            TaskResume::LocalUpdate { name, url, pkg } => {
+                // 原生界面走 tasks_api::add_local_update；旧 egui 界面已停用，这里仅保持恢复路径完整
+                let meta = Some(("__local_update__".to_string(), pkg, String::new()));
+                self.start_asset_download(ctx, name, url, meta);
+            }
             TaskResume::Direct { url, name } => {
                 let job = self.yunx.direct_download(&url, &name);
                 self.submit_yunx_job(ctx, job);
@@ -1215,7 +1227,8 @@ impl ArmoryApp {
                         }
                         // 调起系统安装器成功后记入「已安装」列表（与桌面端安装记录一致）；自身更新用哨兵不写 Komi
                         if let (Some((full, repo_name, version)), Some(Ok(()))) = (&record, &install) {
-                            if full != "__app_update__" {
+                            // "__" 开头的是内部哨兵（自更新 / 本机软件更新），不写入 Komi「已安装」
+                            if !full.starts_with("__") {
                                 let mut f = komi::load();
                                 f.installed.retain(|i| !i.full_name.eq_ignore_ascii_case(full));
                                 f.installed.insert(

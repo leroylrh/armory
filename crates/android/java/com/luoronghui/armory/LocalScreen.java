@@ -327,6 +327,40 @@ public class LocalScreen extends Page {
         });
     }
 
+    /** 更新按钮：有 .apk 直链时直接加入下载任务，下载完成后由核心自动拉起系统安装器；找不到直链时回退到发布页 / 下载页（GitHub 链接改为在 Komi 仓库详情里打开） */
+    private void startUpdate(final JSONObject e, final String releaseUrl) {
+        final String apkUrl = Ui.s(e, "apk_url").trim();
+        if (apkUrl.length() == 0) {
+            String target = releaseUrl == null ? "" : releaseUrl.trim();
+            if (target.length() == 0) {
+                act.toast("该应用暂无可用的更新下载地址");
+                return;
+            }
+            String repoName = parseGithubRepoName(target);
+            if (repoName.length() > 0) {
+                // 回退目标在 GitHub 上：统一转到 Komi Store 的仓库详情页（可看 README 与内置翻译），不跳系统浏览器
+                act.openKomiGithubRepo(repoName, "https://github.com/" + repoName);
+            } else {
+                act.openUrl(target);
+            }
+            return;
+        }
+        String apkName = Ui.s(e, "apk_name").trim();
+        if (apkName.length() == 0) apkName = "update.apk";
+        final String pkg = Ui.s(e, "package");
+        final String appName = Ui.s(e, "name");
+        act.async("task.add_local_update", Ui.kv("name", apkName, "url", apkUrl, "package", pkg), new MainActivity.Cb() {
+            @Override public void done(boolean ok, Object data, String err) {
+                if (ok) {
+                    act.toast("已开始下载「" + appName + "」更新包，完成后自动安装");
+                    act.showJobs();
+                } else {
+                    act.toast(err != null && err.length() > 0 ? err : "添加更新任务失败");
+                }
+            }
+        });
+    }
+
     private void applyFilter() {
         String q = searchEdit.getText().toString().trim().toLowerCase(Locale.ROOT);
         filtered.clear();
@@ -677,6 +711,7 @@ public class LocalScreen extends Page {
             String relUrl = Ui.s(e, "release_url").trim();
             if (relUrl.isEmpty() && ghLink.length() > 0) relUrl = ghLink.replaceAll("/+$", "") + "/releases";
             final String finalReleaseUrl = relUrl;
+            final boolean canUpdateNow = updateAvail && (Ui.s(e, "apk_url").trim().length() > 0 || finalReleaseUrl.length() > 0);
 
             LinearLayout card = Ui.vBox(act);
             float fs = Math.max(1f, Math.min(1.4f, act.getResources().getConfiguration().fontScale));
@@ -705,9 +740,9 @@ public class LocalScreen extends Page {
             TextView pill = Ui.tv(act, updateAvail ? "可更新" : (installed ? "已安装" : "未安装"), 11, updateAvail ? Ui.warnFg : (installed ? Ui.text : Ui.muted), updateAvail);
             pill.setPadding(Ui.dp(8), Ui.dp(2), Ui.dp(8), Ui.dp(2));
             pill.setBackground(Ui.shape(updateAvail ? Ui.warnBg : Ui.accentBg, 10));
-            if (updateAvail && finalReleaseUrl.length() > 0) {
+            if (canUpdateNow) {
                 pill.setOnClickListener(new View.OnClickListener() {
-                    @Override public void onClick(View v) { act.openUrl(finalReleaseUrl); }
+                    @Override public void onClick(View v) { startUpdate(e, finalReleaseUrl); }
                 });
             }
             LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -736,13 +771,13 @@ public class LocalScreen extends Page {
             top.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             card.addView(top);
 
-            // 操作按钮同行：可更新时先放更新；有打开就显示打开；有真实官网就显示官网；有 GitHub 就显示 GitHub；最后是更多
+            // 操作按钮同行：可更新时先放更新（有 .apk 直链直接下载安装，否则打开发布页）；有打开就显示打开；有真实官网就显示官网；有 GitHub 就显示 GitHub；最后是更多
             List<String> btnLabels = new ArrayList<>();
             List<View.OnClickListener> btnCbs = new ArrayList<>();
-            if (updateAvail && finalReleaseUrl.length() > 0) {
+            if (canUpdateNow) {
                 btnLabels.add("更新");
                 btnCbs.add(new View.OnClickListener() {
-                    @Override public void onClick(View v) { act.openUrl(finalReleaseUrl); }
+                    @Override public void onClick(View v) { startUpdate(e, finalReleaseUrl); }
                 });
             }
             if (installed) {

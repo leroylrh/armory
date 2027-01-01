@@ -1528,6 +1528,166 @@ pub fn homepage_corroborated_by_readme(agent: &ureq::Agent, github_repo_url: &st
     }
 }
 
+// ---------------------------------------------------------------------------
+// 本机软件更新：安装包（.apk）直链发现
+// ---------------------------------------------------------------------------
+
+fn pct_decode_loose(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            let hex = |c: u8| -> Option<u8> {
+                match c {
+                    b'0'..=b'9' => Some(c - b'0'),
+                    b'a'..=b'f' => Some(c - b'a' + 10),
+                    b'A'..=b'F' => Some(c - b'A' + 10),
+                    _ => None,
+                }
+            };
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push(h * 16 + l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+/// 安装包文件名打分：只接受 .apk，优先 universal / arm64 / 真机可用包，压低 x86 模拟器包
+fn apk_asset_score(name: &str) -> i32 {
+    let l = name.to_lowercase();
+    if !l.ends_with(".apk") || l.len() <= 4 {
+        return i32::MIN;
+    }
+    let mut s = 10;
+    if l.contains("universal") {
+        s += 5;
+    }
+    if l.contains("arm64") || l.contains("aarch64") {
+        s += 4;
+    }
+    if l.contains("armeabi") || l.contains("v7a") {
+        s += 2;
+    }
+    if l.contains("android") || l.contains("armory") || l.contains("app") {
+        s += 1;
+    }
+    if l.contains("x86") {
+        s -= 4;
+    }
+    if l.contains("source") || l.contains("symbols") || l.contains("debug") {
+        s -= 6;
+    }
+    s
+}
+
+/// 从 Release 资产里挑选 Android 安装包直链
+pub fn pick_apk_asset(assets: &[crate::komi::Asset]) -> Option<&crate::komi::Asset> {
+    assets
+        .iter()
+        .filter(|a| apk_asset_score(&a.name) > i32::MIN && !a.url.trim().is_empty())
+        .max_by_key(|a| apk_asset_score(&a.name))
+}
+
+/// 从 .apk 链接里解析文件名（路径段或查询参数，如 download.php?file=app.apk）
+pub fn apk_file_name_from_url(url: &str) -> String {
+    let no_frag = url.split('#').next().unwrap_or(url);
+    let path = no_frag.split('?').next().unwrap_or(no_frag);
+    let seg = pct_decode_loose(path.rsplit('/').next().unwrap_or(""));
+    if seg.to_ascii_lowercase().ends_with(".apk") && seg.len() > 4 {
+        return seg;
+    }
+    if let Some((_, q)) = no_frag.split_once('?') {
+        for part in q.split('&') {
+            let v = part.split_once('=').map(|x| x.1).unwrap_or(part);
+            let v = pct_decode_loose(v);
+            if v.to_ascii_lowercase().ends_with(".apk") && v.len() > 4 {
+                return v.rsplit('/').next().unwrap_or(&v).to_string();
+            }
+        }
+    }
+    "update.apk".to_string()
+}
+
+/// 把网页里的 href 解析成绝对地址（支持 //、/、相对路径；非 http(s) 返回空串）
+fn resolve_href_for_apk(base: &str, href: &str) -> String {
+    let h = href.trim().split('#').next().unwrap_or("").trim();
+    if h.is_empty() || h.starts_with("javascript:") || h.starts_with("mailto:") {
+        return String::new();
+    }
+    let lower = h.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return h.to_string();
+    }
+    let (scheme, rest) = base.split_once("://").map(|x| (x.0, x.1)).unwrap_or(("https", base));
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.is_empty() {
+        return String::new();
+    }
+    if let Some(stripped) = h.strip_prefix("//") {
+        return format!("{}://{}", scheme, stripped);
+    }
+    if h.starts_with('/') {
+        return format!("{}://{}{}", scheme, authority, h);
+    }
+    let (_, path_part) = rest.split_once('/').unwrap_or((rest, ""));
+    let base_dir = path_part.rfind('/').map(|i| &path_part[..i + 1]).unwrap_or("");
+    if base_dir.is_empty() {
+        format!("{}://{}/{}", scheme, authority, h)
+    } else {
+        format!("{}://{}{}{}", scheme, authority, base_dir, h)
+    }
+}
+
+/// 从网页 HTML 中查找 .apk 直链（a[href] 与正文中的绝对地址都识别），多个候选时取评分最高的
+pub fn find_apk_link(base: &str, html: &str) -> Option<(String, String)> {
+    let mut best: Option<(i32, String, String)> = None;
+    let mut consider = |raw: &str| {
+        let h = html_unescape(raw.trim());
+        let h = h.trim_matches(|c| c == '"' || c == '\'' || c == '<' || c == '>' || c == ' ');
+        if h.is_empty() || h.len() > 600 {
+            return;
+        }
+        let lower = h.to_ascii_lowercase();
+        if !lower.contains(".apk") {
+            return;
+        }
+        if lower.starts_with("javascript:") || lower.starts_with("mailto:") {
+            return;
+        }
+        let full = resolve_href_for_apk(base, h);
+        if !(full.starts_with("http://") || full.starts_with("https://")) {
+            return;
+        }
+        let name = apk_file_name_from_url(&full);
+        let score = apk_asset_score(&name);
+        if score <= i32::MIN {
+            return;
+        }
+        if best.as_ref().map(|b| score > b.0).unwrap_or(true) {
+            best = Some((score, full, name));
+        }
+    };
+    if let Ok(re) = regex::Regex::new(r#"(?i)href\s*=\s*["']([^"']+)["']"#) {
+        for cap in re.captures_iter(html) {
+            if let Some(m) = cap.get(1) {
+                consider(m.as_str());
+            }
+        }
+    }
+    if let Ok(re) = regex::Regex::new(r#"(?i)https?://[^\s"'<>()]+?\.apk(?:\?[^\s"'<>]*)?"#) {
+        for m in re.find_iter(html) {
+            consider(m.as_str());
+        }
+    }
+    best.map(|(_, u, n)| (u, n))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1545,6 +1705,64 @@ mod tests {
 
     fn meta(k: &str, v: &str) -> MetaLink {
         MetaLink { k: k.into(), v: v.into() }
+    }
+
+    fn rel_asset(name: &str, url: &str) -> crate::komi::Asset {
+        crate::komi::Asset { name: name.into(), url: url.into(), size: 0 }
+    }
+
+    #[test]
+    fn pick_apk_asset_prefers_arm64_and_ignores_non_apk() {
+        let assets = vec![
+            rel_asset("Armory-Setup-2.2.0.exe", "https://github.com/o/r/releases/download/v2.2.0/Armory-Setup-2.2.0.exe"),
+            rel_asset("Armory-android-x86_64.apk", "https://github.com/o/r/releases/download/v2.2.0/Armory-android-x86_64.apk"),
+            rel_asset("Armory-android-arm64-v8a.apk", "https://github.com/o/r/releases/download/v2.2.0/Armory-android-arm64-v8a.apk"),
+            rel_asset("sha256sums.txt", "https://github.com/o/r/releases/download/v2.2.0/sha256sums.txt"),
+        ];
+        let picked = pick_apk_asset(&assets).expect("should pick apk");
+        assert_eq!(picked.name, "Armory-android-arm64-v8a.apk");
+        assert!(picked.url.ends_with("/Armory-android-arm64-v8a.apk"));
+    }
+
+    #[test]
+    fn pick_apk_asset_none_when_no_apk() {
+        let assets = vec![rel_asset("App-1.0.msi", "https://example.com/App-1.0.msi")];
+        assert!(pick_apk_asset(&assets).is_none());
+    }
+
+    #[test]
+    fn find_apk_link_from_href_relative_and_absolute() {
+        let html = r#"
+            <a href="/download">下载</a>
+            <a href="/files/demo-2.0.apk">Android 下载</a>
+            <a href="https://cdn.example.com/android/demo-2.0-arm64-v8a.apk?v=2">arm64</a>
+            <a href="javascript:void(0)">x</a>
+        "#;
+        let (url, name) = find_apk_link("https://example.com/download", html).expect("apk link");
+        assert_eq!(url, "https://cdn.example.com/android/demo-2.0-arm64-v8a.apk?v=2");
+        assert_eq!(name, "demo-2.0-arm64-v8a.apk");
+    }
+
+    #[test]
+    fn find_apk_link_handles_relative_href_only() {
+        let html = r#"<a class="dl" href="pkg/MyApp-v3.apk">下载安装包</a>"#;
+        let (url, name) = find_apk_link("https://example.com/download.html", html).expect("apk link");
+        assert_eq!(url, "https://example.com/pkg/MyApp-v3.apk");
+        assert_eq!(name, "MyApp-v3.apk");
+    }
+
+    #[test]
+    fn find_apk_link_handles_query_filename_and_amp_escape() {
+        let html = r#"<a href="https://dl.example.com/get.php?file=app-release.apk&amp;mirror=1">下载</a>"#;
+        let (url, name) = find_apk_link("https://example.com/", html).expect("apk link");
+        assert_eq!(url, "https://dl.example.com/get.php?file=app-release.apk&mirror=1");
+        assert_eq!(name, "app-release.apk");
+    }
+
+    #[test]
+    fn find_apk_link_none_without_apk() {
+        let html = r#"<a href="/download">下载</a><a href="https://github.com/o/r/releases">GitHub</a>"#;
+        assert!(find_apk_link("https://example.com/", html).is_none());
     }
 
         #[test]

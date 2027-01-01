@@ -4,8 +4,8 @@ fn main() {
         res.set_icon("../../assets/icon.ico");
         res.set("ProductName", "Armory");
         res.set("FileDescription", "Armory - local software inventory, one-click install & update");
-        res.set("ProductVersion", "2.2.0");
-        res.set("FileVersion", "2.2.0.0");
+        res.set("ProductVersion", "2.2.1");
+        res.set("FileVersion", "2.2.1.0");
         // winresource 默认通过 `reg query` 查 Windows Kits 根目录定位 rc.exe；
         // 在受限环境（reg.exe 被安全策略拦截）会静默失败并选中相对路径 'bin\x64\rc.exe'，
         // rc 编译报 RC1107，图标与版本资源全部丢失。这里显式定位 rc.exe 兜底。

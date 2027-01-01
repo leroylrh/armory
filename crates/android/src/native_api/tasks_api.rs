@@ -534,7 +534,8 @@ impl TaskManager {
                             let _ = std::fs::remove_file(format!("{}.shxmeta", dest.display()));
                         }
                         if let (Some((full, repo_name, version)), Some(Ok(()))) = (&meta, &install) {
-                            if full != "__app_update__" {
+                            // "__" 开头的是内部哨兵（自更新 / 本机软件更新），不记入 Komi Store 已安装列表
+                            if !full.starts_with("__") {
                                 let mut f = komi::load();
                                 f.installed.retain(|i| !i.full_name.eq_ignore_ascii_case(full));
                                 f.installed.insert(
@@ -621,6 +622,29 @@ impl TaskManager {
     pub fn add_update(&self, name: &str, url: &str) -> Result<u64, String> {
         let meta = Some(("__app_update__".to_string(), name.to_string(), String::new()));
         self.download_url_into("Store", name, url.to_string(), format!("藏器更新 · {}", name), meta, 1)
+    }
+
+    /// 本机软件更新：下载 APK 完成后直接调起系统安装器，不写入 Komi Store 的已安装列表；
+    /// 同一保存路径已在下载中时不重复入队。
+    pub fn add_local_update(&self, name: &str, url: &str, pkg: &str) -> Result<u64, String> {
+        let fname = if name.trim().is_empty() { "update.apk" } else { name.trim() };
+        if url.trim().is_empty() {
+            return Err("该更新缺少安装包下载地址".into());
+        }
+        let meta = Some(("__local_update__".to_string(), pkg.trim().to_string(), String::new()));
+        let dir = util::download_root().join("Store");
+        std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建下载目录：{}", e))?;
+        let dest = dir.join(safe_file_name(fname));
+        let dest_t = dest.clone();
+        let url_s = url.to_string();
+        let resume = Some(TaskResume::LocalUpdate { name: fname.to_string(), url: url_s.clone(), pkg: pkg.trim().to_string() });
+        let id = self.push_task_inner(format!("本机更新 · {}", fname), dest, meta, resume, true, move |prog, cancel| {
+            let (opts, threads, mirrors) = crate::settings::download_profile();
+            let agent = download::new_agent();
+            let cands = download::candidates_for(&url_s, &mirrors);
+            yunx::download_resume_opts(&agent, &cands, &dest_t, threads, prog, cancel, &[], &opts)
+        });
+        id.ok_or_else(|| "该更新包已在下载中，请查看任务列表".to_string())
     }
 
     pub fn add_direct(&self, url: &str, name: &str) -> Result<u64, String> {
@@ -799,6 +823,7 @@ impl TaskManager {
         let id = match r {
             TaskResume::Asset { name, url, meta } => self.add_asset(&name, &url, meta)?,
             TaskResume::Update { name, url } => self.add_update(&name, &url)?,
+            TaskResume::LocalUpdate { name, url, pkg } => self.add_local_update(&name, &url, &pkg)?,
             TaskResume::Direct { url, name } => self.add_direct(&url, &name)?,
             TaskResume::Video { url, file_name, quality, headers, is_hls, title } => {
                 self.add_video(url, file_name, quality, headers, is_hls, title)?
@@ -1160,6 +1185,7 @@ pub fn handle(svc: &Arc<Service>, action: &str, a: &Value) -> Option<Result<Valu
             tm.add_asset(arg_s(a, "name"), arg_s(a, "url"), meta).map(|id| json!({"id": id}))
         }
         "task.add_update" => tm.add_update(arg_s(a, "name"), arg_s(a, "url")).map(|id| json!({"id": id})),
+        "task.add_local_update" => tm.add_local_update(arg_s(a, "name"), arg_s(a, "url"), arg_s(a, "package")).map(|id| json!({"id": id})),
         "task.add_direct" => tm.add_direct(arg_s(a, "url"), arg_s(a, "name")).map(|id| json!({"id": id})),
         "task.add_video" => tm.add_video(
             arg_s(a, "url").to_string(),
