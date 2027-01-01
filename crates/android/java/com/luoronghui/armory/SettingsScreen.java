@@ -43,13 +43,76 @@ public class SettingsScreen extends Page {
 
     private static final long AUTO_SAVE_DELAY_MS = 600L;
 
+    private static final String[][] PAN_SYNC_PLATFORMS = {
+            {"quark", "夸克"}, {"uc", "UC"}, {"baidu", "百度"},
+            {"aliyun", "阿里云盘"}, {"123", "123 云盘"}, {"139", "移动云盘"},
+            {"xunlei", "迅雷"}, {"chengtong", "城通"}, {"guangya", "光鸭"},
+    };
+
+    private static boolean isPanSyncKey(String key) {
+        for (String[] p : PAN_SYNC_PLATFORMS) if (p[0].equals(key)) return true;
+        return false;
+    }
+
+    private boolean panSyncLogged(String key) {
+        try {
+            JSONObject acc = act.syncData("accounts.list", Ui.kv());
+            JSONArray pan = acc.optJSONArray("pan");
+            if (pan != null) {
+                for (int i = 0; i < pan.length(); i++) {
+                    JSONObject c = pan.optJSONObject(i);
+                    if (c != null && key.equals(c.optString("key", "")) && c.optBoolean("logged", false)) return true;
+                }
+            }
+        } catch (Exception ignored) { }
+        return false;
+    }
+
+    /** 平台主账号的显示名（优先昵称，其次脱敏账号名），未登录或无数据时返回空串 */
+    private String panPrimaryName(String key) {
+        try {
+            JSONObject acc = act.syncData("accounts.list", Ui.kv());
+            JSONArray pan = acc.optJSONArray("pan");
+            if (pan != null) {
+                for (int i = 0; i < pan.length(); i++) {
+                    JSONObject c = pan.optJSONObject(i);
+                    if (c == null || !key.equals(c.optString("key", ""))) continue;
+                    JSONObject p = c.optJSONObject("primary");
+                    if (p == null) return "";
+                    String nick = p.optString("nick_name", "").trim();
+                    if (!nick.isEmpty()) return nick;
+                    String name = p.optString("name", "").trim();
+                    if (!name.isEmpty() && !"已登录账号".equals(name)) return name;
+                    return "";
+                }
+            }
+        } catch (Exception ignored) { }
+        return "";
+    }
+
+    private String firstLoggedPanSyncPlatform() {
+        try {
+            JSONObject acc = act.syncData("accounts.list", Ui.kv());
+            JSONArray pan = acc.optJSONArray("pan");
+            if (pan != null) {
+                for (int i = 0; i < pan.length(); i++) {
+                    JSONObject c = pan.optJSONObject(i);
+                    if (c != null && c.optBoolean("logged", false) && isPanSyncKey(c.optString("key", ""))) {
+                        return c.optString("key");
+                    }
+                }
+            }
+        } catch (Exception ignored) { }
+        return "quark";
+    }
+
     private static final String[][] SECTIONS = {
             {"外观", "主题示意图预览：跟随系统 / 浅色 / 深色，点击即生效"},
             {"下载", "下载目录、并发与线程、重试与限速、镜像加速"},
             {"Komi", "自动翻译简介、Gitee 与 GitHub 令牌"},
             {"更新", "自动检查更新、手动检查与下载新版本"},
             {"扫描", "本机软件主页与 GitHub 链接自动发现"},
-            {"同步", "加密同步与备份：本地/同步盘文件夹、WebDAV"},
+            {"同步", "加密同步与备份：本地/同步盘文件夹、WebDAV、云盘"},
             {"权限", "安装应用、通知、文件访问、电池优化白名单"},
     };
 
@@ -94,6 +157,9 @@ public class SettingsScreen extends Page {
         autoSaveTv = Ui.tv(act, "自动保存", 11.5f, Ui.muted, false);
         autoSaveTv.setSingleLine(true);
         topBar.addView(autoSaveTv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams jblp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        jblp.leftMargin = Ui.dp(6);
+        topBar.addView(act.taskButton(), jblp);
         detailView.addView(topBar);
 
         detailScroll = new ScrollView(act);
@@ -261,7 +327,13 @@ public class SettingsScreen extends Page {
     @Override
     public void onShow() {
         if (sectionIdx == 6) buildDetail();
-        else if (sectionIdx < 0) buildOverview();
+        else if (sectionIdx == 5) {
+            // 回到同步页时拉取最新启动自动同步状态与上次同步结果
+            act.settingsCache = act.syncData("settings.get", Ui.kv());
+            JSONObject meta = act.settingsCache != null ? act.settingsCache.optJSONObject("meta") : null;
+            if (lastSyncTv != null) lastSyncTv.setText(fmtLastSyncText(meta));
+            refreshStartupSyncStatus();
+        } else if (sectionIdx < 0) buildOverview();
     }
 
     private void setFeedback(String msg, boolean okStyle) {
@@ -277,6 +349,30 @@ public class SettingsScreen extends Page {
         // last_summary 本身已带「上次同步：」前缀，先剥掉避免叠出「上次同步：上次同步：」
         while (raw.startsWith("上次同步：")) raw = raw.substring(5).trim();
         return "上次同步：" + raw;
+    }
+
+    /** 同步界面明确显示「启动时自动同步」的开关状态与本次启动执行结果 */
+    private String fmtStartupSyncStatusText(JSONObject meta) {
+        boolean on = draft == null || draft.optBoolean("sync_auto", true);
+        JSONObject st = meta != null ? meta.optJSONObject("startup_auto_sync") : null;
+        String status = st != null ? st.optString("status", "idle") : "idle";
+        String detail = st != null ? st.optString("text", "") : "";
+        if (!on || "disabled".equals(status)) return "启动时自动同步：已关闭";
+        String head = "启动时自动同步：已开启";
+        if ("pending".equals(status)) return head + " · " + (detail.isEmpty() ? "启动后约 5 秒执行" : detail);
+        if ("done".equals(status)) return head + " · 本次启动已完成" + (detail.isEmpty() ? "" : "（" + detail + "）");
+        if ("failed".equals(status)) return head + " · 本次启动失败" + (detail.isEmpty() ? "" : "（" + detail + "）");
+        if ("rescheduled".equals(status)) return head + " · " + detail;
+        if ("skipped".equals(status)) return head + " · " + (detail.isEmpty() ? "暂未执行" : detail);
+        return head + " · 启动后自动同步一次，配置变更后自动同步";
+    }
+
+    private void refreshStartupSyncStatus() {
+        if (startupSyncTv == null) return;
+        JSONObject meta = act.settingsCache != null ? act.settingsCache.optJSONObject("meta") : null;
+        startupSyncTv.setText(fmtStartupSyncStatusText(meta));
+        boolean on = draft == null || draft.optBoolean("sync_auto", true);
+        startupSyncTv.setTextColor(on ? Ui.text2 : Ui.warnFg);
     }
 
     private void setInlineActionFeedback(String msg) {
@@ -405,6 +501,9 @@ public class SettingsScreen extends Page {
                 }
                 if ("notify_download_progress".equals(key) && isChecked && !act.hasNotificationPermission()) {
                     act.requestNotificationPermission();
+                }
+                if ("sync_auto".equals(key)) {
+                    refreshStartupSyncStatus();
                 }
             }
         });
@@ -1038,21 +1137,33 @@ public class SettingsScreen extends Page {
             TextView defNote = Ui.sub(act, "下次打开应用时默认显示的页面；「YunX 网盘」进入 YunX 网盘平台页（账号子页）。");
             defNote.setPadding(0, Ui.dp(6), 0, Ui.dp(4));
             currentCard.addView(defNote);
-            final String[] dtKeys = {"local", "komi", "yunx_download", "yunx_drive"};
-            final String[] dtLabels = {"本机软件", "Komi Store", "YunX 下载", "YunX 网盘"};
+            final String[] dtKeys = {"local", "komi", "skills", "yunx_download", "yunx_drive"};
+            final String[] dtLabels = {"本机软件", "Komi Store", "SKILLS", "YunX 下载", "YunX 网盘"};
+            final String[] dtIcons = {"nav_local", "nav_komi", "nav_skills", "nav_yunx", "nav_yunx"};
             final String curDt = draft.optString("default_main_tab", "local");
             for (int r = 0; r < 2; r++) {
                 LinearLayout rowDt = Ui.hBox(act);
                 LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 rlp.topMargin = Ui.dp(6);
                 currentCard.addView(rowDt, rlp);
-                for (int c = 0; c < 2; c++) {
-                    final int idx = r * 2 + c;
+                int start = r == 0 ? 0 : 3;
+                int end = r == 0 ? 3 : dtKeys.length;
+                for (int idx = start; idx < end; idx++) {
                     final String kv = dtKeys[idx];
                     final boolean active = curDt.equals(kv);
-                    Button kb = Ui.btn(act, dtLabels[idx], Ui.BTN_NORMAL);
-                    kb.setTypeface(active ? android.graphics.Typeface.DEFAULT_BOLD : android.graphics.Typeface.DEFAULT);
+                    LinearLayout kb = Ui.hBox(act);
+                    kb.setGravity(Gravity.CENTER);
+                    kb.setPadding(Ui.dp(6), Ui.dp(9), Ui.dp(6), Ui.dp(9));
                     kb.setBackground(Ui.pressableBg(active ? Ui.accentBg : Ui.card, active ? Ui.accent : Ui.border, 10));
+                    android.widget.ImageView ic = new android.widget.ImageView(act);
+                    ic.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+                    ic.setImageBitmap(Ui.loadDrawableBitmap(act, dtIcons[idx]));
+                    LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(Ui.dp(18), Ui.dp(18));
+                    ilp.rightMargin = Ui.dp(6);
+                    kb.addView(ic, ilp);
+                    TextView kt = Ui.tv(act, dtLabels[idx], 12.5f, active ? Ui.accent : Ui.text, active);
+                    kt.setSingleLine(true);
+                    kb.addView(kt);
                     kb.setOnClickListener(new View.OnClickListener() {
                         @Override public void onClick(View v) {
                             if (active || suppressEvents) return;
@@ -1062,7 +1173,7 @@ public class SettingsScreen extends Page {
                         }
                     });
                     LinearLayout.LayoutParams klp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-                    if (c > 0) klp.leftMargin = Ui.dp(8);
+                    if (idx > start) klp.leftMargin = Ui.dp(8);
                     rowDt.addView(kb, klp);
                 }
             }
@@ -1204,11 +1315,13 @@ public class SettingsScreen extends Page {
         } else if (sectionIdx == 5) {
             addCardSection("同步与备份");
             LinearLayout kindRow = Ui.hBox(act);
-            final String[] kindLabels = {"本地/同步盘文件夹", "WebDAV"};
-            final String curKind = draft.optString("sync_kind", "folder");
-            for (int i = 0; i < 2; i++) {
-                final String kv = i == 0 ? "folder" : "webdav";
+            final String[] kindLabels = {"本地/同步盘", "WebDAV", "云盘"};
+            final String[] kindKeys = {"folder", "webdav", "pan"};
+            final String curKind = draft.optString("sync_kind", "folder").toLowerCase();
+            for (int i = 0; i < kindKeys.length; i++) {
+                final String kv = kindKeys[i];
                 Button kb = Ui.btn(act, kindLabels[i], Ui.BTN_NORMAL);
+                kb.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f);
                 final boolean active = curKind.equals(kv);
                 kb.setTypeface(active ? android.graphics.Typeface.DEFAULT_BOLD : android.graphics.Typeface.DEFAULT);
                 kb.setBackground(Ui.pressableBg(active ? Ui.accentBg : Ui.card, active ? Ui.accent : Ui.border, 10));
@@ -1217,28 +1330,75 @@ public class SettingsScreen extends Page {
                         if (active || suppressEvents) return;
                         flushAutoSaveSync();
                         Ui.put(draft, "sync_kind", kv);
+                        if ("pan".equals(kv) && draft.optString("sync_pan_platform", "").isEmpty()) {
+                            Ui.put(draft, "sync_pan_platform", firstLoggedPanSyncPlatform());
+                        }
                         saveDraftSyncNow();
                         buildDetail(); // 切换类型表单后已保存内容原样回填
                     }
                 });
                 LinearLayout.LayoutParams klp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-                if (i > 0) klp.leftMargin = Ui.dp(8);
+                if (i > 0) klp.leftMargin = Ui.dp(6);
                 kindRow.addView(kb, klp);
             }
             currentCard.addView(kindRow);
 
-            String k = draft.optString("sync_kind", "folder");
+            String k = draft.optString("sync_kind", "folder").toLowerCase();
             if ("webdav".equals(k)) {
                 addText(currentCard, "sync_webdav_url", "WebDAV 地址", "https://dav.jianguoyun.com/dav/", false, false);
                 addText(currentCard, "sync_webdav_user", "WebDAV 用户名", "邮箱或账号", false, false);
                 addPassword(currentCard, "sync_webdav_pass", "WebDAV 密码 / 应用密码", "WebDAV 密码");
+            } else if ("pan".equals(k)) {
+                final String sel = draft.optString("sync_pan_platform", "quark").toLowerCase();
+                final boolean logged = panSyncLogged(sel);
+                LinearLayout head = Ui.hBox(act);
+                head.addView(Ui.tv(act, "同步网盘", 12.5f, Ui.text2, true));
+                LinearLayout.LayoutParams stp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                stp.leftMargin = Ui.dp(8);
+                head.addView(Ui.tv(act, logged ? "已登录" : "未登录", 11.5f, logged ? Ui.text2 : Ui.warnFg, true), stp);
+                currentCard.addView(head);
+
+                // 下拉框：卡片样式的一行，展示当前选中网盘 Logo、名称与主账号；点击弹出网盘选择列表
+                String selLabel = sel;
+                for (String[] p : PAN_SYNC_PLATFORMS) {
+                    if (p[0].equals(sel)) { selLabel = p[1]; break; }
+                }
+                LinearLayout dd = Ui.hBox(act);
+                dd.setBackground(Ui.pressableBg(Ui.inputBg, Ui.border, 10));
+                dd.setPadding(Ui.dp(12), Ui.dp(10), Ui.dp(12), Ui.dp(10));
+                dd.setGravity(Gravity.CENTER_VERTICAL);
+                View ddLogo = Ui.platformLogoView(act, sel, selLabel, 26);
+                dd.addView(ddLogo, new LinearLayout.LayoutParams(Ui.dp(26), Ui.dp(26)));
+                LinearLayout ddTxt = Ui.vBox(act);
+                String selAcct = logged ? panPrimaryName(sel) : "";
+                LinearLayout.LayoutParams dtxp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                dtxp.leftMargin = Ui.dp(10);
+                ddTxt.addView(Ui.tv(act, selLabel, 14f, Ui.text, true));
+                ddTxt.addView(Ui.tv(act, logged ? (selAcct.isEmpty() ? "已登录" : selAcct) : "未登录", 11.5f, logged ? Ui.text2 : Ui.warnFg, false));
+                dd.addView(ddTxt, dtxp);
+                dd.addView(Ui.tv(act, "▾", 15f, Ui.muted, false));
+                dd.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        if (suppressEvents) return;
+                        showPanPickerDialog(draft.optString("sync_pan_platform", "quark").toLowerCase());
+                    }
+                });
+                LinearLayout.LayoutParams ddp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                ddp.topMargin = Ui.dp(6);
+                currentCard.addView(dd, ddp);
+                addText(currentCard, "sync_pan_dir", "云盘同步文件夹", "默认 ArmorySync", false, false);
             } else {
                 addText(currentCard, "sync_folder", "同步文件夹路径", "例如同步盘中的 Armory 文件夹", false, false);
             }
             addPassword(currentCard, "sync_password", "同步加密密码", "同步与备份均用此密码 AES 加密，多端须一致");
-            addSwitch(currentCard, "sync_auto", "自动同步", "应用启动或配置修改后自动同步", draft.optBoolean("sync_auto", false));
-
+            addSwitch(currentCard, "sync_auto", "自动同步", "应用启动或配置修改后自动同步", draft.optBoolean("sync_auto", true));
             JSONObject meta = act.settingsCache != null ? act.settingsCache.optJSONObject("meta") : null;
+            startupSyncTv = Ui.tv(act, fmtStartupSyncStatusText(meta), 12, Ui.text2, false);
+            LinearLayout.LayoutParams ssp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            ssp.topMargin = Ui.dp(6);
+            currentCard.addView(startupSyncTv, ssp);
+            refreshStartupSyncStatus();
+
             lastSyncTv = Ui.tv(act, fmtLastSyncText(meta), 12, Ui.muted, false);
             LinearLayout.LayoutParams lsp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             lsp.topMargin = Ui.dp(6);
@@ -1285,6 +1445,59 @@ public class SettingsScreen extends Page {
     }
 
     private TextView lastSyncTv;
+    private TextView startupSyncTv;
+    private AlertDialog panPickerDialog;
+
+    /** 同步网盘选择弹窗：9 个平台各一张卡片（Logo + 名称 + 主账号/登录状态），点选即保存 */
+    private void showPanPickerDialog(final String sel) {
+        if (panPickerDialog != null && panPickerDialog.isShowing()) return;
+        ScrollView scroll = new ScrollView(act);
+        LinearLayout list = Ui.vBox(act);
+        int pad = Ui.dp(8);
+        list.setPadding(pad, pad, pad, pad);
+        for (final String[] p : PAN_SYNC_PLATFORMS) {
+            final String pk = p[0];
+            final boolean logged = panSyncLogged(pk);
+            final String acct = logged ? panPrimaryName(pk) : "";
+            final boolean active = pk.equals(sel);
+            LinearLayout row = Ui.hBox(act);
+            row.setBackground(Ui.pressableBg(active ? Ui.accentBg : Ui.card, active ? Ui.borderStrong : Ui.border, 10));
+            row.setPadding(Ui.dp(12), Ui.dp(11), Ui.dp(12), Ui.dp(11));
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.addView(Ui.platformLogoView(act, pk, p[1], 28), new LinearLayout.LayoutParams(Ui.dp(28), Ui.dp(28)));
+            LinearLayout txt = Ui.vBox(act);
+            txt.addView(Ui.tv(act, p[1], 14f, Ui.text, true));
+            txt.addView(Ui.tv(act, logged ? (acct.isEmpty() ? "已登录" : acct) : "未登录", 11.5f, logged ? Ui.text2 : Ui.warnFg, false));
+            LinearLayout.LayoutParams txp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            txp.leftMargin = Ui.dp(10);
+            row.addView(txt, txp);
+            if (active) row.addView(Ui.tv(act, "✓", 15f, Ui.text, true));
+            row.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (suppressEvents) return;
+                    flushAutoSaveSync();
+                    Ui.put(draft, "sync_pan_platform", pk);
+                    saveDraftSyncNow();
+                    buildDetail();
+                    if (panPickerDialog != null) panPickerDialog.dismiss();
+                }
+            });
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rlp.bottomMargin = Ui.dp(8);
+            list.addView(row, rlp);
+        }
+        scroll.addView(list);
+        panPickerDialog = Ui.alert(act).setTitle("选择同步网盘").setView(scroll)
+                .setNegativeButton("取消", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) { panPickerDialog = null; }
+                })
+                .create();
+        panPickerDialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override public void onDismiss(DialogInterface d) { panPickerDialog = null; }
+        });
+        panPickerDialog.show();
+        Ui.tintDialogButtons(panPickerDialog);
+    }
 
     private void applyThemeImmediately() {
         // 先同步落盘再应用主题；如果深浅色翻转触发 recreate，MainActivity 会恢复回到当前设置详情页
@@ -1356,6 +1569,7 @@ public class SettingsScreen extends Page {
                 if (lastSyncTv != null && meta != null) {
                     lastSyncTv.setText(fmtLastSyncText(meta));
                 }
+                refreshStartupSyncStatus();
             }
         });
     }

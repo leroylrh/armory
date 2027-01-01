@@ -31,6 +31,9 @@ import uuid
 OWNER = "luoronghui"
 REPO = "soft-manager"
 API = "https://gitee.com/api/v5"
+GH_OWNER = "leroylrh"
+GH_REPO = "armory"
+GH_API = "https://api.github.com"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DIST = os.path.join(ROOT, "dist")
 UA = "SoftwareHub-publisher/1.2"
@@ -244,15 +247,130 @@ def upload_asset(release_id, path, token):
     )
 
 
+GH_TOKEN_FILES = (".github_token", "github_key.txt", os.path.join("tools", "github_token.txt"))
+
+
+def load_github_token(cli_token):
+    """GitHub 令牌读取顺序：命令行 --github-token → GITHUB_TOKEN / GH_TOKEN → 本机令牌文件 → 应用 settings.json 的 github_token。"""
+    if cli_token and cli_token.strip():
+        return cli_token.strip()
+    for key in ("GITHUB_TOKEN", "GH_TOKEN"):
+        env = (os.environ.get(key) or "").strip()
+        if env:
+            return env
+    for rel in GH_TOKEN_FILES:
+        p = os.path.join(ROOT, rel)
+        if os.path.isfile(p):
+            try:
+                with io.open(p, encoding="utf-8-sig") as f:
+                    t = f.read().strip()
+                if t:
+                    return t
+            except Exception:
+                pass
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        p = os.path.join(appdata, "SoftwareHub", "settings.json")
+        if os.path.isfile(p):
+            try:
+                with io.open(p, encoding="utf-8-sig") as f:
+                    t = (json.load(f).get("github_token") or "").strip()
+                if t:
+                    return t
+            except Exception:
+                pass
+    return ""
+
+
+def gh_request(method, url, token, body=None, headers=None):
+    h = {"User-Agent": UA, "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+    if token:
+        h["Authorization"] = f"Bearer {token}"
+    h.update(headers or {})
+    data = body
+    if body is not None and not isinstance(body, (bytes, bytearray)):
+        data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        h.setdefault("Content-Type", "application/json; charset=utf-8")
+    req = urllib.request.Request(url, data=data, headers=h, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=300) as r:
+            txt = r.read().decode("utf-8", "replace")
+            return r.status, (json.loads(txt) if txt.strip() else None)
+    except urllib.error.HTTPError as e:
+        txt = e.read().decode("utf-8", "replace")
+        try:
+            return e.code, json.loads(txt)
+        except Exception:
+            return e.code, txt
+
+
+def publish_github(ver, tag, assets, body, token, dry_run=False):
+    rel_url = f"{GH_API}/repos/{GH_OWNER}/{GH_REPO}/releases/tags/{urllib.parse.quote(tag)}"
+    if dry_run:
+        print(f"[GitHub] 将发布 {GH_OWNER}/{GH_REPO} 标签 {tag}，资产 {len(assets)} 个")
+        return True
+    code, rel = gh_request("GET", rel_url, token)
+    rel = rel if code == 200 and isinstance(rel, dict) and rel.get("id") else None
+    if rel:
+        print(f"[GitHub] Release 已存在: id={rel.get('id')} {rel.get('html_url')}")
+    else:
+        code, rel = gh_request(
+            "POST", f"{GH_API}/repos/{GH_OWNER}/{GH_REPO}/releases", token,
+            body={"tag_name": tag, "name": f"藏器 {tag}", "body": body, "draft": False, "prerelease": False, "target_commitish": "main"},
+        )
+        if code not in (200, 201) or not isinstance(rel, dict) or not rel.get("id"):
+            print("[GitHub] 创建 Release 失败 → " + api_err(code, rel))
+            return False
+        print(f"[GitHub] Release 已创建: id={rel.get('id')} {rel.get('html_url')}")
+    rid = rel["id"]
+    if (rel.get("body") or "").strip() != body.strip():
+        code, upd = gh_request(
+            "PATCH", f"{GH_API}/repos/{GH_OWNER}/{GH_REPO}/releases/{rid}", token,
+            body={"tag_name": tag, "name": rel.get("name") or f"藏器 {tag}", "body": body, "draft": False, "prerelease": False},
+        )
+        if code == 200:
+            print(f"[GitHub] Release 更新说明已更新: id={rid}（{len(body)} 字）")
+        else:
+            print("[GitHub] WARN: 更新 Release 说明失败 → " + api_err(code, upd))
+    existing = {a.get("name") for a in (rel.get("assets") or [])}
+    ok = 0
+    for p in assets:
+        name = os.path.basename(p)
+        if name in existing:
+            print(f"[GitHub] 已存在，跳过: {name}")
+            ok += 1
+            continue
+        with open(p, "rb") as f:
+            data = f.read()
+        upload_url = f"https://uploads.github.com/repos/{GH_OWNER}/{GH_REPO}/releases/{rid}/assets?name={urllib.parse.quote(name)}"
+        code, res = gh_request("POST", upload_url, token, body=data, headers={"Content-Type": "application/octet-stream"})
+        if code in (200, 201):
+            url = res.get("browser_download_url") if isinstance(res, dict) else ""
+            print(f"[GitHub] 已上传: {name} → {url}")
+            ok += 1
+        else:
+            print(f"[GitHub] 上传失败: {name} → {api_err(code, res)}")
+    code, rel2 = gh_request("GET", rel_url, token)
+    final_assets = (rel2 or {}).get("assets") or [] if isinstance(rel2, dict) else []
+    print(f"[GitHub] 完成: {ok}/{len(assets)} 个资产 · Release 现有资产 {len(final_assets)} 个 · {rel.get('html_url')}")
+    return ok == len(assets)
+
+
 def main():
     ap = argparse.ArgumentParser(description="发布 Gitee Release 并上传 dist 安装包")
     ap.add_argument("version", nargs="?", help="版本号（默认读 Cargo.toml）")
     ap.add_argument("--token", help="Gitee 私人令牌（默认依次读环境变量 GITEE_TOKEN、项目内 .gitee_token / .gitee_key）")
+    ap.add_argument("--github", action="store_true", help="同时发布 GitHub Release（leroylrh/armory）")
+    ap.add_argument("--github-only", action="store_true", help="只发布 GitHub Release，不发布 Gitee")
+    ap.add_argument("--github-token", help="GitHub 令牌（默认读 GITHUB_TOKEN / GH_TOKEN、本机令牌文件或应用 settings.json 的 github_token）")
     ap.add_argument("--notes-since", metavar="VER", help="把 CHANGELOG.md 里 VER ~ 当前版本的所有版本小节合并进更新说明（用于一次发布包含多个未发布版本时）")
     ap.add_argument("--dry-run", action="store_true", help="只打印将要做的事，不调用写接口")
     args = ap.parse_args()
 
-    token = load_token(args.token)
+    do_gitee = not args.github_only
+    do_github = args.github or args.github_only
+    token = load_token(args.token) if do_gitee else ""
+    gh_token = load_github_token(args.github_token) if do_github else ""
     ver = (args.version or read_version() or "").strip().lstrip("vV")
     if not ver:
         die("无法确定版本号")
@@ -262,9 +380,28 @@ def main():
         die(f"dist 下没有 {tag} 的产物，请先 cargo build --release 并用 ISCC / wix 打包")
     body = build_body(ver, assets, notes_since=(args.notes_since or "").strip().lstrip("vV") or None)
 
-    print(f"仓库: {OWNER}/{REPO}  标签: {tag}  资产: {len(assets)} 个")
+    if do_gitee:
+        print(f"[Gitee] 仓库: {OWNER}/{REPO}  标签: {tag}  资产: {len(assets)} 个")
+    if do_github:
+        print(f"[GitHub] 仓库: {GH_OWNER}/{GH_REPO}  标签: {tag}  资产: {len(assets)} 个")
     for p in assets:
         print(f"  - {os.path.basename(p)} ({os.path.getsize(p) / 1024 / 1024:.2f} MB)")
+
+    if args.dry_run:
+        print("--- dry-run：未调用写接口 ---")
+        print(body)
+        if do_github:
+            publish_github(ver, tag, assets, body, "", dry_run=True)
+        return
+
+    all_ok = True
+    if do_github:
+        if not gh_token:
+            die("缺少 GitHub 令牌：设置环境变量 GITHUB_TOKEN，或传入 --github-token，或在应用设置中填写 GitHub 令牌")
+        all_ok = publish_github(ver, tag, assets, body, gh_token) and all_ok
+
+    if not do_gitee:
+        sys.exit(0 if all_ok else 2)
 
     # 1) 确认远端标签存在（Release 必须挂在已有标签上）
     code, tags = request("GET", f"/repos/{OWNER}/{REPO}/tags")
@@ -272,10 +409,6 @@ def main():
     if tag not in tag_names:
         print(f"WARN: 远端还没有标签 {tag}（先执行 git push origin {tag}）")
 
-    if args.dry_run:
-        print("--- dry-run：未调用写接口 ---")
-        print(body)
-        return
     if not token:
         die("缺少令牌：设置环境变量 GITEE_TOKEN，或传入 --token，或在本机项目根目录放置 .gitee_token（已在 .gitignore 中）")
 
@@ -330,7 +463,8 @@ def main():
     final_assets = (rel2 or {}).get("assets") or [] if isinstance(rel2, dict) else []
     print(f"完成: {ok}/{len(assets)} 个资产 · Release 现有资产 {len(final_assets)} 个 · {rel.get('html_url')}")
     if ok != len(assets):
-        sys.exit(2)
+        all_ok = False
+    sys.exit(0 if all_ok else 2)
 
 
 if __name__ == "__main__":

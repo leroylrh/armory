@@ -36,11 +36,11 @@ public class MainActivity extends android.app.Activity {
     private FrameLayout contentFrame;
     private LinearLayout rootColumn;
     private LinearLayout tabBar;
-    private LinearLayout[] tabPills = new LinearLayout[4];
-    private android.widget.ImageView[] tabIcons = new android.widget.ImageView[4];
+    private LinearLayout[] tabPills = new LinearLayout[5];
+    private android.widget.ImageView[] tabIcons = new android.widget.ImageView[5];
     private Ui.LineIconDrawable gearIconDrawable = null;
-    private final TextView[] tabViews = new TextView[4];
-    private Page[] pages = new Page[4];
+    private final TextView[] tabViews = new TextView[5];
+    private Page[] pages = new Page[5];
     private int currentTab = 0;
     private boolean askedNotifPermThisSession = false;
     private boolean askedLegacyStoragePermThisSession = false;
@@ -115,9 +115,9 @@ public class MainActivity extends android.app.Activity {
         tabBar.setGravity(Gravity.CENTER);
         tabBar.setBackground(Ui.shapeStroke(Ui.card, Ui.border, 0));
         tabBar.setPadding(Ui.dp(6), Ui.dp(4), Ui.dp(6), Ui.dp(5));
-        String[] names = {"本机软件", "Komi Store", "YunX 下载", "设置"};
-        String[] iconRes = {"nav_local", "nav_komi", "nav_yunx", null};
-        for (int i = 0; i < 4; i++) {
+        String[] names = {"本机软件", "Komi Store", "SKILLS", "YunX 下载", "设置"};
+        String[] iconRes = {"nav_local", "nav_komi", "nav_skills", "nav_yunx", null};
+        for (int i = 0; i < 5; i++) {
             final int idx = i;
             LinearLayout pill = Ui.vBox(this);
             pill.setGravity(Gravity.CENTER);
@@ -175,9 +175,10 @@ public class MainActivity extends android.app.Activity {
 
         pages[0] = new LocalScreen(this);
         pages[1] = new KomiScreen(this);
-        pages[2] = new YunxScreen(this);
-        pages[3] = new SettingsScreen(this);
-        for (int i = 0; i < 4; i++) {
+        pages[2] = new KomiScreen(this, true);
+        pages[3] = new YunxScreen(this);
+        pages[4] = new SettingsScreen(this);
+        for (int i = 0; i < 5; i++) {
             View v = pages[i].build();
             pages[i].view = v;
             v.setVisibility(i == 0 ? View.VISIBLE : View.GONE);
@@ -195,8 +196,8 @@ public class MainActivity extends android.app.Activity {
             pendingResumeTab = -1;
             pendingResumeSection = -1;
             switchTab(t);
-            if (sec >= 0 && pages[3] instanceof SettingsScreen) {
-                ((SettingsScreen) pages[3]).openSectionByIndex(sec);
+            if (sec >= 0 && pages[4] instanceof SettingsScreen) {
+                ((SettingsScreen) pages[4]).openSectionByIndex(sec);
             }
         } else if (savedInstanceState == null) {
             applyDefaultMainTab();
@@ -261,7 +262,7 @@ public class MainActivity extends android.app.Activity {
 
     private void showSelfUpdatePill(final String ver) {
         if (selfUpdatePill == null || ver == null || ver.length() == 0) return;
-        if (currentTab == 3 && pages[3] instanceof SettingsScreen && ((SettingsScreen) pages[3]).getSectionIdx() == 3) {
+        if (currentTab == 4 && pages[4] instanceof SettingsScreen && ((SettingsScreen) pages[4]).getSectionIdx() == 3) {
             return; // 已经停在更新页时无需再叠提示
         }
         selfUpdatePillFor = ver;
@@ -275,7 +276,7 @@ public class MainActivity extends android.app.Activity {
     }
 
     private void notifySelfUpdateStateChanged() {
-        if (pages[3] instanceof SettingsScreen) ((SettingsScreen) pages[3]).onSelfUpdateStateChanged();
+        if (pages[4] instanceof SettingsScreen) ((SettingsScreen) pages[4]).onSelfUpdateStateChanged();
     }
 
     /** 冷启动按设置「默认主选项」进入指定主页；有分享文本时不抢占解析跳转。 */
@@ -290,10 +291,12 @@ public class MainActivity extends android.app.Activity {
         }
         if ("komi".equals(key)) {
             switchTab(1);
-        } else if ("yunx_download".equals(key) || "yunx_drive".equals(key)) {
+        } else if ("skills".equals(key)) {
             switchTab(2);
-            if (pages[2] instanceof YunxScreen) {
-                ((YunxScreen) pages[2]).selectMainSubTab("yunx_drive".equals(key) ? 1 : 0);
+        } else if ("yunx_download".equals(key) || "yunx_drive".equals(key)) {
+            switchTab(3);
+            if (pages[3] instanceof YunxScreen) {
+                ((YunxScreen) pages[3]).selectMainSubTab("yunx_drive".equals(key) ? 1 : 0);
             }
         }
     }
@@ -340,7 +343,7 @@ public class MainActivity extends android.app.Activity {
         settingsCache = syncData("settings.get", Ui.kv());
         if (Ui.dark != before) {
             pendingResumeTab = currentTab;
-            pendingResumeSection = (pages[3] instanceof SettingsScreen) ? ((SettingsScreen) pages[3]).getSectionIdx() : -1;
+            pendingResumeSection = (pages[4] instanceof SettingsScreen) ? ((SettingsScreen) pages[4]).getSectionIdx() : -1;
             try { recreate(); } catch (Throwable ignored) {}
         } else {
             // 即使主题未变，也刷新状态栏/导航栏颜色
@@ -351,7 +354,7 @@ public class MainActivity extends android.app.Activity {
     public void switchTab(int idx) {
         if (idx < 0 || idx >= pages.length) return;
         currentTab = idx;
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 5; i++) {
             if (pages[i] != null && pages[i].view != null) {
                 pages[i].view.setVisibility(i == idx ? View.VISIBLE : View.GONE);
             }
@@ -360,12 +363,12 @@ public class MainActivity extends android.app.Activity {
         if (pages[idx] != null) {
             pages[idx].onShow();
             // 离开输入页时收起软键盘，避免遮挡其他页签
-            if (idx != 2) Ui.hideKeyboard(this, pages[idx].view);
+            if (idx != 3) Ui.hideKeyboard(this, pages[idx].view);
         }
     }
 
     private void updateTabStyles() {
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 5; i++) {
             boolean sel = i == currentTab;
             if (tabPills[i] != null) {
                 tabPills[i].setBackground(Ui.pressableBg(sel ? Ui.accent : Ui.card, sel ? Ui.accent : 0, 12));
@@ -374,7 +377,7 @@ public class MainActivity extends android.app.Activity {
                 tabViews[i].setTextColor(sel ? Ui.accentText : Ui.text2);
                 tabViews[i].setTypeface(sel ? android.graphics.Typeface.DEFAULT_BOLD : android.graphics.Typeface.DEFAULT);
             }
-            if (i == 3 && gearIconDrawable != null) {
+            if (i == 4 && gearIconDrawable != null) {
                 gearIconDrawable.setColor(sel ? Ui.accentText : Ui.text2);
                 if (tabIcons[i] != null) tabIcons[i].invalidate();
             }
@@ -385,7 +388,7 @@ public class MainActivity extends android.app.Activity {
         if (tabBar == null) return;
         boolean land = Ui.isLandscape(this);
         tabBar.setPadding(Ui.dp(6), Ui.dp(land ? 3 : 5), Ui.dp(6), Ui.dp(land ? 3 : 6));
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 5; i++) {
             LinearLayout pill = tabPills[i];
             TextView t = tabViews[i];
             android.widget.ImageView icon = tabIcons[i];
@@ -396,7 +399,7 @@ public class MainActivity extends android.app.Activity {
             LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(Ui.dp(land ? 16 : 20), Ui.dp(land ? 16 : 20));
             if (land) ilp.rightMargin = Ui.dp(6); else ilp.bottomMargin = Ui.dp(2);
             icon.setLayoutParams(ilp);
-            t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, land ? 12f : 11.5f);
+            t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, land ? 11.5f : 11f);
             LinearLayout.LayoutParams tlp = (LinearLayout.LayoutParams) t.getLayoutParams();
             tlp.width = ViewGroup.LayoutParams.WRAP_CONTENT;
             t.setLayoutParams(tlp);
@@ -487,16 +490,21 @@ public class MainActivity extends android.app.Activity {
                 row.addView(r, lp);
             }
         }
+        LinearLayout.LayoutParams jlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        jlp.leftMargin = Ui.dp(6);
+        row.addView(taskButton(), jlp);
+        return row;
+    }
+
+    /** 生成「任务」入口按钮并纳入运行数同步；供各页头及详情页顶栏共用。 */
+    public Button taskButton() {
         Button jb = Ui.btn(this, "任务", Ui.BTN_NORMAL);
         jb.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { showJobs(); }
         });
-        LinearLayout.LayoutParams jlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        jlp.leftMargin = Ui.dp(6);
-        row.addView(jb, jlp);
         taskButtons.add(jb);
         refreshTaskButtons();
-        return row;
+        return jb;
     }
 
     private void refreshTaskButtons() {
@@ -586,8 +594,8 @@ public class MainActivity extends android.app.Activity {
     }
     public void openSettingsSection(int idx) {
         if (idx == 3 && selfUpdatePill != null) selfUpdatePill.setVisibility(View.GONE);
-        switchTab(3);
-        if (pages[3] instanceof SettingsScreen) ((SettingsScreen) pages[3]).openSectionByIndex(idx);
+        switchTab(4);
+        if (pages[4] instanceof SettingsScreen) ((SettingsScreen) pages[4]).openSectionByIndex(idx);
     }
 
     private void runTick() {
@@ -630,8 +638,8 @@ public class MainActivity extends android.app.Activity {
             }
             String sh = t.optString("share_text", "");
             if (sh != null && sh.trim().length() > 0) {
-                switchTab(2);
-                if (pages[2] instanceof YunxScreen) ((YunxScreen) pages[2]).onSharedText(sh.trim());
+                switchTab(3);
+                if (pages[3] instanceof YunxScreen) ((YunxScreen) pages[3]).onSharedText(sh.trim());
             }
             JSONObject ops = t.optJSONObject("ops");
             if (ops != null) {
@@ -746,8 +754,8 @@ public class MainActivity extends android.app.Activity {
                 b.setNegativeButton("忽略", null);
                 b.setPositiveButton("去解析", new android.content.DialogInterface.OnClickListener() {
                     @Override public void onClick(android.content.DialogInterface dialog, int which) {
-                        switchTab(2);
-                        if (pages[2] instanceof YunxScreen) ((YunxScreen) pages[2]).onSharedText(clipToUse);
+                        switchTab(3);
+                        if (pages[3] instanceof YunxScreen) ((YunxScreen) pages[3]).onSharedText(clipToUse);
                     }
                 });
                 clipDialog = b.create();
@@ -1329,8 +1337,8 @@ public class MainActivity extends android.app.Activity {
 
         intent.putExtra("armory_share_consumed", true);
         // 文件分享进来一律先跳到「YunX 下载-账号」页，再弹目标选择或登录提示
-        switchTab(2);
-        if (pages[2] instanceof YunxScreen) ((YunxScreen) pages[2]).selectMainSubTab(1);
+        switchTab(3);
+        if (pages[3] instanceof YunxScreen) ((YunxScreen) pages[3]).selectMainSubTab(1);
         toast("正在读取分享的文件…");
         new Thread(new Runnable() {
             @Override
@@ -1486,15 +1494,15 @@ public class MainActivity extends android.app.Activity {
 
                 if (opts.isEmpty()) {
                     // 先切到底层 YunX 下载-账号页，再弹提示；关掉弹窗即可直接登录
-                    switchTab(2);
-                    if (pages[2] instanceof YunxScreen) ((YunxScreen) pages[2]).selectMainSubTab(1);
+                    switchTab(3);
+                    if (pages[3] instanceof YunxScreen) ((YunxScreen) pages[3]).selectMainSubTab(1);
                     body.addView(Ui.tv(MainActivity.this, "上传到网盘", 16, Ui.text, true));
                     body.addView(Ui.tv(MainActivity.this, "请先在「账号」页登录支持上传的网盘（如夸克、阿里云盘、百度网盘、123 云盘等），登录后重新分享文件即可选目录上传", 13, Ui.text2, false));
                     body.addView(Ui.btnRow(MainActivity.this, Ui.BTN_NORMAL, new String[]{"去登录网盘"}, new View.OnClickListener[]{
                             new View.OnClickListener() { @Override public void onClick(View v) {
                                 dlg.dismiss(); cleanupShareFiles(files);
-                                switchTab(2);
-                                if (pages[2] instanceof YunxScreen) ((YunxScreen) pages[2]).selectMainSubTab(1);
+                                switchTab(3);
+                                if (pages[3] instanceof YunxScreen) ((YunxScreen) pages[3]).selectMainSubTab(1);
                             } }
                     }));
                     dlg.setView(body);

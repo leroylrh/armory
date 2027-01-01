@@ -11,7 +11,9 @@
 //! - 增量同步：只下载远端标记发生变化的条目；本地与远端内容一致时不做任何传输。
 //! - 冲突处理：同一 id 两边都改且内容不同时，以远端为主写入本地，本机版本完整归档到
 //!   `sync_conflicts.json`（不丢数据）；“改 vs 删”优先保留有内容的一侧。
-//! - 同步目标：本地 / 同步盘文件夹，或通用 WebDAV（Nextcloud、坚果云、ownCloud 等）。
+//! - 同步目标：本地 / 同步盘文件夹、通用 WebDAV（Nextcloud、坚果云、ownCloud 等），
+//!   或已登录的云盘账号（夸克 / UC / 百度 / 阿里云盘 / 123 / 移动 / 迅雷 / 城通 / 光鸭，
+//!   复用 `crate::drive` 的列目录 / 上传 / 下载 / 删除接口，在网盘里维护同名目录）。
 //! - 数据范围：本地发现的应用（含忽略名单）、Komi Store 收藏、YunX 收藏、云盘 / 视频账号 Cookie。
 
 use base64::engine::general_purpose::STANDARD as B64;
@@ -41,6 +43,22 @@ const ENC_ITEM_FORMAT: &str = "armory-sync-enc";
 const ENC_ITEM_VERSION: u32 = 1;
 const KDF_NAME: &str = "pbkdf2-hmac-sha256";
 const KDF_ITERATIONS: u32 = 120_000;
+
+// ---------------------------------------------------------------------------
+// 本地同步数据变更标记：供 UI 层在数据落盘后安排防抖自动同步
+// ---------------------------------------------------------------------------
+
+static DATA_TOUCHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 本地同步数据（发现的应用 / 忽略名单 / Komi 收藏 / YunX 收藏 / 账号 Cookie）落盘后打标记
+pub fn mark_data_touched() {
+    DATA_TOUCHED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// 取走数据变更标记（读后清零）：true 表示自上次取走后有同步数据被写入
+pub fn take_data_touched() -> bool {
+    DATA_TOUCHED.swap(false, std::sync::atomic::Ordering::SeqCst)
+}
 const KDF_ITER_MIN: u32 = 1_000;
 const KDF_ITER_MAX: u32 = 5_000_000;
 const SALT_LEN: usize = 16;
@@ -193,6 +211,41 @@ fn encrypt_item(cipher: &Cipher, file: &str, item: &SyncItem) -> Result<String, 
     serde_json::to_string(&env).map_err(|e| e.to_string())
 }
 
+/// 加密打包条目集合（云盘目标：一次同步只上传单个加密文件，避免逐条目多请求上传）
+fn encrypt_pack(cipher: &Cipher, file: &str, items: &[SyncItem]) -> Result<String, String> {
+    let plain = serde_json::to_string(items).map_err(|e| e.to_string())?;
+    let (nonce, data) = cipher.seal(&item_aad(file), plain.as_bytes())?;
+    let env = EncEnvelope {
+        format: ENC_ITEM_FORMAT.into(),
+        v: ENC_ITEM_VERSION,
+        nonce,
+        data,
+    };
+    serde_json::to_string(&env).map_err(|e| e.to_string())
+}
+
+fn decrypt_pack(cipher: &Cipher, file: &str, text: &str) -> Result<Vec<SyncItem>, String> {
+    let v: Value = serde_json::from_str(text)
+        .map_err(|e| format!("远端同步包 {} 格式损坏：{}", file, e))?;
+    if v.get("format").and_then(|x| x.as_str()) != Some(ENC_ITEM_FORMAT) {
+        return Err("同步目标中存在未加密的旧版条目：请改用新的空同步目录，或清空目标中的 items 目录后重新同步".into());
+    }
+    let env: EncEnvelope =
+        serde_json::from_value(v).map_err(|e| format!("远端同步包 {} 密文格式损坏：{}", file, e))?;
+    if env.v > ENC_ITEM_VERSION {
+        return Err(format!(
+            "远端同步包 {} 使用了更新版本的加密格式（v{}），请升级应用",
+            file, env.v
+        ));
+    }
+    let plain = cipher
+        .open(&item_aad(file), &env.nonce, &env.data)
+        .map_err(|e| format!("解密远端同步包 {} 失败：{}", file, e))?;
+    let items: Vec<SyncItem> = serde_json::from_slice(&plain)
+        .map_err(|e| format!("远端同步包 {} 解密后内容损坏：{}", file, e))?;
+    Ok(items)
+}
+
 /// 解密远端条目信封；遇到旧版明文条目直接报错，避免把明文数据当新数据继续传播
 fn decrypt_item(cipher: &Cipher, file: &str, text: &str) -> Result<Option<SyncItem>, String> {
     let v: Value = serde_json::from_str(text)
@@ -340,6 +393,9 @@ pub struct TargetState {
     pub items: BTreeMap<String, ItemState>,
     pub last_sync_ms: i64,
     pub last_summary: String,
+    /// 云盘打包同步目标当前使用的 pack 文件名（内容寻址，用于判断是否需要下载）
+    #[serde(default)]
+    pub pack_file: String,
 }
 
 /// 同步状态按同步目标隔离（对齐 Joplin：sync_items 以 sync_target 为作用域）
@@ -374,14 +430,58 @@ pub struct Bundle {
 
 #[derive(Clone, Debug, Default)]
 pub struct SyncConfig {
-    /// folder | webdav
+    /// folder | webdav | pan
     pub kind: String,
     pub folder: String,
     pub url: String,
     pub user: String,
     pub pass: String,
+    /// pan：云盘平台 key（quark / uc / baidu / aliyun / 123 / 139 / xunlei / chengtong / guangya）
+    pub pan_platform: String,
+    /// pan：网盘中存放同步数据的文件夹名（空 = 默认 ArmorySync）
+    pub pan_dir: String,
     /// 导出 / 同步加密密码（AES-256-GCM）
     pub password: String,
+}
+
+/// 默认的云盘同步文件夹名
+pub const DEFAULT_PAN_DIR: &str = "ArmorySync";
+
+/// 可作为原生同步目标的云盘平台（需同时支持列目录 / 新建文件夹 / 上传 / 下载 / 删除）
+pub fn pan_sync_platforms() -> &'static [(&'static str, &'static str)] {
+    &[
+        ("quark", "夸克网盘"),
+        ("uc", "UC 网盘"),
+        ("baidu", "百度网盘"),
+        ("aliyun", "阿里云盘"),
+        ("123", "123 云盘"),
+        ("139", "移动云盘"),
+        ("xunlei", "迅雷云盘"),
+        ("chengtong", "城通网盘"),
+        ("guangya", "光鸭云盘"),
+    ]
+}
+
+/// 平台 key 是否支持作为原生同步目标
+pub fn is_pan_sync_platform(key: &str) -> bool {
+    let k = key.trim().to_ascii_lowercase();
+    pan_sync_platforms().iter().any(|(p, _)| *p == k)
+}
+
+/// 云盘同步文件夹名：去掉首尾空白与路径分隔符，空则回退默认值
+pub fn pan_dir_name(raw: &str) -> String {
+    let s: String = raw
+        .trim()
+        .trim_matches(|c| c == '/' || c == '\\')
+        .chars()
+        .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || (c as u32) < 0x20 { '_' } else { c })
+        .collect();
+    let s = s.trim().trim_matches('.').trim().to_string();
+    if s.is_empty() {
+        DEFAULT_PAN_DIR.to_string()
+    } else {
+        s
+    }
 }
 
 impl SyncConfig {
@@ -396,6 +496,8 @@ impl SyncConfig {
             url: s.sync_webdav_url.trim().to_string(),
             user: s.sync_webdav_user.trim().to_string(),
             pass: s.sync_webdav_pass.clone(),
+            pan_platform: s.sync_pan_platform.trim().to_ascii_lowercase(),
+            pan_dir: pan_dir_name(&s.sync_pan_dir),
             password: s.sync_password.clone(),
         }
     }
@@ -404,12 +506,22 @@ impl SyncConfig {
         self.kind == "webdav"
     }
 
+    pub fn is_pan(&self) -> bool {
+        self.kind == "pan"
+    }
+
     pub fn target_key(&self) -> String {
         if self.is_webdav() {
             format!(
                 "webdav|{}|{}",
                 self.url.trim().trim_end_matches('/').to_ascii_lowercase(),
                 self.user.trim().to_ascii_lowercase()
+            )
+        } else if self.is_pan() {
+            format!(
+                "pan|{}|{}",
+                self.pan_platform.trim().to_ascii_lowercase(),
+                pan_dir_name(&self.pan_dir).to_ascii_lowercase()
             )
         } else {
             format!("folder|{}", expand_folder(&self.folder).to_ascii_lowercase())
@@ -422,6 +534,10 @@ impl SyncConfig {
         }
         if self.is_webdav() {
             !self.url.trim().is_empty()
+        } else if self.is_pan() {
+            let key = self.pan_platform.trim().to_ascii_lowercase();
+            is_pan_sync_platform(&key)
+                && crate::drive::platform_of_key(&key).map(crate::drive::is_logged).unwrap_or(false)
         } else {
             !self.folder.trim().is_empty()
         }
@@ -438,6 +554,20 @@ impl SyncConfig {
             }
             if !u.starts_with("http://") && !u.starts_with("https://") {
                 return Err("WebDAV 地址需以 http:// 或 https:// 开头".into());
+            }
+            Ok(())
+        } else if self.is_pan() {
+            let key = self.pan_platform.trim().to_ascii_lowercase();
+            if key.is_empty() {
+                return Err("请选择同步用的云盘".into());
+            }
+            let Some(p) = crate::drive::platform_of_key(&key).filter(|_| is_pan_sync_platform(&key)) else {
+                return Err(format!("不支持将该云盘作为同步目标：{}", key));
+            };
+            // 后台线程首次同步时内存态可能尚未载入：先从 pan_login.json 同步主账号 Cookie
+            let _ = crate::yunx::load_login();
+            if !crate::drive::is_logged(p) {
+                return Err(format!("请先在「账号」页登录{}，再使用云盘同步", p.label()));
             }
             Ok(())
         } else {
@@ -537,6 +667,7 @@ fn read_custom() -> CustomFile {
 fn save_custom_file(cf: &CustomFile) {
     if let Ok(txt) = serde_json::to_string_pretty(cf) {
         let _ = fs::write(crate::util::appdata_dir().join("custom.json"), txt);
+        mark_data_touched();
     }
 }
 
@@ -1945,9 +2076,519 @@ impl FolderRemote {
     }
 }
 
+// ---------------------------------------------------------------------------
+// 云盘同步目标：复用 drive 模块的网盘接口，把已登录云盘当同步盘用
+// ---------------------------------------------------------------------------
+
+/// 云盘同步所需的最小操作集：真实实现走 drive 模块，测试用内存后端
+trait PanBackend: Send + Sync {
+    fn list(&self, dir: &str) -> Result<Vec<crate::drive::Entry>, String>;
+    fn mkdir(&self, parent: &str, name: &str) -> Result<(), String>;
+    fn upload(&self, dir: &str, local: &Path, name: &str) -> Result<(), String>;
+    fn download(&self, e: &crate::drive::Entry) -> Result<Vec<u8>, String>;
+    fn delete(&self, e: &crate::drive::Entry) -> Result<(), String>;
+}
+
+/// 走 `crate::drive` 的真实云盘后端（使用账号页该平台的主账号登录态）
+#[derive(Clone)]
+struct DrivePanBackend {
+    platform: crate::yunx::Platform,
+}
+
+impl PanBackend for DrivePanBackend {
+    fn list(&self, dir: &str) -> Result<Vec<crate::drive::Entry>, String> {
+        crate::drive::drive_list(self.platform, dir)
+    }
+
+    fn mkdir(&self, parent: &str, name: &str) -> Result<(), String> {
+        crate::drive::drive_mkdir(self.platform, parent, name)
+    }
+
+    fn upload(&self, dir: &str, local: &Path, name: &str) -> Result<(), String> {
+        crate::drive::drive_upload(self.platform, dir, local, name, &mut |_| {}, &|| false)
+    }
+
+    fn download(&self, e: &crate::drive::Entry) -> Result<Vec<u8>, String> {
+        let spec = crate::drive::drive_download(self.platform, e)?;
+        let agent = crate::download::new_agent();
+        let resp = crate::download::get_with(&agent, &spec.url, &spec.headers)
+            .call()
+            .map_err(|x| format!("下载云盘同步文件「{}」失败：{}", e.name, x))?;
+        use std::io::Read;
+        let mut buf = Vec::new();
+        resp.into_reader()
+            .read_to_end(&mut buf)
+            .map_err(|x| format!("读取云盘同步文件「{}」失败：{}", e.name, x))?;
+        Ok(buf)
+    }
+
+    fn delete(&self, e: &crate::drive::Entry) -> Result<(), String> {
+        crate::drive::drive_delete(self.platform, e)
+    }
+}
+
+/// 云盘里已解析出的目录 id
+#[derive(Clone, Debug, Default)]
+struct PanDirs {
+    root_id: String,
+    items_id: String,
+}
+
+/// 云盘同步锁文件名（不用点开头，避免部分网盘过滤隐藏文件）
+const PAN_LOCK_FILE: &str = "armory-sync.lock";
+
+/// 远端条目标记：文件 id + 大小 + 修改时间（重新上传后 id 变化，标记随之变化）
+fn pan_marker(e: &crate::drive::Entry) -> String {
+    format!("p:{}|{}|{}", e.id, e.size, e.mtime)
+}
+
+/// 上传用临时文件（云端上传接口需要本地文件路径；并发上传时保证唯一）
+fn pan_tmp_path(name: &str) -> Result<PathBuf, String> {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let dir = crate::util::appdata_dir().join("sync_tmp");
+    fs::create_dir_all(&dir).map_err(|e| format!("无法创建同步临时目录：{}", e))?;
+    let safe: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+        .collect();
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Ok(dir.join(format!("{}-{}-{}-{}", now_ms(), std::process::id(), seq, safe)))
+}
+
+struct PanRemote {
+    backend: std::sync::Arc<dyn PanBackend>,
+    label: String,
+    root_name: String,
+    dirs: std::cell::RefCell<PanDirs>,
+    /// 云盘根目录的目录列表（仅用于定位同步文件夹，避免重复 list 根目录）
+    root_listing: std::cell::RefCell<HashMap<String, crate::drive::Entry>>,
+    root_entries: std::cell::RefCell<HashMap<String, crate::drive::Entry>>,
+    item_entries: std::cell::RefCell<HashMap<String, crate::drive::Entry>>,
+}
+
+impl PanRemote {
+    fn new(platform_key: &str, dir: &str) -> Result<Self, String> {
+        let key = platform_key.trim().to_ascii_lowercase();
+        let Some(p) = crate::drive::platform_of_key(&key).filter(|_| is_pan_sync_platform(&key)) else {
+            return Err(if key.is_empty() {
+                "请选择同步用的云盘".into()
+            } else {
+                format!("不支持将该云盘作为同步目标：{}", key)
+            });
+        };
+        // 同步可能在后台线程执行：先把 pan_login.json 里的主账号 Cookie 载入内存态
+        let _ = crate::yunx::load_login();
+        Ok(PanRemote::with_backend(
+            std::sync::Arc::new(DrivePanBackend { platform: p }),
+            p.label(),
+            dir,
+        ))
+    }
+
+    fn with_backend(backend: std::sync::Arc<dyn PanBackend>, label: &str, dir: &str) -> Self {
+        PanRemote {
+            backend,
+            label: label.to_string(),
+            root_name: pan_dir_name(dir),
+            dirs: Default::default(),
+            root_listing: Default::default(),
+            root_entries: Default::default(),
+            item_entries: Default::default(),
+        }
+    }
+
+    fn ensure_layout(&self) -> Result<(), String> {
+        if !self.dirs.borrow().items_id.is_empty() {
+            return Ok(());
+        }
+        let root_id = self.ensure_dir("", &self.root_name)?;
+        let items_id = self.ensure_dir(&root_id, "items")?;
+        *self.dirs.borrow_mut() = PanDirs {
+            root_id,
+            items_id,
+        };
+        self.refresh_root()?;
+        self.refresh_items()?;
+        Ok(())
+    }
+
+    /// 在 `parent` 下找名为 `name` 的目录，没有则创建；返回目录 id（百度为路径）
+    fn ensure_dir(&self, parent: &str, name: &str) -> Result<String, String> {
+        let list = if parent.is_empty() {
+            let l = self.backend.list("")?;
+            *self.root_listing.borrow_mut() = l
+                .iter()
+                .filter(|e| e.is_dir)
+                .map(|e| (e.name.clone(), e.clone()))
+                .collect();
+            l
+        } else {
+            let l = self.backend.list(parent)?;
+            // parent 为同步根目录时，这份列表可直接缓存为 root_entries，省去后续重复 list
+            if !self.dirs.borrow().root_id.is_empty() && parent == self.dirs.borrow().root_id {
+                *self.root_entries.borrow_mut() = l
+                    .iter()
+                    .filter(|e| !e.is_dir)
+                    .map(|e| (e.name.clone(), e.clone()))
+                    .collect();
+            }
+            l
+        };
+        if let Some(e) = list.iter().find(|e| e.is_dir && e.name == name) {
+            return Ok(e.id.clone());
+        }
+        if let Err(e) = self.backend.mkdir(parent, name) {
+            // 创建失败时可能是同名目录已存在（并发 / 平台返回重名错误）：回读确认
+            let again = self.backend.list(parent).unwrap_or_default();
+            if let Some(d) = again.iter().find(|e| e.is_dir && e.name == name) {
+                return Ok(d.id.clone());
+            }
+            return Err(e);
+        }
+        let list = self.backend.list(parent)?;
+        list.iter()
+            .find(|e| e.is_dir && e.name == name)
+            .map(|e| e.id.clone())
+            .ok_or_else(|| format!("在{}创建目录「{}」后未找到，请稍后重试", self.label, name))
+    }
+
+    fn refresh_root(&self) -> Result<HashMap<String, crate::drive::Entry>, String> {
+        let root_id = self.dirs.borrow().root_id.clone();
+        if root_id.is_empty() {
+            return Err("云盘同步目录尚未初始化".into());
+        }
+        let list = self.backend.list(&root_id)?;
+        let map: HashMap<String, crate::drive::Entry> = list
+            .into_iter()
+            .filter(|e| !e.is_dir)
+            .map(|e| (e.name.clone(), e))
+            .collect();
+        *self.root_entries.borrow_mut() = map.clone();
+        Ok(map)
+    }
+
+    fn refresh_items(&self) -> Result<HashMap<String, crate::drive::Entry>, String> {
+        let items_id = self.dirs.borrow().items_id.clone();
+        if items_id.is_empty() {
+            return Err("云盘同步目录尚未初始化".into());
+        }
+        let list = self.backend.list(&items_id)?;
+        let map: HashMap<String, crate::drive::Entry> = list
+            .into_iter()
+            .filter(|e| !e.is_dir)
+            .map(|e| (e.name.clone(), e))
+            .collect();
+        *self.item_entries.borrow_mut() = map.clone();
+        Ok(map)
+    }
+
+    fn read_info(&self) -> Result<Option<RemoteInfo>, String> {
+        let cached = self.root_entries.borrow().clone();
+        let entries = if cached.is_empty() {
+            self.refresh_root()?
+        } else {
+            cached
+        };
+        let Some(e) = entries.get("info.json").cloned() else {
+            return Ok(None);
+        };
+        let bytes = self.backend.download(&e)?;
+        let text = String::from_utf8_lossy(&bytes).to_string();
+        let info: RemoteInfo = serde_json::from_str(&text)
+            .map_err(|e| format!("远端 info.json 格式损坏：{}", e))?;
+        Ok(Some(info))
+    }
+
+    fn write_info(&self, info: &RemoteInfo) -> Result<(), String> {
+        let body = serde_json::to_string_pretty(info).map_err(|e| e.to_string())?;
+        self.put_file(false, "info.json", body.as_bytes())?;
+        Ok(())
+    }
+
+    /// 上传一个文件到云盘目录；`old` 为同名旧文件（需要先删后传）
+    /// 纯后端操作，不触碰 PanRemote 的 RefCell 缓存，可供并发线程调用
+    fn upload_one(
+        backend: &dyn PanBackend,
+        label: &str,
+        dir_id: &str,
+        name: &str,
+        data: &[u8],
+        old: Option<&crate::drive::Entry>,
+    ) -> Result<(), String> {
+        if let Some(e) = old {
+            backend
+                .delete(e)
+                .map_err(|x| format!("{}删除旧文件「{}」失败：{}", label, name, x))?;
+        }
+        let tmp = pan_tmp_path(name)?;
+        if let Err(e) = fs::write(&tmp, data) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("写入同步临时文件失败：{}", e));
+        }
+        let up = backend.upload(dir_id, &tmp, name);
+        let _ = fs::remove_file(&tmp);
+        if let Err(err) = up {
+            // 本地目录缓存过时时云端可能仍有同名文件：回读目录删除后重试一次
+            let low = err.to_ascii_lowercase();
+            if low.contains("exist") || err.contains("同名") || err.contains("已存在") || err.contains("重复") {
+                if let Ok(list) = backend.list(dir_id) {
+                    if let Some(e) = list.into_iter().find(|e| !e.is_dir && e.name == name) {
+                        backend.delete(&e)?;
+                        let tmp = pan_tmp_path(name)?;
+                        if let Err(e) = fs::write(&tmp, data) {
+                            let _ = fs::remove_file(&tmp);
+                            return Err(format!("写入同步临时文件失败：{}", e));
+                        }
+                        let r = backend.upload(dir_id, &tmp, name);
+                        let _ = fs::remove_file(&tmp);
+                        return r;
+                    }
+                }
+            }
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    /// 上传（覆盖）云盘目录里的一个文件；不逐条回读目录，标记由收尾时的 list_items 统一刷新
+    fn put_file(&self, in_items: bool, name: &str, data: &[u8]) -> Result<String, String> {
+        let (dir_id, cache) = if in_items {
+            (self.dirs.borrow().items_id.clone(), &self.item_entries)
+        } else {
+            (self.dirs.borrow().root_id.clone(), &self.root_entries)
+        };
+        if dir_id.is_empty() {
+            return Err("云盘同步目录尚未初始化".into());
+        }
+        // 仅当缓存显示同名文件存在时，刷新一次目录拿最新 id 再删；否则零列目录请求
+        let old = if cache.borrow().contains_key(name) {
+            let list = self.backend.list(&dir_id)?;
+            let map: HashMap<String, crate::drive::Entry> = list
+                .into_iter()
+                .filter(|e| !e.is_dir)
+                .map(|e| (e.name.clone(), e))
+                .collect();
+            *cache.borrow_mut() = map;
+            cache.borrow().get(name).cloned()
+        } else {
+            None
+        };
+        PanRemote::upload_one(
+            self.backend.as_ref(),
+            &self.label,
+            &dir_id,
+            name,
+            data,
+            old.as_ref(),
+        )?;
+        cache.borrow_mut().remove(name);
+        Ok(format!("u:{}", hash_str(&String::from_utf8_lossy(data))))
+    }
+
+    /// 并发上传一批条目（默认 4 线程）：复用已有目录快照，避免逐条列目录
+    fn upload_batch(&self, jobs: &[(String, Vec<u8>)], threads: usize) -> Vec<Result<String, String>> {
+        if jobs.is_empty() {
+            return Vec::new();
+        }
+        let items_id = self.dirs.borrow().items_id.clone();
+        if items_id.is_empty() {
+            return vec![Err("云盘同步目录尚未初始化".into()); jobs.len()];
+        }
+        let snapshot = self.item_entries.borrow().clone();
+        let n = threads.clamp(1, 6).min(jobs.len());
+        let chunk = (jobs.len() + n - 1) / n;
+        let backend = self.backend.clone();
+        let label = self.label.clone();
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(n);
+            for part in jobs.chunks(chunk) {
+                let backend = backend.clone();
+                let label = label.clone();
+                let items_id = items_id.clone();
+                let snapshot = snapshot.clone();
+                handles.push(scope.spawn(move || {
+                    let mut out = Vec::with_capacity(part.len());
+                    for (file, data) in part {
+                        if data.is_empty() {
+                            out.push(Err(format!("加密条目 {} 失败", file)));
+                            continue;
+                        }
+                        let r = PanRemote::upload_one(
+                            backend.as_ref(),
+                            &label,
+                            &items_id,
+                            file,
+                            data,
+                            snapshot.get(file.as_str()),
+                        )
+                        .map(|()| format!("u:{}", hash_str(&String::from_utf8_lossy(data))));
+                        out.push(r);
+                    }
+                    out
+                }));
+            }
+            let mut results = Vec::with_capacity(jobs.len());
+            for h in handles {
+                results.extend(h.join().unwrap_or_else(|_| vec![Err("同步上传线程异常退出".into())]));
+            }
+            results
+        })
+    }
+
+    fn list_items(&self) -> Result<HashMap<String, String>, String> {
+        let map = self.refresh_items()?;
+        let mut out = HashMap::new();
+        for (name, e) in map {
+            if !name.ends_with(".json") || name.eq_ignore_ascii_case("info.json") {
+                continue;
+            }
+            out.insert(name, pan_marker(&e));
+        }
+        Ok(out)
+    }
+
+    fn get_item(&self, file: &str, cipher: &Cipher) -> Result<Option<SyncItem>, String> {
+        let cached = self.item_entries.borrow().get(file).cloned();
+        let e = match cached {
+            Some(e) => e,
+            None => {
+                self.refresh_items()?;
+                let again = self.item_entries.borrow().get(file).cloned();
+                match again {
+                    Some(e) => e,
+                    None => return Ok(None),
+                }
+            }
+        };
+        let bytes = self.backend.download(&e)?;
+        let text = String::from_utf8_lossy(&bytes).to_string();
+        decrypt_item(cipher, file, &text)
+    }
+
+    fn put_item(&self, file: &str, item: &SyncItem, cipher: &Cipher) -> Result<String, String> {
+        let body = encrypt_item(cipher, file, item)?;
+        self.put_file(true, file, body.as_bytes())
+    }
+
+    fn delete_file(&self, rel: &str) -> Result<(), String> {
+        let rel = rel.trim_start_matches('/');
+        if let Some(file) = rel.strip_prefix("items/") {
+            self.refresh_items()?;
+            let old = self.item_entries.borrow_mut().remove(file);
+            if let Some(e) = old {
+                self.backend.delete(&e)?;
+            }
+            Ok(())
+        } else {
+            let entries = self.refresh_root()?;
+            if let Some(e) = entries.get(rel).cloned() {
+                self.backend.delete(&e)?;
+                self.root_entries.borrow_mut().remove(rel);
+            }
+            Ok(())
+        }
+    }
+
+    fn lock(&self, device: &str) -> Result<LockHandle, String> {
+        self.ensure_layout()?;
+        let now = now_ms();
+        let fresh_ms = 15 * 60 * 1000i64;
+        let entries = self.refresh_root()?;
+        if let Some(e) = entries.get(PAN_LOCK_FILE).cloned() {
+            if let Ok(bytes) = self.backend.download(&e) {
+                let txt = String::from_utf8_lossy(&bytes);
+                if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+                    let t = v.get("time_ms").and_then(|x| x.as_i64()).unwrap_or(0);
+                    let d = v.get("device").and_then(|x| x.as_str()).unwrap_or("");
+                    if now - t < fresh_ms && d != device {
+                        return Err(format!(
+                            "同步云盘正被另一台设备（{}）同步，请稍后再试",
+                            d
+                        ));
+                    }
+                }
+            }
+        }
+        let body = serde_json::json!({ "device": device, "time_ms": now }).to_string();
+        self.put_file(false, PAN_LOCK_FILE, body.as_bytes())?;
+        let root_id = self.dirs.borrow().root_id.clone();
+        Ok(LockHandle {
+            target: LockTarget::Pan {
+                backend: self.backend.clone(),
+                root_id,
+            },
+        })
+    }
+
+    /// 云盘打包模式：读取远端全部条目（单个 pack 文件 + 兼容旧版单条目文件）
+    fn pan_read_all(&self, cipher: &Cipher, _state: &TargetState) -> Result<(Vec<SyncItem>, String), String> {
+        let listing = self.list_items()?;
+        let entries = self.item_entries.borrow().clone();
+        let mut out = Vec::new();
+        // 若旧 pack 因清理失败暂时残留，只取修改时间最新的一个，避免读到过期数据
+        let mut packs: Vec<&crate::drive::Entry> = entries
+            .values()
+            .filter(|e| e.name.starts_with("pack-") && e.name.ends_with(".json"))
+            .collect();
+        packs.sort_by(|a, b| b.mtime.cmp(&a.mtime).then_with(|| b.name.cmp(&a.name)));
+        let pack_file = packs.first().map(|e| e.name.clone()).unwrap_or_default();
+        if let Some(e) = packs.first() {
+            let bytes = self.backend.download(e)?;
+            out.extend(decrypt_pack(cipher, &e.name, &String::from_utf8_lossy(&bytes))?);
+        }
+        // 兼容旧版逐条目文件（首次迁移时全部读回，之后会被清理）
+        for (file, _marker) in &listing {
+            if !file.ends_with(".json") || file.eq_ignore_ascii_case("info.json") || file.starts_with("pack-") {
+                continue;
+            }
+            if let Some(e) = entries.get(file) {
+                let bytes = self.backend.download(e)?;
+                if let Some(it) = decrypt_item(cipher, file, &String::from_utf8_lossy(&bytes))? {
+                    out.push(it);
+                }
+            }
+        }
+        Ok((out, pack_file))
+    }
+
+    /// 云盘打包模式：把全部条目打包为一个加密文件上传（内容寻址，无变更零上传），
+    /// 成功后清理旧 pack 与旧版单条目文件
+    fn pan_write_pack(
+        &self,
+        cipher: &Cipher,
+        items: &[SyncItem],
+        current_pack: &str,
+    ) -> Result<String, String> {
+        let items_id = self.dirs.borrow().items_id.clone();
+        if items_id.is_empty() {
+            return Err("云盘同步目录尚未初始化".into());
+        }
+        let plain = serde_json::to_string(items).map_err(|e| e.to_string())?;
+        let file = format!("pack-{}.json", &hash_str(&plain)[..16]);
+        let listing = self.refresh_items()?;
+        // 内容寻址：云端已有同内容 pack（含本机状态丢失的场景）即零上传
+        if (!current_pack.is_empty() && file == current_pack) || listing.contains_key(&file) {
+            return Ok(file);
+        }
+        let body = encrypt_pack(cipher, &file, items)?;
+        PanRemote::upload_one(self.backend.as_ref(), &self.label, &items_id, &file, body.as_bytes(), None)?;
+        // 先上传成功再删旧文件，避免中途失败导致远端数据丢失
+        let listing = self.refresh_items()?;
+        for (name, e) in listing {
+            if name == file || name == "info.json" || !name.ends_with(".json") {
+                continue;
+            }
+            // 尽力清理：单个旧文件删除失败不阻断本次同步，下次同步会继续清理
+            let _ = self.backend.delete(&e);
+        }
+        Ok(file)
+    }
+}
+
 enum Target {
     Folder(FolderRemote),
     WebDav(WebDavRemote),
+    Pan(PanRemote),
 }
 
 struct LockHandle {
@@ -1957,6 +2598,10 @@ struct LockHandle {
 enum LockTarget {
     Folder(PathBuf),
     WebDav { url: String, auth: String },
+    Pan {
+        backend: std::sync::Arc<dyn PanBackend>,
+        root_id: String,
+    },
 }
 
 impl Drop for LockHandle {
@@ -1977,6 +2622,13 @@ impl Drop for LockHandle {
                     let _ = ag;
                 }
             }
+            LockTarget::Pan { backend, root_id } => {
+                if let Ok(list) = backend.list(root_id) {
+                    if let Some(e) = list.into_iter().find(|e| !e.is_dir && e.name == PAN_LOCK_FILE) {
+                        let _ = backend.delete(&e);
+                    }
+                }
+            }
         }
     }
 }
@@ -1988,6 +2640,8 @@ impl Target {
             Ok(Target::WebDav(WebDavRemote::new(
                 &cfg.url, &cfg.user, &cfg.pass,
             )))
+        } else if cfg.is_pan() {
+            Ok(Target::Pan(PanRemote::new(&cfg.pan_platform, &cfg.pan_dir)?))
         } else {
             Ok(Target::Folder(FolderRemote::new(&cfg.folder)))
         }
@@ -1997,6 +2651,7 @@ impl Target {
         match self {
             Target::Folder(f) => f.ensure_layout(),
             Target::WebDav(w) => w.ensure_layout(),
+            Target::Pan(p) => p.ensure_layout(),
         }
     }
 
@@ -2004,6 +2659,7 @@ impl Target {
         match self {
             Target::Folder(f) => f.read_info(),
             Target::WebDav(w) => w.read_info(),
+            Target::Pan(p) => p.read_info(),
         }
     }
 
@@ -2011,6 +2667,7 @@ impl Target {
         match self {
             Target::Folder(f) => f.write_info(info),
             Target::WebDav(w) => w.write_info(info),
+            Target::Pan(p) => p.write_info(info),
         }
     }
 
@@ -2074,6 +2731,7 @@ impl Target {
         match self {
             Target::Folder(f) => f.list_items(),
             Target::WebDav(w) => w.list_items(),
+            Target::Pan(p) => p.list_items(),
         }
     }
 
@@ -2081,6 +2739,7 @@ impl Target {
         match self {
             Target::Folder(f) => f.get_item(file, cipher),
             Target::WebDav(w) => w.get_item(file, cipher),
+            Target::Pan(p) => p.get_item(file, cipher),
         }
     }
 
@@ -2088,13 +2747,63 @@ impl Target {
         match self {
             Target::Folder(f) => f.put_item(file, item, cipher),
             Target::WebDav(w) => w.put_item(file, item, cipher),
+            Target::Pan(p) => p.put_item(file, item, cipher),
         }
+    }
+
+    fn pan_read_all(
+        &self,
+        cipher: &Cipher,
+        state: &TargetState,
+    ) -> Result<(Vec<SyncItem>, String), String> {
+        match self {
+            Target::Pan(p) => p.pan_read_all(cipher, state),
+            _ => Err("仅云盘目标支持打包读取".into()),
+        }
+    }
+
+    fn pan_write_pack(
+        &self,
+        cipher: &Cipher,
+        items: &[SyncItem],
+        current_pack: &str,
+    ) -> Result<String, String> {
+        match self {
+            Target::Pan(p) => p.pan_write_pack(cipher, items, current_pack),
+            _ => Err("仅云盘目标支持打包写入".into()),
+        }
+    }
+
+    /// 批量上传条目：云盘目标并发执行，其余目标保持串行
+    fn put_items_batch(
+        &self,
+        items: &[(String, SyncItem)],
+        cipher: &Cipher,
+    ) -> Vec<Result<String, String>> {
+        if items.is_empty() {
+            return Vec::new();
+        }
+        if let Target::Pan(p) = self {
+            let jobs: Vec<(String, Vec<u8>)> = items
+                .iter()
+                .map(|(f, it)| {
+                    let body = encrypt_item(cipher, f, it).unwrap_or_default();
+                    (f.clone(), body.into_bytes())
+                })
+                .collect();
+            return p.upload_batch(&jobs, 4);
+        }
+        items
+            .iter()
+            .map(|(f, it)| self.put_item(f, it, cipher))
+            .collect()
     }
 
     fn delete_file(&self, rel: &str) -> Result<(), String> {
         match self {
             Target::Folder(f) => f.delete_file(rel),
             Target::WebDav(w) => w.delete_file(rel),
+            Target::Pan(p) => p.delete_file(rel),
         }
     }
 
@@ -2102,6 +2811,7 @@ impl Target {
         let now = now_ms();
         let fresh_ms = 15 * 60 * 1000i64;
         match self {
+            Target::Pan(p) => p.lock(device),
             Target::Folder(f) => {
                 let p = f.root.join(".sync.lock");
                 if let Ok(txt) = fs::read_to_string(&p) {
@@ -2223,51 +2933,76 @@ pub fn sync_now(cfg: &SyncConfig) -> Result<SyncReport, String> {
     let device = device_id();
     let _guard = target.lock(&device)?;
 
-    // 1) 列出远端条目；只下载标记变化的文件（增量）
-    let listing = target.list_items()?;
-    let state_by_file: HashMap<&str, &ItemState> = tstate
-        .items
-        .values()
-        .map(|s| (s.file.as_str(), s))
-        .collect();
+    // 1) 列出远端条目（云盘目标：单个打包文件，避免逐条目多请求上传）
+    let pan_pack = matches!(target, Target::Pan(_));
     let mut remote: BTreeMap<String, RemoteEntry> = BTreeMap::new();
+    let mut cur_pack = String::new();
     let mut fetch_bytes = 0usize;
-    for (file, marker) in &listing {
-        if let Some(st) = state_by_file.get(file.as_str()) {
-            if !st.marker.is_empty() && *marker == st.marker {
-                // 远端未变化：无需下载，用状态里的信息占位
-                remote.insert(
-                    st.id.clone(),
-                    RemoteEntry {
-                        item: SyncItem {
-                            id: st.id.clone(),
-                            kind: st.kind.clone(),
-                            title: st.title.clone(),
-                            updated_time: st.updated_time,
-                            deleted: st.deleted,
-                            is_conflict: false,
-                            payload: Value::Null,
-                        },
-                        hash: st.hash.clone(),
-                        marker: marker.clone(),
-                    },
-                );
-                continue;
-            }
-        }
-        if let Some(it) = target.get_item(file, &cipher)? {
+    if pan_pack {
+        let (items, pack) = target.pan_read_all(&cipher, &tstate)?;
+        cur_pack = pack;
+        let marker = if cur_pack.is_empty() {
+            String::new()
+        } else {
+            format!("pack:{}", cur_pack)
+        };
+        for it in items {
             fetch_bytes += 1;
-            let h = item_hash(&it);
             remote.insert(
                 it.id.clone(),
                 RemoteEntry {
-                    item: it,
-                    hash: h,
+                    hash: item_hash(&it),
                     marker: marker.clone(),
+                    item: it,
                 },
             );
         }
+    } else {
+        let listing = target.list_items()?;
+        let state_by_file: HashMap<&str, &ItemState> = tstate
+            .items
+            .values()
+            .map(|s| (s.file.as_str(), s))
+            .collect();
+        for (file, marker) in &listing {
+            if let Some(st) = state_by_file.get(file.as_str()) {
+                if !st.marker.is_empty() && *marker == st.marker {
+                    // 远端未变化：无需下载，用状态里的信息占位
+                    remote.insert(
+                        st.id.clone(),
+                        RemoteEntry {
+                            item: SyncItem {
+                                id: st.id.clone(),
+                                kind: st.kind.clone(),
+                                title: st.title.clone(),
+                                updated_time: st.updated_time,
+                                deleted: st.deleted,
+                                is_conflict: false,
+                                payload: Value::Null,
+                            },
+                            hash: st.hash.clone(),
+                            marker: marker.clone(),
+                        },
+                    );
+                    continue;
+                }
+            }
+            if let Some(it) = target.get_item(file, &cipher)? {
+                fetch_bytes += 1;
+                let h = item_hash(&it);
+                remote.insert(
+                    it.id.clone(),
+                    RemoteEntry {
+                        item: it,
+                        hash: h,
+                        marker: marker.clone(),
+                    },
+                );
+            }
+        }
     }
+    // 保留所有命名空间的条目供 pack 写回，避免跨端条目丢失
+    let all_remote = remote.clone();
 
     // 2) 三方比较，生成同步计划（只处理当前平台的本机软件命名空间）
     remote.retain(|id, re| !is_foreign_app_item(id, &re.item.kind));
@@ -2287,40 +3022,96 @@ pub fn sync_now(cfg: &SyncConfig) -> Result<SyncReport, String> {
     let mut errors: Vec<String> = Vec::new();
     let mut new_items: BTreeMap<String, ItemState> = BTreeMap::new();
 
-    // 3) 先执行上传（只上传本地新增 / 修改 / 删除墓碑）
+    // 3) 先执行上传（云盘目标：全量条目打包成单文件上传；其它目标逐条目上传）
+    let upload_jobs: Vec<(String, SyncItem)> = plan
+        .resolutions
+        .iter()
+        .filter_map(|r| r.upload.as_ref().map(|up| (item_file(&up.id), up.clone())))
+        .collect();
     let mut upload_ok: HashMap<String, bool> = HashMap::new();
-    for res in &plan.resolutions {
-        let Some(up) = &res.upload else { continue };
-        let file = item_file(&up.id);
-        match target.put_item(&file, up, &cipher) {
-            Ok(marker) => {
-                upload_ok.insert(res.id.clone(), true);
-                if up.deleted {
-                    report.removed_remote += 1;
-                } else {
-                    report.pushed += 1;
+    if pan_pack {
+        let mut final_items: BTreeMap<String, SyncItem> = all_remote
+            .into_iter()
+            .map(|(id, re)| (id, re.item))
+            .collect();
+        for (_, up) in &upload_jobs {
+            final_items.insert(up.id.clone(), up.clone());
+        }
+        let list: Vec<SyncItem> = final_items.into_values().collect();
+        match target.pan_write_pack(&cipher, &list, &cur_pack) {
+            Ok(new_pack) => {
+                cur_pack = new_pack;
+                let marker = format!("pack:{}", cur_pack);
+                for (file, up) in &upload_jobs {
+                    upload_ok.insert(up.id.clone(), true);
+                    if up.deleted {
+                        report.removed_remote += 1;
+                    } else {
+                        report.pushed += 1;
+                    }
+                    let _ = file;
+                    new_items.insert(
+                        up.id.clone(),
+                        ItemState {
+                            id: up.id.clone(),
+                            kind: up.kind.clone(),
+                            title: up.title.clone(),
+                            file: item_file(&up.id),
+                            marker: marker.clone(),
+                            hash: item_hash(up),
+                            updated_time: up.updated_time,
+                            deleted: up.deleted,
+                        },
+                    );
                 }
-                let mut marker = marker;
-                if marker.is_empty() {
-                    marker = format!("h:{}", item_hash(up));
-                }
-                new_items.insert(
-                    up.id.clone(),
-                    ItemState {
-                        id: up.id.clone(),
-                        kind: up.kind.clone(),
-                        title: up.title.clone(),
-                        file,
-                        marker,
-                        hash: item_hash(up),
-                        updated_time: up.updated_time,
-                        deleted: up.deleted,
-                    },
-                );
             }
             Err(e) => {
-                upload_ok.insert(res.id.clone(), false);
-                errors.push(format!("上传 {} 失败：{}", res.id, e));
+                for (_, up) in &upload_jobs {
+                    upload_ok.insert(up.id.clone(), false);
+                    errors.push(format!("上传 {} 失败：{}", up.id, e));
+                }
+            }
+        }
+    } else {
+        let upload_results = target.put_items_batch(&upload_jobs, &cipher);
+        for (res, result) in plan
+            .resolutions
+            .iter()
+            .filter(|r| r.upload.is_some())
+            .zip(upload_results.into_iter())
+        {
+            let Some(up) = &res.upload else { continue };
+            let file = item_file(&up.id);
+            match result {
+                Ok(marker) => {
+                    upload_ok.insert(res.id.clone(), true);
+                    if up.deleted {
+                        report.removed_remote += 1;
+                    } else {
+                        report.pushed += 1;
+                    }
+                    let mut marker = marker;
+                    if marker.is_empty() {
+                        marker = format!("h:{}", item_hash(up));
+                    }
+                    new_items.insert(
+                        up.id.clone(),
+                        ItemState {
+                            id: up.id.clone(),
+                            kind: up.kind.clone(),
+                            title: up.title.clone(),
+                            file,
+                            marker,
+                            hash: item_hash(up),
+                            updated_time: up.updated_time,
+                            deleted: up.deleted,
+                        },
+                    );
+                }
+                Err(e) => {
+                    upload_ok.insert(res.id.clone(), false);
+                    errors.push(format!("上传 {} 失败：{}", res.id, e));
+                }
             }
         }
     }
@@ -2413,8 +3204,10 @@ pub fn sync_now(cfg: &SyncConfig) -> Result<SyncReport, String> {
         }
     }
 
-    // 6) 刷新远端标记（上传后 WebDAV 可能没返回 ETag；同时修正本地文件夹 mtime）
-    if let Ok(list2) = target.list_items() {
+    next_state.pack_file = cur_pack;
+    // 6) 刷新远端标记（WebDAV 上传后列表可能有延迟，统一最多重试 2 次，避免逐条等待）
+    let mut list2 = if pan_pack { None } else { target.list_items().ok() };
+    if let Some(list2) = list2 {
         for st in next_state.items.values_mut() {
             if let Some(m) = list2.get(&st.file) {
                 st.marker = m.clone();
@@ -3474,5 +4267,409 @@ mod tests {
         target.delete_file(&format!("items/{}", file)).unwrap();
         assert!(target.get_item(&file, &cipher).unwrap().is_none());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// 内存版云盘后端：模拟「同名文件已存在时上传失败」「新上传生成新 id / 新时间」的云盘行为
+    #[derive(Default)]
+    struct MockPanState {
+        next_id: u64,
+        clock: i64,
+        entries: HashMap<String, crate::drive::Entry>,
+        children: HashMap<String, Vec<String>>,
+        files: HashMap<String, Vec<u8>>,
+        uploads: u64,
+    }
+
+    struct MockPanBackend {
+        st: std::sync::Mutex<MockPanState>,
+    }
+
+    impl MockPanBackend {
+        fn new() -> std::sync::Arc<Self> {
+            std::sync::Arc::new(MockPanBackend {
+                st: std::sync::Mutex::new(MockPanState::default()),
+            })
+        }
+
+        fn read_all(&self, name: &str) -> Vec<Vec<u8>> {
+            let st = self.st.lock().unwrap_or_else(|e| e.into_inner());
+            st.entries
+                .values()
+                .filter(|e| !e.is_dir && e.name == name)
+                .filter_map(|e| st.files.get(&e.id).cloned())
+                .collect()
+        }
+    }
+
+    impl PanBackend for MockPanBackend {
+        fn list(&self, dir: &str) -> Result<Vec<crate::drive::Entry>, String> {
+            let st = self.st.lock().unwrap_or_else(|e| e.into_inner());
+            let mut out = Vec::new();
+            for id in st.children.get(dir).cloned().unwrap_or_default() {
+                if let Some(e) = st.entries.get(&id) {
+                    out.push(e.clone());
+                }
+            }
+            Ok(out)
+        }
+
+        fn mkdir(&self, parent: &str, name: &str) -> Result<(), String> {
+            let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
+            if st
+                .children
+                .get(parent)
+                .map(|ids| ids.iter().any(|id| st.entries.get(id).map(|e| e.is_dir && e.name == name).unwrap_or(false)))
+                .unwrap_or(false)
+            {
+                return Err(format!("同名目录已存在：{}", name));
+            }
+            st.next_id += 1;
+            let id = format!("d{}", st.next_id);
+            let e = crate::drive::Entry {
+                id: id.clone(),
+                parent: parent.to_string(),
+                name: name.to_string(),
+                size: 0,
+                is_dir: true,
+                token: String::new(),
+                mtime: 0,
+            };
+            st.entries.insert(id.clone(), e);
+            st.children.entry(parent.to_string()).or_default().push(id);
+            Ok(())
+        }
+
+        fn upload(&self, dir: &str, local: &Path, name: &str) -> Result<(), String> {
+            let data = fs::read(local).map_err(|e| e.to_string())?;
+            let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
+            let exists = st
+                .children
+                .get(dir)
+                .map(|ids| ids.iter().any(|id| st.entries.get(id).map(|e| !e.is_dir && e.name == name).unwrap_or(false)))
+                .unwrap_or(false);
+            if exists {
+                return Err(format!("同名文件已存在：{}", name));
+            }
+            st.next_id += 1;
+            st.clock += 1;
+            st.uploads += 1;
+            let id = format!("f{}", st.next_id);
+            let e = crate::drive::Entry {
+                id: id.clone(),
+                parent: dir.to_string(),
+                name: name.to_string(),
+                size: data.len() as u64,
+                is_dir: false,
+                token: String::new(),
+                mtime: st.clock,
+            };
+            st.entries.insert(id.clone(), e);
+            st.files.insert(id.clone(), data);
+            st.children.entry(dir.to_string()).or_default().push(id);
+            Ok(())
+        }
+
+        fn download(&self, e: &crate::drive::Entry) -> Result<Vec<u8>, String> {
+            self.st
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .files
+                .get(&e.id)
+                .cloned()
+                .ok_or_else(|| format!("文件不存在：{}", e.name))
+        }
+
+        fn delete(&self, e: &crate::drive::Entry) -> Result<(), String> {
+            let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
+            st.entries.remove(&e.id);
+            st.files.remove(&e.id);
+            if let Some(list) = st.children.get_mut(&e.parent) {
+                list.retain(|x| x != &e.id);
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn pan_target_roundtrip_with_mock_backend() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let orig_appdata = std::env::var_os("APPDATA");
+        let base = std::env::temp_dir().join(format!(
+            "armory-sync-pan-{}",
+            hash_str(&format!("{}", now_ms()))[..10].to_string()
+        ));
+        let dev = base.join("appdata");
+        fs::create_dir_all(&dev).unwrap();
+        std::env::set_var("APPDATA", &dev);
+
+        let backend = MockPanBackend::new();
+        let tgt = Target::Pan(PanRemote::with_backend(backend.clone(), "测试云盘", ""));
+
+        // 首次准备：自动建 ArmorySync/items 与 info.json，密码校验生效
+        let cipher = tgt.prepare("pan-pass").unwrap();
+        assert!(tgt.prepare("pan-pass").is_ok());
+        let err = tgt.prepare("wrong-pass").err().unwrap();
+        assert!(err.contains("密码不正确"), "err={err}");
+        let dirs: Vec<String> = backend.st.lock().unwrap_or_else(|e| e.into_inner()).entries.values().filter(|e| e.is_dir).map(|e| e.name.clone()).collect();
+        assert!(dirs.contains(&"ArmorySync".to_string()), "dirs={dirs:?}");
+        assert!(dirs.contains(&"items".to_string()), "dirs={dirs:?}");
+        assert!(!backend.read_all("info.json").is_empty(), "应写入 info.json");
+
+        // 上传条目：远端是密文，标记非空，列表可读回
+        let it = item("fav:https://example.com/a", "fav", serde_json::json!({"url":"https://example.com/a"}), 42);
+        let file = item_file(&it.id);
+        let marker = tgt.put_item(&file, &it, &cipher).unwrap();
+        assert!(marker.starts_with("u:"), "marker={marker}");
+        let list = tgt.list_items().unwrap();
+        assert_eq!(list.len(), 1);
+        assert!(list.get(&file).unwrap().starts_with("p:"), "list={list:?}");
+        let raw = backend.read_all(&file);
+        assert_eq!(raw.len(), 1);
+        assert!(!String::from_utf8_lossy(&raw[0]).contains("https://example.com/a"), "远端不应出现明文");
+        let got = tgt.get_item(&file, &cipher).unwrap().unwrap();
+        assert_eq!(got.id, it.id);
+        assert_eq!(item_hash(&got), item_hash(&it));
+
+        // 覆盖同一条目：旧文件先删后传，不产生同名副本，标记随之更新
+        let it2 = item(&it.id, "fav", serde_json::json!({"url":"https://example.com/a","v":2}), 43);
+        let marker2 = tgt.put_item(&file, &it2, &cipher).unwrap();
+        assert_ne!(marker, marker2);
+        assert_eq!(tgt.list_items().unwrap().len(), 1);
+        assert_eq!(backend.read_all(&file).len(), 1, "覆盖后云端只应保留一个同名文件");
+        let got2 = tgt.get_item(&file, &cipher).unwrap().unwrap();
+        assert_eq!(got2.updated_time, 43);
+
+        // 同步锁：另一台设备在锁有效期内被拒绝，释放后可获取
+        let g1 = tgt.lock("dev-a").unwrap();
+        let err = tgt.lock("dev-b").err().unwrap();
+        assert!(err.contains("另一台设备"), "err={err}");
+        drop(g1);
+        assert!(tgt.lock("dev-b").is_ok());
+        assert!(backend.read_all(PAN_LOCK_FILE).is_empty(), "锁释放后应删除锁文件");
+
+        // 删除条目
+        tgt.delete_file(&format!("items/{}", file)).unwrap();
+        assert!(tgt.get_item(&file, &cipher).unwrap().is_none());
+        assert!(tgt.list_items().unwrap().is_empty());
+
+        match orig_appdata {
+            Some(v) => std::env::set_var("APPDATA", v),
+            None => std::env::remove_var("APPDATA"),
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn pan_upload_batch_concurrent() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let orig_appdata = std::env::var_os("APPDATA");
+        let base = std::env::temp_dir().join(format!(
+            "armory-sync-pan-batch-{}",
+            hash_str(&format!("{}", now_ms()))[..10].to_string()
+        ));
+        let dev = base.join("appdata");
+        fs::create_dir_all(&dev).unwrap();
+        std::env::set_var("APPDATA", &dev);
+
+        let backend = MockPanBackend::new();
+        let tgt = Target::Pan(PanRemote::with_backend(backend.clone(), "测试云盘", ""));
+        let cipher = tgt.prepare("pan-pass").unwrap();
+        let mut batch = Vec::new();
+        for i in 0..8 {
+            let it = item(
+                &format!("fav:https://example.com/batch/{}", i),
+                "fav",
+                serde_json::json!({"url": format!("https://example.com/batch/{}", i)}),
+                100 + i,
+            );
+            batch.push((item_file(&it.id), it));
+        }
+        let bodies: Vec<(String, Vec<u8>)> = batch
+            .iter()
+            .map(|(f, it)| (f.clone(), encrypt_item(&cipher, f, it).unwrap().into_bytes()))
+            .collect();
+        let results = match &tgt {
+            Target::Pan(p) => p.upload_batch(&bodies, 4),
+            _ => unreachable!(),
+        };
+        assert_eq!(results.len(), 8);
+        assert!(results.iter().all(|r| r.is_ok()), "results={results:?}");
+        let list = tgt.list_items().unwrap();
+        assert_eq!(list.len(), 8);
+        for (f, it) in &batch {
+            assert!(list.contains_key(f), "缺少并发上传条目 {}", f);
+            let got = tgt.get_item(f, &cipher).unwrap().unwrap();
+            assert_eq!(got.id, it.id);
+            assert_eq!(backend.read_all(f).len(), 1, "并发上传不应产生同名副本");
+        }
+        // 覆盖其中 3 条（并发）：先删后传，不产生副本
+        let mut again = Vec::new();
+        for (f, it) in batch.iter().take(3) {
+            let it2 = item(&it.id, "fav", serde_json::json!({"url": "updated", "n": it.updated_time}), 200);
+            again.push((f.clone(), it2));
+        }
+        let bodies2: Vec<(String, Vec<u8>)> = again
+            .iter()
+            .map(|(f, it)| (f.clone(), encrypt_item(&cipher, f, it).unwrap().into_bytes()))
+            .collect();
+        let results2 = match &tgt {
+            Target::Pan(p) => p.upload_batch(&bodies2, 4),
+            _ => unreachable!(),
+        };
+        assert!(results2.iter().all(|r| r.is_ok()), "results2={results2:?}");
+        assert_eq!(tgt.list_items().unwrap().len(), 8);
+        for (f, _) in &again {
+            assert_eq!(backend.read_all(f).len(), 1, "覆盖后云端只应保留一个同名文件");
+        }
+
+        match orig_appdata {
+            Some(v) => std::env::set_var("APPDATA", v),
+            None => std::env::remove_var("APPDATA"),
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn pan_pack_migration_and_noop_upload() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let orig_appdata = std::env::var_os("APPDATA");
+        let base = std::env::temp_dir().join(format!(
+            "armory-sync-pan-pack-{}",
+            hash_str(&format!("{}", now_ms()))[..10].to_string()
+        ));
+        let dev = base.join("appdata");
+        fs::create_dir_all(&dev).unwrap();
+        std::env::set_var("APPDATA", &dev);
+
+        let backend = MockPanBackend::new();
+        let tgt = Target::Pan(PanRemote::with_backend(backend.clone(), "测试云盘", ""));
+        let cipher = tgt.prepare("pan-pass").unwrap();
+        let mut all = Vec::new();
+        for i in 0..5 {
+            let it = item(
+                &format!("fav:https://example.com/pack/{}", i),
+                "fav",
+                serde_json::json!({"url": format!("https://example.com/pack/{}", i)}),
+                10 + i,
+            );
+            tgt.put_item(&item_file(&it.id), &it, &cipher).unwrap();
+            all.push(it);
+        }
+        assert_eq!(backend.st.lock().unwrap().uploads, 6, "info.json + 旧版逐条目上传 5 次");
+
+        let (read, _) = tgt.pan_read_all(&cipher, &TargetState::default()).unwrap();
+        assert_eq!(read.len(), 5);
+        let uploads_before = backend.st.lock().unwrap().uploads;
+        let pack = tgt.pan_write_pack(&cipher, &read, "").unwrap();
+        assert!(pack.starts_with("pack-") && pack.ends_with(".json"), "pack={pack}");
+        assert_eq!(backend.st.lock().unwrap().uploads, uploads_before + 1, "迁移只上传 1 个文件");
+        let files: Vec<String> = tgt.list_items().unwrap().keys().cloned().collect();
+        assert_eq!(files, vec![pack.clone()], "旧单条目文件应全部清理，仅保留 1 个 pack");
+        assert!(!String::from_utf8_lossy(&backend.read_all(&pack)[0]).contains("example.com/pack"), "pack 不应含明文");
+
+        // 内容未变：零上传
+        let (read2, cur) = tgt.pan_read_all(&cipher, &TargetState::default()).unwrap();
+        assert_eq!(cur, pack);
+        assert_eq!(read2.len(), 5);
+        let uploads_before = backend.st.lock().unwrap().uploads;
+        let pack2 = tgt.pan_write_pack(&cipher, &read2, &cur).unwrap();
+        assert_eq!(pack2, pack);
+        assert_eq!(backend.st.lock().unwrap().uploads, uploads_before, "无变更必须零上传");
+
+        // 修改一条：新 pack 替换旧 pack，仍只有 1 个文件
+        let mut read3 = read2;
+        read3[0].updated_time = 999;
+        let pack3 = tgt.pan_write_pack(&cipher, &read3, &pack).unwrap();
+        assert_ne!(pack3, pack);
+        assert_eq!(backend.st.lock().unwrap().uploads, uploads_before + 1);
+        assert_eq!(tgt.list_items().unwrap().len(), 1);
+        let (read4, cur4) = tgt.pan_read_all(&cipher, &TargetState::default()).unwrap();
+        assert_eq!(cur4, pack3);
+        assert_eq!(read4.len(), 5);
+
+        match orig_appdata {
+            Some(v) => std::env::set_var("APPDATA", v),
+            None => std::env::remove_var("APPDATA"),
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn pan_sync_config_key_and_validation() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let orig_appdata = std::env::var_os("APPDATA");
+        let base = std::env::temp_dir().join(format!(
+            "armory-sync-pan-cfg-{}",
+            hash_str(&format!("{}", now_ms()))[..10].to_string()
+        ));
+        let dev = base.join("appdata");
+        fs::create_dir_all(&dev).unwrap();
+        std::env::set_var("APPDATA", &dev);
+
+        // 平台白名单与目录名归一化
+        assert!(is_pan_sync_platform("quark"));
+        assert!(is_pan_sync_platform(" QUARK "));
+        assert!(!is_pan_sync_platform("115"), "115 不支持上传，不应作为同步目标");
+        assert!(!is_pan_sync_platform("lanzou"), "蓝奏云不支持下载直链，不应作为同步目标");
+        assert!(!is_pan_sync_platform("webdav"), "WebDAV 走独立目标类型");
+        assert_eq!(pan_dir_name(""), DEFAULT_PAN_DIR);
+        assert_eq!(pan_dir_name("  /我的同步/ "), "我的同步");
+        assert_eq!(pan_dir_name("a:b"), "a_b");
+
+        let cfg = SyncConfig {
+            kind: "pan".into(),
+            pan_platform: "Quark".into(),
+            pan_dir: "".into(),
+            password: "p".into(),
+            ..Default::default()
+        };
+        assert!(cfg.is_pan());
+        assert!(!cfg.is_webdav());
+        assert_eq!(cfg.target_key(), format!("pan|quark|{}", DEFAULT_PAN_DIR.to_ascii_lowercase()));
+
+        let other = SyncConfig {
+            pan_dir: "另一个目录".into(),
+            ..cfg.clone()
+        };
+        assert_ne!(cfg.target_key(), other.target_key(), "不同同步目录必须隔离同步状态");
+
+        // 未登录：validate 给出明确提示；登录后通过
+        crate::yunx::save_login(&PanLogin::default());
+        let err = cfg.validate().err().unwrap();
+        assert!(err.contains("请先在「账号」页登录"), "err={err}");
+        assert!(!cfg.is_configured(), "未登录时不应触发自动同步");
+        let mut login = PanLogin::default();
+        login.add_account("quark", "__pus=test; __puus=test", false, "web", "13800000000");
+        crate::yunx::save_login(&login);
+        assert!(cfg.validate().is_ok());
+        assert!(cfg.is_configured());
+
+        // 不支持的平台
+        let bad = SyncConfig {
+            pan_platform: "115".into(),
+            ..cfg.clone()
+        };
+        assert!(bad.validate().is_err());
+        assert!(!bad.is_configured());
+
+        // 加密密码必填
+        let no_pass = SyncConfig {
+            password: String::new(),
+            ..cfg.clone()
+        };
+        assert!(no_pass.validate().is_err());
+        assert!(!no_pass.is_configured());
+
+        // 未知平台构造目标失败
+        let err = PanRemote::new("", "").err().unwrap();
+        assert!(err.contains("请选择同步用的云盘"), "err={err}");
+        let err = PanRemote::new("115", "").err().unwrap();
+        assert!(err.contains("不支持"), "err={err}");
+
+        match orig_appdata {
+            Some(v) => std::env::set_var("APPDATA", v),
+            None => std::env::remove_var("APPDATA"),
+        }
+        let _ = fs::remove_dir_all(&base);
     }
 }

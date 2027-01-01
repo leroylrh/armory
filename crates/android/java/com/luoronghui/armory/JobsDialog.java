@@ -68,31 +68,21 @@ public class JobsDialog extends Dialog {
         adapter = new Adapter();
         lv.setAdapter(adapter);
         listWrap.addView(lv, new android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        emptyTv = Ui.tv(act, "暂无下载任务\n\n从 Komi Store、YunX 解析或网盘点击下载后，任务会显示在这里", 13, Ui.muted, false);
+        emptyTv = Ui.tv(act, "暂无任务\n\n从 Komi Store、YunX 解析或网盘下载 / 上传后，任务会显示在这里", 13, Ui.muted, false);
         emptyTv.setGravity(Gravity.CENTER);
         emptyTv.setBackgroundColor(Ui.card);
         listWrap.addView(emptyTv, new android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         emptyTv.setVisibility(View.GONE);
 
         outer.addView(Ui.btnRow(act, Ui.BTN_NORMAL, new String[]{"清除已完成", "关闭"}, new View.OnClickListener[]{
-                new View.OnClickListener() { @Override public void onClick(View v) { act.taskOp(0, "clear_done"); refreshFromCache(); } },
+                new View.OnClickListener() { @Override public void onClick(View v) { act.taskOp(0, "clear_done"); refreshFromServer(); } },
                 new View.OnClickListener() { @Override public void onClick(View v) { dismiss(); } },
         }));
 
         setContentView(outer);
         refreshFromCache();
         act.ui.post(new Runnable() {
-            @Override public void run() {
-                // 打开时主动拉一次全量列表与计数
-                JSONObject d = act.syncData("task.list", Ui.kv());
-                if (d != null) {
-                    JSONArray arr = d.optJSONArray("tasks");
-                    if (arr != null) {
-                        act.lastTasks = arr;
-                        updateList(arr, d.optInt("running", 0), d.optInt("paused", 0), d.optInt("finished", 0), d.optInt("concurrency", 2), d.optInt("threads", 8));
-                    }
-                }
-            }
+            @Override public void run() { refreshFromServer(); }
         });
     }
 
@@ -122,6 +112,22 @@ public class JobsDialog extends Dialog {
         updateList(act.lastTasks, r, p, f, -1, -1);
     }
 
+    /** 主动向 Rust 拉取全量任务列表，不依赖 tick 的版本变化，保证任务界面显示全部任务。 */
+    private void refreshFromServer() {
+        JSONObject d = act.syncData("task.list", Ui.kv());
+        if (d == null) return;
+        JSONArray arr = d.optJSONArray("tasks");
+        if (arr == null) return;
+        act.lastTasks = arr;
+        int r = 0, p = 0, f = 0;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            int s = o != null ? o.optInt("status", 0) : 0;
+            if (s == 1) r++; else if (s == 2) p++; else f++;
+        }
+        updateList(arr, r, p, f, d.optInt("concurrency", 2), d.optInt("threads", 8));
+    }
+
     public void onTasks(JSONArray arr, JSONObject tickObj) {
         int r = 0, p = 0, f = 0;
         for (int i = 0; i < arr.length(); i++) {
@@ -135,7 +141,8 @@ public class JobsDialog extends Dialog {
     private void updateList(JSONArray arr, int r, int p, int f, int concurrency, int threads) {
         items.clear();
         long h = 17;
-        for (int i = 0; i < arr.length(); i++) {
+        // 全量显示且不按状态过滤；与桌面端一致倒序排列，最新任务排在最上面
+        for (int i = arr.length() - 1; i >= 0; i--) {
             JSONObject o = arr.optJSONObject(i);
             if (o != null) {
                 items.add(o);
@@ -252,7 +259,7 @@ public class JobsDialog extends Dialog {
                     @Override public void onClick(View v) {
                         act.taskOp(id, op);
                         act.ui.postDelayed(new Runnable() {
-                            @Override public void run() { refreshFromCache(); }
+                            @Override public void run() { refreshFromServer(); }
                         }, 200);
                     }
                 });

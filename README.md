@@ -14,18 +14,18 @@
 
 **藏器 · Armory** 就是为把这条链路接起来而做的：
 
-- **一个应用，三个工作区**：本机软件、Komi Store、YunX 下载同处一个窗口，剪贴板识别链接、解析、下载、安装、更新全部收进统一任务队列；
+- **一个应用，四个工作区**：本机软件、Komi Store、SKILLS（GitHub）仓库、YunX 下载同处一个窗口，剪贴板识别链接、解析、下载、安装、更新全部收进统一任务队列；
 - **一套下载内核**：多线程分片 + 断点续传 + 9 个 GitHub 镜像自动测速，网盘上传 / 下载、视频直链、Release 资产共用；
 - **安装闭环**：Komi Store 下载安装自动记入「本机软件」；已装软件检查更新时优先解析官方安装包并走多线程下载、校验 SHA256 后静默安装，失败回退 `winget upgrade`；
 - **省掉手工步骤**：云盘 / 视频账号内嵌网页登录自动抓 Cookie，剪贴板分享链接自动弹出提示浮窗，GitHub README 去噪并支持翻译预览；
-- **跨端与数据归自己**：Windows 与 Android 共享同一套核心能力，收藏、Cookie、自动发现清单与 GitHub / Gitee 密钥可在本机 / 同步盘 / WebDAV 之间端到端加密同步与备份。
+- **跨端与数据归自己**：Windows 与 Android 共享同一套核心能力，收藏、Cookie、自动发现清单与 GitHub / Gitee 密钥可在本机 / 同步盘 / WebDAV / 已登录云盘之间端到端加密同步与备份。
 
 ## 和其他工具的区别
 
 | 能力 | 单独用 Komi Store / 云析 YunX | 藏器 · Armory |
 | --- | --- | --- |
 | 下载能力 | 各自一套下载器，目录与进度分散 | 统一多线程分片、断点续传、镜像测速与持久化任务队列 |
-| 数据同步 | 换机需要重新配置 | 加密导出 / 导入与文件夹 / WebDAV 多端增量同步 |
+| 数据同步 | 换机需要重新配置 | 加密导出 / 导入与文件夹 / WebDAV / 云盘多端增量同步 |
 
 **客户端形态**：
 
@@ -46,9 +46,10 @@
 | --- | --- |
 | 本机软件 | Windows 已安装软件清单与一键安装 / 更新 / 卸载：278 条内置清单 + 自动发现（自动补全主页 / GitHub 链接）；更新前解析官方安装包并走 YunX 多线程分片下载、校验 SHA256 后静默安装，失败自动回退 `winget upgrade` |
 | Komi Store | GitHub 应用发现、分类 / 排行榜 / 关键词搜索、应用详情与 Release / README 预览、资产选择与下载安装；发现流 / 排行榜顺序对齐原版后台，列表缓存、切页恢复滚动位置与触底自动加载 |
+| SKILLS（GitHub）仓库 | 以 Komi Store 为模板的独立顶栏页签（桌面端 / Android）：发现、排行榜（趋势 / 新发布 / 热门）、关键词搜索、仓库详情与 README、收藏 / 星标 / 仓库；查询类型固定为 GitHub `topic:agent-skills`，不显示应用平台筛选，改用 SKILLS 专属分类（全部 / 编程开发 / 智能体 / MCP 工具 / 设计创意 / 影音创作 / 写作内容 / 数据研究 / 安全审计 / 办公效率 / 金融商业），发现 / 排行榜 / 搜索均叠加分类词；详情页仅展示仓库信息与 README，不提供下载 / 安装与 Release 资产，不走应用后台索引与内置软件兜底 |
 | YunX 下载 | 解析 B 站 / 抖音 / 快手 / 微博 / AcFun / 小红书 / Pixiv 视频与图文、GitHub / 直链 / 网盘分享；多线程分片断点续传；13 个云盘平台账号、网页登录抓 Cookie、网盘浏览 / 上传 / 下载 / 分享管理 |
-| Android 客户端 | 原生界面，本机软件、Komi Store、YunX 下载、设置、任务日志与桌面端能力对齐；支持主题切换、同步与备份、分享 / 打开链接冷热启动直达解析、后台下载保活并保存到系统公共「下载」目录 |
-| 同步与备份 | 本地发现应用、Komi Store / YunX 收藏、云盘与视频账号 Cookie、GitHub / Gitee 密钥加密导出 / 导入；支持本地 / 同步盘文件夹与 WebDAV 多端增量同步（AES-256-GCM 端到端加密） |
+| Android 客户端 | 原生界面，本机软件、Komi Store、SKILLS 仓库、YunX 下载、设置、任务日志与桌面端能力对齐；支持主题切换、同步与备份、分享 / 打开链接冷热启动直达解析、后台下载保活并保存到系统公共「下载」目录 |
+| 同步与备份 | 本地发现应用、Komi Store / YunX 收藏、云盘与视频账号 Cookie、GitHub / Gitee 密钥加密导出 / 导入；支持本地 / 同步盘文件夹、WebDAV 与已登录云盘（夸克 / UC / 百度 / 阿里云盘 / 123 / 移动 / 迅雷 / 城通 / 光鸭）多端增量同步（AES-256-GCM 端到端加密） |
 | 清单与检测 | 内置 `assets/catalog.json`（**278 条**：语言运行时 / IDE / 版本控制 / 数据库 / 网络远程 / 办公通讯 / 浏览器 / AI / 效率工具 / 影音 / 系统运行库，新增 150 条主流软件，winget ID 均经 `winget show` 校验并带官网 / GitHub 链接），运行时重新检测：winget 列表 → 注册表 `match` 正则 → 注册表宽松匹配 → `path` 目录存在 / PATH 命中 |
 | 重新扫描 · 自动发现 | 每次重新扫描（启动时、点「重新扫描」、任务完成后）后，把 **未被内置清单认领** 的本机额外软件自动加入清单，分类「自动发现」，标记 `auto:true` 写回 `%APPDATA%\SoftwareHub\custom.json`。两个来源：① `winget list` 行（Id 形如 `Publisher.Package`，过滤 ARP 残渣/反斜杠脏名/更新补丁，如 Inno Setup、VC++ 各版本 Redistributable、UI.Xaml 运行时、Windows SDK…，其中部分还能直接「更新到 x.y.z」）；② 注册表卸载项（`registry_apps()` 里未被清单认领、winget list 也没有同名行的独立应用，过滤更新补丁、`SystemComponent=1` 驱动/运行时子组件、名称含驱动/Driver 的条目、`Steam App <id>` 游戏项；生成的条目用 `match_re` 精确匹配 DisplayName 检测已安装，版本 / 图标 / 安装目录 / 卸载命令都走注册表字段，没有 winget Id）。**自动发现条目自动补主页与 GitHub 链接**：注册表条目取卸载项的 `URLInfoAbout` / `HelpLink` / `URLUpdateInfo`；winget 条目由后台线程执行 `winget show` 读取主页 / 发布服务器 / 发行说明链接，GitHub 仓库从这些链接中提取，或在 GitHub 仓库搜索里保守匹配（仓库名与软件名归一化后一致且 star ≥ 1000），结果缓存到 `link_cache.json`，限流 / 网络临时失败下次扫描重试；两个链接都有时卡片上同时给出「主页 ↗」「GitHub ↗」按钮；已新增的不会重复；自动发现条目卸载后重新扫描不到会自动移除、被内置条目接管的旧自动发现条目会自动清理（不再与内置卡片重复）；删除的自动发现条目记入 `ignored`（winget 条目用 winget Id，注册表条目用条目 Id `auto-arp-*`）不再加回；设置页可关闭该功能 |
 | 分类与筛选 | 左侧：全部软件 / 可更新 / 已安装 / 待安装（可选）/ 环境配置 + 12 个分类；顶部实时搜索（名称、winget ID、描述） |
@@ -124,7 +125,7 @@ pwsh -File tools\release.ps1 -SkipPackage
   - `link_cache.json`：自动发现条目的链接查询缓存（winget ID → 主页 / GitHub 仓库，查询过的结果不再重复请求）
   - `sync_state.json`：数据同步状态（按同步目标隔离，记录每个条目上次同步的内容哈希与远端 ETag / 内容标记；参考 Joplin 的 `sync_items` + 每题一个条目文件的增量同步模型）
   - `sync_conflicts.json`：同步冲突归档（两边同时修改时保留远端为主，本机版本完整归档，最多 100 条）
-- 数据导出 / 导入与同步（设置 → 同步与备份）：范围包括本地发现的应用（自动发现条目 + 忽略名单）、Komi Store 收藏、YunX 收藏、云盘账号与视频账号（B 站 / 小红书 / Pixiv）Cookie、GitHub / Gitee 密钥（`settings.json` 中的 `github_token` / `gitee_token`，只改对应字段不覆盖其它设置，清空令牌时以墓碑传播）。可导出为 `Armory-Sync-<时间戳>.json` 加密备份并合并导入；同步目标支持本地 / 同步盘文件夹与通用 WebDAV（Nextcloud / 坚果云 / ownCloud 等），每个条目一个文件（`items/<id-hash>.json`）、删除用墓碑传播、`.sync.lock` 互斥、启动后与每 10 分钟自动增量同步。**所有导出备份与远端条目均加密**（参考 Joplin 端到端加密：AES-256-GCM，PBKDF2-HMAC-SHA256 + 随机盐派生密钥，每条目随机 nonce + AAD 绑定文件名，目标 `info.json` 保存盐与密码校验密文）；加密密码保存在本机 `settings.json`，其它设备需填写同一密码，密码错误会明确报错且不会改动数据；目标中若已有旧版明文条目会拒绝混合同步。
+- 数据导出 / 导入与同步（设置 → 同步与备份）：范围包括本地发现的应用（自动发现条目 + 忽略名单）、Komi Store 收藏、YunX 收藏、云盘账号与视频账号（B 站 / 小红书 / Pixiv）Cookie、GitHub / Gitee 密钥（`settings.json` 中的 `github_token` / `gitee_token`，只改对应字段不覆盖其它设置，清空令牌时以墓碑传播）。可导出为 `Armory-Sync-<时间戳>.json` 加密备份并合并导入；同步目标支持本地 / 同步盘文件夹、通用 WebDAV（Nextcloud / 坚果云 / ownCloud 等），以及已登录的云盘账号（夸克 / UC / 百度 / 阿里云盘 / 123 / 移动 / 迅雷 / 城通 / 光鸭；在网盘中创建同名同步文件夹，使用该平台主账号登录态，无需单独填 WebDAV 地址），每个条目一个文件（`items/<id-hash>.json`）、删除用墓碑传播、`.sync.lock`（云盘目标为 `armory-sync.lock`）互斥、启动后与每 10 分钟自动增量同步。**所有导出备份与远端条目均加密**（参考 Joplin 端到端加密：AES-256-GCM，PBKDF2-HMAC-SHA256 + 随机盐派生密钥，每条目随机 nonce + AAD 绑定文件名，目标 `info.json` 保存盐与密码校验密文）；加密密码保存在本机 `settings.json`，其它设备需填写同一密码，密码错误会明确报错且不会改动数据；目标中若已有旧版明文条目会拒绝混合同步。
 - 下载目录：默认 `%USERPROFILE%\Downloads\SoftwareHub\`（可在设置中修改，YunX 下载在其下 `YunX\`）
 - 环境变量写回位置：`HKCU\Environment`（用户级，新开终端生效）
 

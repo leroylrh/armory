@@ -30,8 +30,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** Komi Store 原生页面：发现 / 排行榜 / 已安装 / 收藏 / 星标 / 仓库 + 详情与三段翻译。 */
+/** Komi Store 原生页面：发现 / 排行榜 / 已安装 / 收藏 / 星标 / 仓库 + 详情与三段翻译。
+ *  skillsMode = true 时作为 SKILLS（GitHub）仓库页签：模板相同，查询类型固定为 agent-skills，并用 SKILLS 专属分类。 */
 public class KomiScreen extends Page {
+    private static final String[] SKILL_CATEGORIES = {
+        "全部", "编程开发", "智能体", "MCP 工具", "设计创意", "影音创作",
+        "写作内容", "数据研究", "安全审计", "办公效率", "金融商业"
+    };
+    private final boolean skillsMode;
     private FrameLayout container;
     private LinearLayout mainView, chipRow, platformFilterRow, rankRow, searchRow, tokenRow, filterSearchLine, detailTopBar;
     private TextView subTv, ruleTv, tokenStateTv, emptyTv;
@@ -52,6 +58,7 @@ public class KomiScreen extends Page {
     private String[] chartRules = {"", "", ""};
     private String platform = "Android";
     private String category = "全部";
+    private String skillCategory = "全部";
     private int chartIdx = 0;
     private int tab = 0; // 0发现 1排行榜 2已安装 3收藏 4星标 5仓库
     private int page = 1;
@@ -193,7 +200,12 @@ public class KomiScreen extends Page {
         });
     }
 
-    public KomiScreen(MainActivity act) { super(act); }
+    public KomiScreen(MainActivity act) { this(act, false); }
+
+    public KomiScreen(MainActivity act, boolean skillsMode) {
+        super(act);
+        this.skillsMode = skillsMode;
+    }
 
     @Override
     public View build() {
@@ -210,7 +222,7 @@ public class KomiScreen extends Page {
                 loadTab(true);
             }
         });
-        mainView.addView(act.pageHeader("Komi Store", refreshBtn));
+        mainView.addView(act.pageHeader(skillsMode ? "SKILLS" : "Komi Store", refreshBtn));
 
         HorizontalScrollView tabsSv = new HorizontalScrollView(act);
         tabsSv.setHorizontalScrollBarEnabled(false);
@@ -265,7 +277,7 @@ public class KomiScreen extends Page {
         searchRow = Ui.hBox(act);
         searchRow.setGravity(Gravity.CENTER_VERTICAL);
         searchRow.setPadding(Ui.dp(12), 0, Ui.dp(12), 0);
-        searchEdit = Ui.input(act, "搜索仓库名或关键词", false);
+        searchEdit = Ui.input(act, skillsMode ? "搜索 agent-skills 仓库关键词" : "搜索仓库名或关键词", false);
         int initSH = Ui.dp(Ui.isLandscape(act) ? 36 : 40);
         LinearLayout.LayoutParams seLp0 = new LinearLayout.LayoutParams(0, initSH, 1f);
         searchRow.addView(searchEdit, seLp0);
@@ -275,9 +287,11 @@ public class KomiScreen extends Page {
             @Override public void onClick(View v) {
                 Ui.hideKeyboard(act, searchEdit);
                 String q = searchEdit.getText().toString().trim();
-                if (tab == 0 && q.equals(committedQuery) && category.equals("全部")) return; // 相同搜索不重复拉取
+                if (tab == 0 && q.equals(committedQuery)
+                        && (skillsMode ? skillCategory.equals("全部") : category.equals("全部"))) return; // 相同搜索不重复拉取
                 saveCurrentCache(false);
                 category = "全部";
+                skillCategory = "全部";
                 committedQuery = q;
                 tab = 0;
                 tabCaches.remove(cacheKey()); // 主动点搜索视为重新搜索
@@ -463,10 +477,13 @@ public class KomiScreen extends Page {
 
     private void updateChrome() {
         rebuildTabChips();
+        // SKILLS（GitHub）仓库固定按 topic:agent-skills 查询，不显示平台筛选，改显示 SKILLS 专属分类（发现 / 排行榜均生效）
         platformFilterRow.setVisibility(tab == 0 || tab == 1 ? View.VISIBLE : View.GONE);
-        categoryChip.setVisibility(tab == 0 ? View.VISIBLE : View.GONE);
+        platformChip.setVisibility(skillsMode ? View.GONE : View.VISIBLE);
+        categoryChip.setVisibility(skillsMode ? (tab == 0 || tab == 1 ? View.VISIBLE : View.GONE)
+                : (tab == 0 ? View.VISIBLE : View.GONE));
         platformChip.setText("平台 · " + platform + " ▾");
-        categoryChip.setText("分类 · " + category + " ▾");
+        categoryChip.setText("分类 · " + (skillsMode ? skillCategory : category) + " ▾");
         rankRow.setVisibility(tab == 1 ? View.VISIBLE : View.GONE);
         ruleTv.setVisibility(tab == 1 && !Ui.isLandscape(act) ? View.VISIBLE : View.GONE);
         if (tab == 1 && chartIdx < chartRules.length) ruleTv.setText(chartRules[chartIdx]);
@@ -523,16 +540,22 @@ public class KomiScreen extends Page {
     }
 
     private void showCategoryPicker() {
-        if (categories.isEmpty()) return;
-        int checked = Math.max(0, categories.indexOf(category));
-        Ui.pickOne(act, "选择分类", categories, checked, new DialogInterface.OnClickListener() {
+        List<String> opts = skillsMode ? java.util.Arrays.asList(SKILL_CATEGORIES) : categories;
+        if (opts.isEmpty()) return;
+        String cur = skillsMode ? skillCategory : category;
+        int checked = Math.max(0, opts.indexOf(cur));
+        Ui.pickOne(act, "选择分类", opts, checked, new DialogInterface.OnClickListener() {
             @Override public void onClick(DialogInterface dialog, int which) {
-                if (which < 0 || which >= categories.size()) return;
-                String nc = categories.get(which);
-                if (nc.equals(category)) return;
+                if (which < 0 || which >= opts.size()) return;
+                String nc = opts.get(which);
+                if (nc.equals(cur)) return;
                 saveCurrentCache(false);
-                category = nc;
-                tab = 0; // 与原版一致：切分类回发现
+                if (skillsMode) {
+                    skillCategory = nc; // SKILLS 分类在发现与排行榜均生效
+                } else {
+                    category = nc;
+                    tab = 0; // 与原版一致：切分类回发现
+                }
                 refreshTabView();
             }
         });
@@ -576,8 +599,8 @@ public class KomiScreen extends Page {
     private String cacheKey() {
         JSONObject so = act.settingsCache != null ? act.settingsCache.optJSONObject("settings") : null;
         String tok = (so != null && so.optString("github_token", "").trim().length() > 0) ? "t1" : "t0";
-        if (tab == 0) return "0|" + platform + "|" + category + "|" + committedQuery;
-        if (tab == 1) return "1|" + chartLabels[chartIdx] + "|" + platform;
+        if (tab == 0) return "0|" + (skillsMode ? "skills" : platform) + "|" + (skillsMode ? skillCategory : category) + "|" + committedQuery;
+        if (tab == 1) return "1|" + chartLabels[chartIdx] + "|" + (skillsMode ? "skills" : platform) + "|" + (skillsMode ? skillCategory : "");
         if (tab == 4 || tab == 5) return tab + "|" + tok;
         return String.valueOf(tab);
     }
@@ -706,12 +729,13 @@ public class KomiScreen extends Page {
 
         JSONObject args;
         String action;
+        String kindArg = skillsMode ? "agent-skills" : "";
         if (tab == 0) {
             action = "komi.feed";
-            args = Ui.kv("platform", platform, "category", category, "query", reqQuery, "page", reqPage);
+            args = Ui.kv("platform", platform, "category", category, "skillCategory", skillCategory, "query", reqQuery, "page", reqPage, "kind", kindArg);
         } else if (tab == 1) {
             action = "komi.rank";
-            args = Ui.kv("chart", chartLabels[chartIdx], "platform", platform, "page", reqPage);
+            args = Ui.kv("chart", chartLabels[chartIdx], "platform", platform, "skillCategory", skillCategory, "page", reqPage, "kind", kindArg);
         } else {
             action = "komi.user";
             args = Ui.kv("kind", tab == 5 ? "repos" : "starred", "page", reqPage);
@@ -763,7 +787,9 @@ public class KomiScreen extends Page {
                     page = rc.page;
                     emptyTv.setVisibility(items.isEmpty() ? View.VISIBLE : View.GONE);
                     if (items.isEmpty()) {
-                        emptyTv.setText(ok ? "暂无仓库结果，可尝试切换平台/分类或更换关键词" : (err.length() > 0 ? err : "加载失败，点右上角「刷新」重试"));
+                        emptyTv.setText(ok
+                                ? (skillsMode ? "暂无仓库结果，可更换关键词试试" : "暂无仓库结果，可尝试切换平台/分类或更换关键词")
+                                : (err.length() > 0 ? err : "加载失败，点右上角「刷新」重试"));
                     }
                     if (!ok && (reset || items.isEmpty())) act.toast(err);
                     loadCardTranslations();
@@ -843,6 +869,13 @@ public class KomiScreen extends Page {
                 @Override public void onClick(View v) { if (currentRepo != null) openRepo(currentRepo, true); }
             });
             topBar.addView(refreshDetailBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(36)));
+            Button jobsBtn = act.taskButton();
+            jobsBtn.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            Ui.oneLine(jobsBtn);
+            jobsBtn.setMinHeight(Ui.dp(36)); jobsBtn.setMinimumHeight(Ui.dp(36));
+            LinearLayout.LayoutParams jblp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(36));
+            jblp.leftMargin = Ui.dp(6);
+            topBar.addView(jobsBtn, jblp);
             detailBox.addView(topBar);
 
             detailList = new ListView(act);
@@ -1127,6 +1160,7 @@ public class KomiScreen extends Page {
 
         dRows.add(new DRow(T_INFO));
 
+        if (!skillsMode) {
         // ---------- 下载列表数据与平台筛选 ----------
         List<JSONObject> allAssets = new ArrayList<>();
         if (rel != null) {
@@ -1192,17 +1226,21 @@ public class KomiScreen extends Page {
             }
         }
 
-        // ---------- 最新 Release ----------
-        DRow rhRow = new DRow(T_REL_HEAD);
-        rhRow.flags = rel != null ? 1 : 0;
-        dRows.add(rhRow);
-        if (rel != null) {
-            String relZh = Ui.s(detailData, "release_zh");
-            String relBody = Ui.s(rel, "body");
-            String relText = (showZhRelease && !relZh.isEmpty()) ? relZh : relBody;
-            DRow rb = new DRow(T_REL_SCROLL);
-            rb.s1 = relText;
-            dRows.add(rb);
+        } // SKILLS 详情页不提供下载 / 安装
+
+        if (!skillsMode) {
+            // ---------- 最新 Release ----------
+            DRow rhRow = new DRow(T_REL_HEAD);
+            rhRow.flags = rel != null ? 1 : 0;
+            dRows.add(rhRow);
+            if (rel != null) {
+                String relZh = Ui.s(detailData, "release_zh");
+                String relBody = Ui.s(rel, "body");
+                String relText = (showZhRelease && !relZh.isEmpty()) ? relZh : relBody;
+                DRow rb = new DRow(T_REL_SCROLL);
+                rb.s1 = relText;
+                dRows.add(rb);
+            }
         }
 
         // ---------- README（普通卡片正文，不拆列表行） ----------
@@ -1743,7 +1781,8 @@ public class KomiScreen extends Page {
                 Button dlAllBtn = dBtn("全部资产页 ↗", new View.OnClickListener() {
                     @Override public void onClick(View v) { act.openUrl(Ui.s(currentRepo, "html_url") + "/releases"); }
                 });
-                c.addView(dBtnRow(relPageBtn, dlAllBtn));
+                if (skillsMode) c.addView(relPageBtn);
+                else c.addView(dBtnRow(relPageBtn, dlAllBtn));
             }
             return w;
         }

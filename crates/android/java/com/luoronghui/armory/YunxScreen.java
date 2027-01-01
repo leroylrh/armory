@@ -31,7 +31,7 @@ import java.util.Set;
 public class YunxScreen extends Page {
     private FrameLayout container;
     private LinearLayout rootView, parseViewField, accountsView, driveView, shareView, inputCard, inputRow, inputBtnRow, tabRow, driveFilterRow, driveSearchHolder, driveTopBar;
-    private Button driveBackBtn;
+    private Button driveBackBtn, driveJobsBtn;
     private android.widget.ImageView driveLogoIv;
     private Ui.LineIconDrawable parseTabIcon, acctTabIcon;
     private Button parseTabBtn, accountTabBtn, multiBtn;
@@ -221,6 +221,11 @@ public class YunxScreen extends Page {
         LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         dlp.leftMargin = Ui.dp(10);
         topBar.addView(driveCrumbTv, dlp);
+        driveJobsBtn = act.taskButton();
+        Ui.oneLine(driveJobsBtn);
+        LinearLayout.LayoutParams jblp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(38));
+        jblp.leftMargin = Ui.dp(6);
+        topBar.addView(driveJobsBtn, jblp);
         driveView.addView(topBar);
 
         driveCrumbScroll = new HorizontalScrollView(act);
@@ -319,6 +324,12 @@ public class YunxScreen extends Page {
             driveBackBtn.setMinHeight(Ui.dp(land ? 30 : 38)); driveBackBtn.setMinimumHeight(Ui.dp(land ? 30 : 38));
             LinearLayout.LayoutParams blp = (LinearLayout.LayoutParams) driveBackBtn.getLayoutParams();
             blp.height = Ui.dp(land ? 32 : 38); driveBackBtn.setLayoutParams(blp);
+            if (driveJobsBtn != null) {
+                Ui.oneLine(driveJobsBtn);
+                driveJobsBtn.setMinHeight(Ui.dp(land ? 32 : 38)); driveJobsBtn.setMinimumHeight(Ui.dp(land ? 32 : 38));
+                LinearLayout.LayoutParams jblp = (LinearLayout.LayoutParams) driveJobsBtn.getLayoutParams();
+                jblp.height = Ui.dp(land ? 32 : 38); driveJobsBtn.setLayoutParams(jblp);
+            }
             driveCrumbTv.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, land ? 14f : 16);
         }
         if (driveFilterRow != null) {
@@ -1914,15 +1925,17 @@ public class YunxScreen extends Page {
                 wrap.setTag(card);
             }
             card.setGravity(Gravity.CENTER_VERTICAL);
-            card.setBackground(Ui.pressableBg(Ui.card, Ui.border, 10));
             card.setPadding(Ui.dp(12), Ui.dp(8), Ui.dp(10), Ui.dp(8));
 
             final JSONObject e = driveShown.get(position);
+            final String id = Ui.s(e, "id");
             final boolean isDir = e.optBoolean("is_dir", false);
+            final boolean isSelected = multiSelect && driveSelected.contains(id);
+            card.setBackground(Ui.pressableBg(isSelected ? Ui.accentBg : Ui.card, isSelected ? Ui.accent : Ui.border, 10));
 
             if (multiSelect) {
                 CheckBox cb = new CheckBox(act); Ui.styleCheckBox(cb);
-                cb.setChecked(driveSelected.contains(Ui.s(e, "id")));
+                cb.setChecked(isSelected);
                 cb.setClickable(false);
                 card.addView(cb, new LinearLayout.LayoutParams(Ui.dp(34), ViewGroup.LayoutParams.WRAP_CONTENT));
             }
@@ -1997,15 +2010,14 @@ public class YunxScreen extends Page {
 
             card.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
-                    if (isDir) {
-                        driveTrail.add(new String[]{Ui.s(e, "id"), Ui.s(e, "name")});
+                    if (multiSelect) {
+                        if (driveSelected.contains(id)) driveSelected.remove(id); else driveSelected.add(id);
+                        driveAdapter.notifyDataSetChanged();
+                    } else if (isDir) {
+                        driveTrail.add(new String[]{id, Ui.s(e, "name")});
                         driveSearch.setText("");
                         driveSelected.clear();
                         loadDrive();
-                    } else if (multiSelect) {
-                        String id = Ui.s(e, "id");
-                        if (driveSelected.contains(id)) driveSelected.remove(id); else driveSelected.add(id);
-                        driveAdapter.notifyDataSetChanged();
                     } else {
                         showDriveFileMenu(e, card);
                     }

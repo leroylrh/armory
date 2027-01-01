@@ -901,6 +901,7 @@ pub fn save_login(l: &PanLogin) {
     sync_memory_cookies(&saved);
     if let Ok(s) = serde_json::to_string_pretty(&saved) {
         let _ = fs::write(pan_login_path(), s);
+        crate::sync::mark_data_touched();
     }
 }
 
@@ -1656,6 +1657,7 @@ pub fn load_favs() -> Vec<FavItem> {
 pub fn save_favs(v: &[FavItem]) {
     if let Ok(s) = serde_json::to_string_pretty(v) {
         let _ = fs::write(favs_path(), s);
+        crate::sync::mark_data_touched();
     }
 }
 

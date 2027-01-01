@@ -29,6 +29,7 @@ const SHOW_MANUAL_CRED_ENTRY: bool = false;
 pub const ICON_RGBA: &[u8] = include_bytes!("../../../assets/icon_256.rgba");
 /// 大页签应用图标（32×32 RGBA）：Komi Store / YunX 取自各自 GitHub 仓库
 const TAB_ICON_KOMI: &[u8] = include_bytes!("../../../assets/tab_komi.rgba");
+const TAB_ICON_SKILLS: &[u8] = include_bytes!("../../../assets/tab_skills.rgba");
 const TAB_ICON_YUNX: &[u8] = include_bytes!("../../../assets/tab_yunx.rgba");
 /// Komi 侧栏「平台」图标（32×32 白色 RGBA 蒙版，tools/make_platform_icons.py 生成）
 const PLAT_ICON_ANDROID: &[u8] = include_bytes!("../../../assets/plat_android.rgba");
@@ -60,11 +61,12 @@ const AUTO_UPDATE_CHECK_SECS: u64 = 6 * 3600;
 /// 自动同步间隔（秒）：启动约 5 秒后首次同步，之后每 10 分钟检查一次远端变更
 const AUTO_SYNC_SECS: u64 = 600;
 
-/// 顶栏三大页签：本机软件 / Komi Store / YunX 下载
+/// 顶栏四大页签：本机软件 / Komi Store / SKILLS（GitHub）仓库 / YunX 下载
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
     Local,
     Komi,
+    Skills,
     Yunx,
 }
 
@@ -202,8 +204,17 @@ enum KomiDetailState {
     Done(Result<Vec<komi::Release>, String>),
 }
 
-/// Komi Store 发现流 / 排行榜的请求标识：子页签 + 关键词 + 平台 + 分类 + 榜单（回包时与当前值比对，丢弃过期结果）
-type KomiKey = (usize, String, komi::FeedPlatform, komi::FeedCategory, Option<komi::RankChart>);
+/// Komi Store / SKILLS 发现流 / 排行榜的请求标识：子页签 + 关键词 + 平台 + 分类 + SKILLS 分类 + 榜单 + 查询类型
+/// （回包时与当前值比对，丢弃过期结果；两类工作区的列表缓存也按查询类型与分类隔离）
+type KomiKey = (
+    usize,
+    String,
+    komi::FeedPlatform,
+    komi::FeedCategory,
+    komi::SkillCategory,
+    Option<komi::RankChart>,
+    komi::QueryKind,
+);
 
 /// Komi Store 页签编号：0 = 发现（平台 + 分类发现流），4 = 已安装，5 = 收藏，6 = 排行榜（复刻 Komi Store Top Charts）
 const KOMI_TAB_RANK: usize = 6;
@@ -475,8 +486,10 @@ pub struct App {
     komi_query: String,
     /// 侧栏「平台」选中项（单选，默认当前平台）
     komi_platform: komi::FeedPlatform,
-    /// 侧栏「分类」选中项（单选）
+    /// 侧栏「分类」选中项（单选，Komi Store 应用分类）
     komi_category: komi::FeedCategory,
+    /// 侧栏「分类」选中项（单选，SKILLS 仓库专属分类）
+    komi_skill_category: komi::SkillCategory,
     /// 排行榜当前榜单（复刻 Komi Store Top Charts：趋势 / 新发布 / 热门）
     komi_rank: komi::RankChart,
     /// 切换筛选 / 榜单 / 页签后，下一帧把列表滚动区或详情滚动区重置到顶部
@@ -558,9 +571,10 @@ pub struct App {
     /// 当前详情页仓库是否已 Star（GitHub 账号，需令牌）
     komi_starred: std::collections::HashMap<String, bool>,
     komi_star_busy: bool,
-    /// 大页签应用图标（本机 = 软件自身 icon，Komi / YunX = 各自 GitHub 应用图标）
+    /// 大页签应用图标（本机 = 软件自身 icon，Komi / Skills / YunX = 各自图标）
     tab_icon_local: Option<egui::TextureHandle>,
     tab_icon_komi: Option<egui::TextureHandle>,
+    tab_icon_skills: Option<egui::TextureHandle>,
     tab_icon_yunx: Option<egui::TextureHandle>,
     /// Komi Store 卡片图标：owner 头像（GitHub）内存纹理 + 下载中 / 失败集合
     komi_icons: std::collections::HashMap<String, egui::TextureHandle>,
@@ -710,10 +724,38 @@ pub struct App {
     ui_ctx: egui::Context,
 }
 
+/// 云盘平台主账号的展示名（主账号优先，昵称 > 脱敏账号名；未登录 / 无数据返回空串）
+fn pan_primary_display_name(login: &crate::yunx::PanLogin, key: &str) -> String {
+    let accounts = login.accounts_of(key);
+    if accounts.is_empty() {
+        return String::new();
+    }
+    let primary_id = login.primary_id(key);
+    let a = accounts
+        .iter()
+        .find(|a| a.id == primary_id)
+        .unwrap_or(&accounts[0]);
+    let n = a.display_name();
+    if n.is_empty() {
+        String::new()
+    } else if a.remark.trim().is_empty() && a.nickname.trim().is_empty() {
+        drive::mask_account(&n)
+    } else {
+        n
+    }
+}
+
 fn sync_cfg_signature(s: &Settings) -> String {
     format!(
-        "{}|{}|{}|{}|{}|{}",
-        s.sync_kind, s.sync_folder, s.sync_webdav_url, s.sync_webdav_user, s.sync_webdav_pass, s.sync_password
+        "{}|{}|{}|{}|{}|{}|{}|{}",
+        s.sync_kind,
+        s.sync_folder,
+        s.sync_webdav_url,
+        s.sync_webdav_user,
+        s.sync_webdav_pass,
+        s.sync_pan_platform,
+        s.sync_pan_dir,
+        s.sync_password
     )
 }
 
@@ -1197,9 +1239,10 @@ impl App {
             });
         }
         let komi_file = komi::load();
-        // 大页签图标：本机用应用自身 icon（256→32 盒式缩放），Komi / YunX 用各自 GitHub 应用图标
+        // 大页签图标：本机用应用自身 icon（256→32 盒式缩放），Komi / Skills / YunX 用各自图标
         let tab_icon_local = raw_icon_texture(&cc.egui_ctx, "tab-icon-local", &downsample_rgba(ICON_RGBA, 256, 32));
         let tab_icon_komi = raw_icon_texture(&cc.egui_ctx, "tab-icon-komi", TAB_ICON_KOMI);
+        let tab_icon_skills = raw_icon_texture(&cc.egui_ctx, "tab-icon-skills", TAB_ICON_SKILLS);
         let tab_icon_yunx = raw_icon_texture(&cc.egui_ctx, "tab-icon-yunx", TAB_ICON_YUNX);
         let mut plat_icons = std::collections::HashMap::new();
         for (key, raw) in [
@@ -1291,11 +1334,20 @@ impl App {
             komi_query: String::new(),
             komi_platform: komi::FeedPlatform::current(),
             komi_category: komi::FeedCategory::All,
+            komi_skill_category: komi::SkillCategory::All,
             komi_rank: komi::RankChart::Trending,
             komi_list_scroll_top: false,
             komi_detail_scroll_top: false,
             demo_scroll: 0.0,
-            komi_key: (0, String::new(), komi::FeedPlatform::current(), komi::FeedCategory::All, None),
+            komi_key: (
+                0,
+                String::new(),
+                komi::FeedPlatform::current(),
+                komi::FeedCategory::All,
+                komi::SkillCategory::All,
+                None,
+                komi::QueryKind::Apps,
+            ),
             plat_icons,
             pan_logos,
             komi_feed: KomiFeed::Idle,
@@ -1346,6 +1398,7 @@ impl App {
             komi_star_busy: false,
             tab_icon_local,
             tab_icon_komi,
+            tab_icon_skills,
             tab_icon_yunx,
             komi_icons: std::collections::HashMap::new(),
             komi_icons_pending: HashSet::new(),
@@ -1476,6 +1529,13 @@ impl App {
                     app.local_tab = LocalTab::Env;
                 }
                 "--view-komi" => app.view = View::Komi,
+                "--view-skills" => app.view = View::Skills,
+                _ if a.starts_with("--demo-skills-category=") => {
+                    // 仅用于截图验证 SKILLS 分类筛选
+                    app.view = View::Skills;
+                    app.komi_tab = 0;
+                    app.komi_skill_category = komi::SkillCategory::from_label(&a["--demo-skills-category=".len()..]);
+                }
                 "--view-yunx" => app.view = View::Yunx,
                 "--demo-cat-other" => {
                     // 仅用于截图验证：打开本机软件的「其他已安装」分类
@@ -1538,6 +1598,23 @@ impl App {
                 "--demo-close-dialog" => {
                     // 仅用于截图验证关闭确认弹窗
                     app.close_dialog = true;
+                }
+                "--demo-skills-detail" => {
+                    // 仅用于截图验证 SKILLS 详情页（无下载 / 安装）
+                    app.view = View::Skills;
+                    let repo = komi::Repo {
+                        full_name: "anthropics/skills".into(),
+                        name: "skills".into(),
+                        description: "Public repository for Agent Skills".into(),
+                        html_url: "https://github.com/anthropics/skills".into(),
+                        stars: 40000,
+                        language: "Python".into(),
+                        topics: vec!["agent-skills".into(), "claude-code".into()],
+                        pushed_at: "2026-12-30T00:00:00Z".into(),
+                        ..Default::default()
+                    };
+                    let ctx2 = cc.egui_ctx.clone();
+                    app.komi_open_detail(&ctx2, repo);
                 }
                 "--demo-komi-detail-all" => {
                     // 仅用于截图验证下载列表高度：默认选「全部」平台
@@ -1815,6 +1892,11 @@ impl App {
                     app.settings_open = true;
                     app.settings_backup = app.settings.clone();
                     app.settings_tab = SettingsTab::Rescan;
+                }
+                "--settings-tab-sync" => {
+                    app.settings_open = true;
+                    app.settings_backup = app.settings.clone();
+                    app.settings_tab = SettingsTab::Sync;
                 }
                 "--open-add" => app.open_add(),
                 _ if a.starts_with("--demo-edit-cycle=") => demo_cycle = Some(a["--demo-edit-cycle=".len()..].to_string()),
@@ -2736,17 +2818,46 @@ impl App {
     }
 
     // ------------------------------------------------------------------ Komi Store（内嵌）
+    /// 当前工作区对应的仓库查询类型：Komi Store = 应用（默认），SKILLS = agent-skills 仓库
+    fn repo_kind(&self) -> komi::QueryKind {
+        if self.view == View::Skills {
+            komi::QueryKind::AgentSkills
+        } else {
+            komi::QueryKind::Apps
+        }
+    }
+
+    /// 当前 Komi 系列工作区的展示名
+    fn workspace_brand(&self) -> &'static str {
+        if self.view == View::Skills {
+            "SKILLS"
+        } else {
+            "Komi Store"
+        }
+    }
+
+    /// 工作区实际生效的筛选：SKILLS 仓库固定 topic:agent-skills，不参与应用平台 / 应用分类过滤，
+    /// 但使用 SKILLS 专属分类
+    fn komi_effective_filters(&self) -> (komi::FeedPlatform, komi::FeedCategory, komi::SkillCategory) {
+        if self.view == View::Skills {
+            (komi::FeedPlatform::All, komi::FeedCategory::All, self.komi_skill_category)
+        } else {
+            (self.komi_platform, self.komi_category, komi::SkillCategory::All)
+        }
+    }
+
     /// 组装一次列表流请求：查询串 / 排序字段 / 请求标识
-    /// （发现流走 平台 + 分类 + 关键词；排行榜走 榜单口径 + 平台）
+    /// （发现流走 平台 + 分类 + 关键词；排行榜走 榜单口径 + 平台；SKILLS 类型统一叠加 topic:agent-skills 与 SKILLS 分类）
     fn komi_query_parts(&self, tab: usize, query: String) -> (String, &'static str, KomiKey) {
-        let (plat, cat) = (self.komi_platform, self.komi_category);
+        let kind = self.repo_kind();
+        let (plat, cat, skill_cat) = self.komi_effective_filters();
         if tab == KOMI_TAB_RANK {
             let chart = self.komi_rank;
-            let q = komi::rank_query(chart, plat);
-            (q, komi::rank_sort(chart), (tab, String::new(), plat, cat, Some(chart)))
+            let q = komi::rank_query_for(kind, chart, plat, skill_cat);
+            (q, komi::rank_sort(chart), (tab, String::new(), plat, cat, skill_cat, Some(chart), kind))
         } else {
-            let q = komi::feed_query(plat, cat, &query);
-            (q, "stars", (tab, query, plat, cat, None))
+            let q = komi::feed_query_for(kind, plat, cat, skill_cat, &query);
+            (q, "stars", (tab, query, plat, cat, skill_cat, None, kind))
         }
     }
 
@@ -2755,8 +2866,8 @@ impl App {
             return;
         }
         let kw = if tab == KOMI_TAB_RANK { String::new() } else { query.trim().to_string() };
-        let plat = self.komi_platform;
-        let cat = self.komi_category;
+        let kind = self.repo_kind();
+        let (plat, cat, skill_cat) = self.komi_effective_filters();
         let chart = self.komi_rank;
         let key = self.komi_query_parts(tab, query).2;
         self.komi_key = key.clone();
@@ -2771,13 +2882,13 @@ impl App {
         std::thread::spawn(move || {
             let ag = komi::agent();
             let res = if tab == KOMI_TAB_RANK {
-                komi::rank_page(&ag, chart, plat, &token, 1)
+                komi::rank_page_for(&ag, kind, chart, plat, skill_cat, &token, 1)
             } else if kw.is_empty() {
-                // 发现流：走原版 Komi Store 后台 /feed（顺序与原版一致），分类按 topicCodes 本地筛选
-                komi::feed_page(&ag, plat, cat, &token, 1)
+                // 发现流：Komi 应用走原版后台 /feed，SKILLS 走 GitHub topic:agent-skills + 分类搜索
+                komi::feed_page_for(&ag, kind, plat, cat, skill_cat, &token, 1)
             } else {
-                // 关键词搜索：原版后台索引（relevance + 每页 20）优先，命中不足时追加 GitHub 兜底
-                komi::keyword_search_page(&ag, &kw, plat, &token, 1)
+                // 关键词搜索：Komi 应用走原版后台索引 + GitHub 兜底，SKILLS 直接查 GitHub topic:agent-skills + 分类
+                komi::keyword_search_page_for(&ag, kind, skill_cat, &kw, plat, &token, 1)
             };
             let _ = tx.send(KomiRes::Feed { key, res });
             ui.request_repaint();
@@ -2865,8 +2976,8 @@ impl App {
         }
         let (tab, query) = (self.komi_tab, self.komi_query.clone());
         let kw = if tab == KOMI_TAB_RANK { String::new() } else { query.trim().to_string() };
-        let plat = self.komi_platform;
-        let cat = self.komi_category;
+        let kind = self.repo_kind();
+        let (plat, cat, skill_cat) = self.komi_effective_filters();
         let chart = self.komi_rank;
         let key = self.komi_query_parts(tab, query).2;
         let page = self.komi_page + 1;
@@ -2877,11 +2988,11 @@ impl App {
         std::thread::spawn(move || {
             let ag = komi::agent();
             let res = if tab == KOMI_TAB_RANK {
-                komi::rank_page(&ag, chart, plat, &token, page)
+                komi::rank_page_for(&ag, kind, chart, plat, skill_cat, &token, page)
             } else if kw.is_empty() {
-                komi::feed_page(&ag, plat, cat, &token, page)
+                komi::feed_page_for(&ag, kind, plat, cat, skill_cat, &token, page)
             } else {
-                komi::keyword_search_page(&ag, &kw, plat, &token, page)
+                komi::keyword_search_page_for(&ag, kind, skill_cat, &kw, plat, &token, page)
             };
             let _ = tx.send(KomiRes::More { key, page, res });
             ui.request_repaint();
@@ -3019,7 +3130,8 @@ impl App {
             format!("安装 {} {}", display_name, version)
         };
         let sub = format!(
-            "Komi Store · {} · {} 线程 · {} 个镜像{}",
+            "{} · {} · {} 线程 · {} 个镜像{}",
+            self.workspace_brand(),
             asset.name,
             threads,
             mirrors.len(),
@@ -3082,16 +3194,22 @@ impl App {
             None => KomiDetailState::Loading,
         };
         self.komi_detail = Some((repo.clone(), init_state));
-        let tx = self.komi_res_tx.clone();
-        let token = self.settings.github_token.clone();
-        let full = repo.full_name.clone();
-        let ui = ctx.clone();
-        std::thread::spawn(move || {
-            let ag = komi::agent();
-            let res = komi::latest_release(&ag, &full, &token).map(|r| vec![r]);
-            let _ = tx.send(KomiRes::Detail { full_name: full, res });
-            ui.request_repaint();
-        });
+        // SKILLS 详情页不提供下载 / 安装，也不展示 Release 资产，省去一次 Release 请求
+        let is_skills = self.repo_kind().is_skills();
+        if is_skills {
+            self.komi_detail = Some((repo.clone(), KomiDetailState::Done(Ok(Vec::new()))));
+        } else {
+            let tx = self.komi_res_tx.clone();
+            let token = self.settings.github_token.clone();
+            let full = repo.full_name.clone();
+            let ui = ctx.clone();
+            std::thread::spawn(move || {
+                let ag = komi::agent();
+                let res = komi::latest_release(&ag, &full, &token).map(|r| vec![r]);
+                let _ = tx.send(KomiRes::Detail { full_name: full, res });
+                ui.request_repaint();
+            });
+        }
         // 并行读取 README
         let tx2 = self.komi_res_tx.clone();
         let token2 = self.settings.github_token.clone();
@@ -4448,12 +4566,13 @@ impl App {
     }
 
     // ------------------------------------------------------------------ 面板
-/// 顶部通栏：仅三大工作区页签（本机软件 / Komi Store / YunX 下载），各自带应用图标
+/// 顶部通栏：四大工作区页签（本机软件 / Komi Store / SKILLS 仓库 / YunX 下载），各自带应用图标
     fn workspace_tabs(&mut self, ctx: &egui::Context) {
         let pal = self.pal.clone();
         let mut pick: Option<View> = None;
         let ic_local = self.tab_icon_local.clone();
         let ic_komi = self.tab_icon_komi.clone();
+        let ic_skills = self.tab_icon_skills.clone();
         let ic_yunx = self.tab_icon_yunx.clone();
         egui::TopBottomPanel::top("workspace_tabs")
             .frame(
@@ -4476,13 +4595,36 @@ impl App {
                     if workspace_tab(ui, &pal, ic_komi.as_ref(), "Komi Store", self.view == View::Komi) {
                         pick = Some(View::Komi);
                     }
+                    if workspace_tab(ui, &pal, ic_skills.as_ref(), "SKILLS", self.view == View::Skills) {
+                        pick = Some(View::Skills);
+                    }
                     if workspace_tab(ui, &pal, ic_yunx.as_ref(), "YunX 下载", self.view == View::Yunx) {
                         pick = Some(View::Yunx);
                     }
                 });
             });
         if let Some(v) = pick {
-            self.view = v;
+            self.switch_workspace(v);
+        }
+    }
+
+    /// 切换顶栏工作区：Komi Store 与 SKILLS 共用同一套 Komi 页面（模板），
+    /// 进出 SKILLS 页签时重置列表 / 详情回到「发现」页，避免把另一类仓库的列表或详情带过来
+    fn switch_workspace(&mut self, v: View) {
+        let old = self.view;
+        self.view = v;
+        if old != v && (old == View::Skills || v == View::Skills) {
+            self.komi_detail = None;
+            self.komi_feed = KomiFeed::Idle;
+            self.komi_tab = 0;
+            self.komi_query.clear();
+            self.komi_page = 0;
+            self.komi_has_more = false;
+            self.komi_more_loading = false;
+            self.komi_auto_more_y = None;
+            self.komi_list_scroll_top = true;
+            self.komi_scroll_restore = None;
+            self.komi_key = self.komi_query_parts(0, String::new()).2;
         }
     }
 
@@ -4531,6 +4673,7 @@ impl App {
         let mut new_komi_tab: Option<usize> = None;
         let mut new_komi_platform: Option<komi::FeedPlatform> = None;
         let mut new_komi_category: Option<komi::FeedCategory> = None;
+        let mut new_skill_category: Option<komi::SkillCategory> = None;
         let mut new_yunx_tab: Option<usize> = None;
 
         egui::SidePanel::left("sidebar")
@@ -4612,8 +4755,9 @@ impl App {
                             new_cat = Some(Some(id));
                         }
                     }
-                    View::Komi => {
-                        // 复刻 Komi Store 侧栏：顶部「发现 / 排行榜」入口，其下 平台 / 分类 / 我的 三个同级分区，一起随侧栏滚动
+                    View::Komi | View::Skills => {
+                        // 复刻 Komi Store 侧栏：顶部「发现 / 排行榜」入口，其下 平台 / 分类 / 我的 三个同级分区，一起随侧栏滚动；
+                        // SKILLS 仓库固定按 topic:agent-skills 查询，不显示应用平台 / 应用分类，改显示 SKILLS 专属分类
                         ScrollArea::vertical()
                             .auto_shrink([false; 2])
                             .max_height((ui.available_height() - 46.0).max(180.0))
@@ -4626,23 +4770,37 @@ impl App {
                                 if nav_item(ui, &pal, self.komi_tab == KOMI_TAB_RANK, "排行榜", "", pal.accent, false) {
                                     new_komi_tab = Some(KOMI_TAB_RANK);
                                 }
-                                ui.add_space(10.0);
-                                ui.label(reg("平台", 11.5, pal.muted));
-                                ui.add_space(2.0);
-                                for p in komi::FeedPlatform::ALL {
-                                    let icon = p.icon_key().and_then(|k| self.plat_icons.get(k));
-                                    if komi_platform_row(ui, &pal, p, self.komi_platform == p, icon) && self.komi_platform != p {
-                                        new_komi_platform = Some(p);
+                                if self.view == View::Komi {
+                                    ui.add_space(10.0);
+                                    ui.label(reg("平台", 11.5, pal.muted));
+                                    ui.add_space(2.0);
+                                    for p in komi::FeedPlatform::ALL {
+                                        let icon = p.icon_key().and_then(|k| self.plat_icons.get(k));
+                                        if komi_platform_row(ui, &pal, p, self.komi_platform == p, icon) && self.komi_platform != p {
+                                            new_komi_platform = Some(p);
+                                        }
                                     }
-                                }
-                                // 排行榜按榜单口径拉取、不吃分类，所以展示排行榜时隐藏「分类」分区；切回发现（或已安装 / 收藏）时重新显示
-                                if self.komi_tab != KOMI_TAB_RANK {
+                                    // 排行榜按榜单口径拉取、不吃分类，所以展示排行榜时隐藏「分类」分区；切回发现（或已安装 / 收藏）时重新显示
+                                    if self.komi_tab != KOMI_TAB_RANK {
+                                        ui.add_space(10.0);
+                                        ui.label(reg("分类", 11.5, pal.muted));
+                                        ui.add_space(2.0);
+                                        for c in komi::FeedCategory::ALL {
+                                            if komi_category_row(ui, &pal, c.label(), self.komi_category == c) && self.komi_category != c {
+                                                new_komi_category = Some(c);
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    // SKILLS 分类：发现与排行榜都生效，筛选叠加在 topic:agent-skills 之上
                                     ui.add_space(10.0);
                                     ui.label(reg("分类", 11.5, pal.muted));
                                     ui.add_space(2.0);
-                                    for c in komi::FeedCategory::ALL {
-                                        if komi_category_row(ui, &pal, c, self.komi_category == c) && self.komi_category != c {
-                                            new_komi_category = Some(c);
+                                    for c in komi::SkillCategory::ALL {
+                                        if komi_category_row(ui, &pal, c.label(), self.komi_skill_category == c)
+                                            && self.komi_skill_category != c
+                                        {
+                                            new_skill_category = Some(c);
                                         }
                                     }
                                 }
@@ -4779,6 +4937,18 @@ impl App {
             let q = self.komi_query.clone();
             self.komi_restore_feed_or_fetch(ctx, 0, q);
         }
+        if let Some(c) = new_skill_category {
+            self.save_komi_list_snapshot();
+            self.komi_detail = None;
+            self.komi_skill_category = c;
+            if self.komi_tab == KOMI_TAB_RANK {
+                self.komi_restore_feed_or_fetch(ctx, KOMI_TAB_RANK, String::new());
+            } else {
+                self.komi_tab = 0;
+                let q = self.komi_query.clone();
+                self.komi_restore_feed_or_fetch(ctx, 0, q);
+            }
+        }
         if let Some(t) = new_yunx_tab {
             self.yunx_tab = t;
         }
@@ -4790,9 +4960,11 @@ impl App {
         let missing = self.entries.iter().filter(|e| e.optional && !self.snap_of(e).installed).count();
         let is_local = self.view == View::Local;
         let title = match self.view {
-            View::Komi => {
+            View::Komi | View::Skills => {
+                let skills = self.view == View::Skills;
+                let brand = if skills { "SKILLS" } else { "Komi Store" };
                 if self.komi_detail.is_some() {
-                    "Komi Store · 仓库详情".to_string()
+                    format!("{} · 仓库详情", brand)
                 } else {
                     let sub = match self.komi_tab {
                         4 => "已安装".to_string(),
@@ -4800,34 +4972,48 @@ impl App {
                         KOMI_TAB_STARRED => "星标".to_string(),
                         KOMI_TAB_REPOS => "仓库".to_string(),
                         KOMI_TAB_RANK => {
-                            let ptxt = if self.komi_platform == komi::FeedPlatform::All {
-                                "全部平台".to_string()
+                            if skills {
+                                let ctxt = self.komi_skill_category.label();
+                                format!("排行榜 · {} · {}", self.komi_rank.label(), ctxt)
                             } else {
-                                self.komi_platform.label().to_string()
-                            };
-                            format!("排行榜 · {} · {}", self.komi_rank.label(), ptxt)
+                                let ptxt = if self.komi_platform == komi::FeedPlatform::All {
+                                    "全部平台".to_string()
+                                } else {
+                                    self.komi_platform.label().to_string()
+                                };
+                                format!("排行榜 · {} · {}", self.komi_rank.label(), ptxt)
+                            }
                         }
                         _ => {
-                            let ptxt = if self.komi_platform == komi::FeedPlatform::All {
-                                "全部平台".to_string()
-                            } else {
-                                self.komi_platform.label().to_string()
-                            };
-                            let ctxt = if self.komi_category == komi::FeedCategory::All {
-                                "全部分类".to_string()
-                            } else {
-                                self.komi_category.label().to_string()
-                            };
                             let q = self.komi_query.trim();
-                            if q.is_empty() {
-                                format!("{} · {}", ptxt, ctxt)
+                            if skills {
+                                let ctxt = self.komi_skill_category.label();
+                                if q.is_empty() {
+                                    format!("topic:{} · {}", komi::AGENT_SKILLS_TOPIC, ctxt)
+                                } else {
+                                    format!("搜索「{}」 · topic:{} · {}", q, komi::AGENT_SKILLS_TOPIC, ctxt)
+                                }
                             } else {
-                                // 关键词搜索与原版一致：只按平台过滤，不叠加分类
-                                format!("搜索「{}」 · {}", q, ptxt)
+                                let ptxt = if self.komi_platform == komi::FeedPlatform::All {
+                                    "全部平台".to_string()
+                                } else {
+                                    self.komi_platform.label().to_string()
+                                };
+                                let ctxt = if self.komi_category == komi::FeedCategory::All {
+                                    "全部分类".to_string()
+                                } else {
+                                    self.komi_category.label().to_string()
+                                };
+                                if q.is_empty() {
+                                    format!("{} · {}", ptxt, ctxt)
+                                } else {
+                                    // 关键词搜索与原版一致：只按平台过滤，不叠加分类
+                                    format!("搜索「{}」 · {}", q, ptxt)
+                                }
                             }
                         }
                     };
-                    format!("Komi Store · {}", sub)
+                    format!("{} · {}", brand, sub)
                 }
             }
             View::Yunx => {
@@ -4907,8 +5093,8 @@ impl App {
                         if ui.add(jb).clicked() {
                             self.jobs_open = !self.jobs_open;
                         }
-                        // Komi Store 列表：搜索框 + 刷新并入顶栏，与「任务日志」同行
-                        if self.view == View::Komi && self.komi_detail.is_none() {
+                        // Komi Store / SKILLS 列表：搜索框 + 刷新并入顶栏，与「任务日志」同行
+                        if (self.view == View::Komi || self.view == View::Skills) && self.komi_detail.is_none() {
                             if button_w(ui, &pal, "刷新", Btn::Ghost, 68.0).clicked() {
                                 if komi_is_feed_tab(self.komi_tab) {
                                     let (t, q) = (self.komi_tab, self.komi_query.clone());
@@ -4924,10 +5110,15 @@ impl App {
                                 .corner_radius(CornerRadius::same(6))
                                 .inner_margin(Margin::symmetric(10, 5))
                                 .show(ui, |ui| {
+                                    let search_hint = if self.view == View::Skills {
+                                        "搜索 agent-skills 仓库，回车确认…"
+                                    } else {
+                                        "搜索 GitHub 仓库，回车确认…"
+                                    };
                                     let resp = ui.add(
                                         egui::TextEdit::singleline(&mut self.komi_query)
                                             .frame(false)
-                                            .hint_text(hint("搜索 GitHub 仓库，回车确认…", &pal))
+                                            .hint_text(hint(search_hint, &pal))
                                             .desired_width(210.0)
                                             .font(FontId::new(13.0, FontFamily::Proportional)),
                                     );
@@ -5029,7 +5220,7 @@ impl App {
                             self.list_view(ui, &pal)
                         }
                     }
-                    View::Komi => self.komi_view(ctx, ui, &pal),
+                    View::Komi | View::Skills => self.komi_view(ctx, ui, &pal),
                     View::Yunx => self.yunx_view(ctx, ui, &pal),
                 }
             });
@@ -5671,6 +5862,7 @@ impl App {
 
     fn komi_view(&mut self, ctx: &egui::Context, ui: &mut Ui, pal: &Palette) {
         let pal = pal.clone();
+        let skills = self.repo_kind().is_skills();
         // 详情页：顶部操作栏固定在滚动区外（不随内容滚动），只有下方内容滚动
         if self.komi_detail.is_some() {
             self.komi_detail_toolbar(ctx, ui, &pal);
@@ -5725,7 +5917,15 @@ impl App {
                 KomiFeed::Idle | KomiFeed::Loading => {
                     ui.horizontal(|ui| {
                         pill(ui, "加载中", pal.sky_bg, pal.sky);
-                        ui.label(reg("正在从 GitHub 搜索带安装包的仓库…", 12.5, pal.muted));
+                        ui.label(reg(
+                            if self.view == View::Skills {
+                                "正在从 GitHub 搜索 agent-skills 仓库…"
+                            } else {
+                                "正在从 GitHub 搜索带安装包的仓库…"
+                            },
+                            12.5,
+                            pal.muted,
+                        ));
                     });
                 }
                 KomiFeed::Done(Err(e)) => {
@@ -5818,7 +6018,7 @@ impl App {
                                     |ui| {
                                         ui.set_width(cell_w);
                                         ui.set_max_width(cell_w);
-                                        let c = komi_card(ui, &pal, cell_w, r, icon.as_ref(), installed_ver.as_deref(), translated.as_deref(), self.komi_file.favorites.iter().any(|f| f.full_name.eq_ignore_ascii_case(&r.full_name)), tr_busy, badge.as_ref());
+                                        let c = komi_card(ui, &pal, cell_w, r, icon.as_ref(), installed_ver.as_deref(), translated.as_deref(), self.komi_file.favorites.iter().any(|f| f.full_name.eq_ignore_ascii_case(&r.full_name)), tr_busy, badge.as_ref(), if skills { "查看详情" } else { "查看详情与下载" });
                                         clicked = c.0;
                                         tr_clicked = c.1;
                                     },
@@ -5908,6 +6108,7 @@ impl App {
         if repos.is_empty() {
             return None;
         }
+        let skills = self.repo_kind().is_skills();
         self.ensure_owner_icons(ctx, repos.iter().map(|r| r.full_name.clone()));
         // 文本级翻译缓存命中：之前译过的同一段简介直接回填（暂停期间也能显示中文、不耗额度）
         if self.settings.auto_translate_komi {
@@ -5984,7 +6185,7 @@ impl App {
                         |ui| {
                             ui.set_width(cell_w);
                             ui.set_max_width(cell_w);
-                            let c = komi_card(ui, pal, cell_w, r, icon.as_ref(), installed_ver.as_deref(), translated.as_deref(), faved, tr_busy, None);
+                            let c = komi_card(ui, pal, cell_w, r, icon.as_ref(), installed_ver.as_deref(), translated.as_deref(), faved, tr_busy, None, if skills { "查看详情" } else { "查看详情与下载" });
                             clicked = c.0;
                             tr_clicked = c.1;
                         },
@@ -7775,11 +7976,14 @@ impl App {
                         });
                     });
                 ui.add_space(14.0);
-                ScrollArea::vertical()
+                let mut sa = ScrollArea::vertical()
                     .id_salt("settings_body")
                     .auto_shrink([false, false])
-                    .max_height(body_h)
-                    .show(ui, |ui| {
+                    .max_height(body_h);
+                if self.demo_scroll > 0.0 {
+                    sa = sa.vertical_scroll_offset(self.demo_scroll);
+                }
+                sa.show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.vertical(|ui| {
                             ui.set_width((ui.available_width() - 8.0).max(200.0));
@@ -8598,23 +8802,30 @@ impl App {
 
         section_title(ui, pal, "同步目标");
         settings_card(ui, pal, |ui| {
+            let cur = self.settings.sync_kind.to_ascii_lowercase();
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                if seg_button(ui, pal, "文件夹 / 同步盘", !self.settings.sync_kind.eq_ignore_ascii_case("webdav"), 150.0)
-                    && self.settings.sync_kind.eq_ignore_ascii_case("webdav")
-                {
-                    self.settings.sync_kind = "folder".into();
-                    self.settings.dirty = true;
-                }
-                if seg_button(ui, pal, "WebDAV", self.settings.sync_kind.eq_ignore_ascii_case("webdav"), 110.0)
-                    && !self.settings.sync_kind.eq_ignore_ascii_case("webdav")
-                {
-                    self.settings.sync_kind = "webdav".into();
-                    self.settings.dirty = true;
+                for (key, label, w) in [
+                    ("folder", "文件夹 / 同步盘", 150.0),
+                    ("webdav", "WebDAV", 96.0),
+                    ("pan", "云盘", 76.0),
+                ] {
+                    if seg_button(ui, pal, label, cur == key, w) && cur != key {
+                        self.settings.sync_kind = key.into();
+                        if key == "pan" && self.settings.sync_pan_platform.trim().is_empty() {
+                            // 默认选中已登录的首个支持云盘，否则夸克
+                            self.settings.sync_pan_platform = sync::pan_sync_platforms()
+                                .iter()
+                                .find(|(k, _)| !self.pan_login.get(k).trim().is_empty())
+                                .map(|(k, _)| (*k).to_string())
+                                .unwrap_or_else(|| "quark".into());
+                        }
+                        self.settings.dirty = true;
+                    }
                 }
             });
             ui.add_space(6.0);
-            if self.settings.sync_kind.eq_ignore_ascii_case("webdav") {
+            if cur == "webdav" {
                 ui.label(reg("WebDAV 地址", 12.0, pal.muted));
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut self.settings.sync_webdav_url)
@@ -8643,6 +8854,126 @@ impl App {
                     &mut self.sync_webdav_pass_visible,
                     "WebDAV 应用密码",
                 ) {
+                    self.settings.dirty = true;
+                }
+            } else if cur == "pan" {
+                let sel = self.settings.sync_pan_platform.to_ascii_lowercase();
+                let sel_label = sync::pan_sync_platforms()
+                    .iter()
+                    .find(|(k, _)| *k == sel)
+                    .map(|(_, l)| *l)
+                    .unwrap_or("云盘");
+                let sel_logged = !sel.is_empty() && !self.pan_login.get(&sel).trim().is_empty();
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.label(reg("同步网盘", 12.0, pal.muted));
+                    ui.label(reg(
+                        if sel_logged { "已登录" } else { "未登录" },
+                        11.0,
+                        if sel_logged { pal.ok } else { pal.warn },
+                    ))
+                    .on_hover_text(format!(
+                        "使用「账号」页中{}的主账号登录态；同步数据加密后存入该网盘的「{}」文件夹",
+                        sel_label,
+                        sync::pan_dir_name(&self.settings.sync_pan_dir)
+                    ));
+                });
+                ui.add_space(2.0);
+                // 下拉框：卡片样式一行（Logo + 网盘名 + 主账号/登录状态 + ▾），点击弹出平台卡片列表
+                let dd_id = ui.id().with("pan_sync_picker");
+                let dd = egui::Frame::new()
+                    .fill(pal.input_bg)
+                    .stroke(Stroke::new(1.0, pal.border))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::symmetric(10, 7))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width() - 24.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            pan_logo_chip(ui, self.pan_logos.get(sel.as_str()), sel_label, sel_logged, pal, 22.0);
+                            ui.vertical(|ui| {
+                                ui.label(bold(sel_label, 13.0, pal.text));
+                                let (st, stc) = if sel_logged {
+                                    let acct = pan_primary_display_name(&self.pan_login, &sel);
+                                    (
+                                        if acct.is_empty() { "已登录".to_string() } else { acct },
+                                        pal.text2,
+                                    )
+                                } else {
+                                    ("未登录".to_string(), pal.warn)
+                                };
+                                ui.label(reg(st, 11.0, stc));
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(reg("▾", 12.0, pal.muted));
+                            });
+                        });
+                    })
+                    .response
+                    .interact(egui::Sense::click());
+                if dd.clicked() {
+                    ui.memory_mut(|m| m.toggle_popup(dd_id));
+                }
+                egui::containers::popup::popup_below_widget(
+                    ui,
+                    dd_id,
+                    &dd,
+                    egui::containers::popup::PopupCloseBehavior::CloseOnClickOutside,
+                    |ui| {
+                        ui.set_min_width(260.0);
+                        for (key, label) in sync::pan_sync_platforms() {
+                            let logged = !self.pan_login.get(*key).trim().is_empty();
+                            let acct = if logged {
+                                pan_primary_display_name(&self.pan_login, key)
+                            } else {
+                                String::new()
+                            };
+                            let selected = sel == *key;
+                            let row = egui::Frame::new()
+                                .fill(if selected { pal.accent_bg } else { Color32::TRANSPARENT })
+                                .corner_radius(CornerRadius::same(6))
+                                .inner_margin(Margin::symmetric(8, 6))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 8.0;
+                                        pan_logo_chip(ui, self.pan_logos.get(*key), label, logged, pal, 22.0);
+                                        ui.vertical(|ui| {
+                                            ui.label(bold(*label, 12.5, pal.text));
+                                            let (s, c) = if logged {
+                                                (
+                                                    if acct.is_empty() { "已登录".to_string() } else { acct },
+                                                    pal.text2,
+                                                )
+                                            } else {
+                                                ("未登录".to_string(), pal.warn)
+                                            };
+                                            ui.label(reg(s, 10.5, c));
+                                        });
+                                        if selected {
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                ui.label(bold("✓", 13.0, pal.accent));
+                                            });
+                                        }
+                                    });
+                                })
+                                .response
+                                .interact(egui::Sense::click());
+                            if row.clicked() && !selected {
+                                self.settings.sync_pan_platform = (*key).to_string();
+                                self.settings.dirty = true;
+                                ui.ctx().memory_mut(|m| m.close_popup());
+                            }
+                        }
+                    },
+                );
+                ui.add_space(6.0);
+                ui.label(reg("同步文件夹", 12.0, pal.muted));
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.settings.sync_pan_dir)
+                        .hint_text(hint(sync::DEFAULT_PAN_DIR, pal))
+                        .desired_width(f32::INFINITY),
+                );
+                if r.changed() {
                     self.settings.dirty = true;
                 }
             } else {
@@ -8889,7 +9220,7 @@ impl App {
             if button_w(ui, pal, "← 返回列表", Btn::Ghost, 104.0).clicked() {
                 back = true;
             }
-            ui.label(reg("Komi Store / 仓库详情", 12.0, pal.muted));
+            ui.label(reg(format!("{} / 仓库详情", self.workspace_brand()), 12.0, pal.muted));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if button(ui, pal, "GitHub ↗", Btn::Soft).clicked() {
                     open_gh = true;
@@ -8997,6 +9328,8 @@ impl App {
         // 「复制链接」：待复制的 (资产文件名, 下载直链)
         let mut do_copy: Option<(String, String)> = None;
         let cur_plat = komi::current_platform();
+        // SKILLS 仓库是 agent-skills 技能包，不是可安装应用：详情页不提供下载 / 安装 / 复制链接
+        let skills = self.repo_kind().is_skills();
 
         // 设置里开启「自动翻译」后：只自动翻译简介（README 与 Release 均只由用户点翻译按钮触发）
         if self.settings.auto_translate_komi {
@@ -9081,14 +9414,15 @@ impl App {
             });
         ui.add_space(10.0);
 
-        // 详情顺序：下载 → 最新 Release → README
+        // 详情顺序：下载 → 最新 Release → README（SKILLS 详情页不提供下载 / 安装与 Release 资产，直接展示 README）
+        if !skills {
         match &state {
             KomiDetailState::Loading => {
                 ui.label(bold("最新 Release", 14.0, pal.text));
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     pill(ui, "加载中", pal.sky_bg, pal.sky);
-                    ui.label(reg("正在获取 Release 与资产列表…", 12.0, pal.muted));
+                    ui.label(reg(if skills { "正在获取 Release 信息…" } else { "正在获取 Release 与资产列表…" }, 12.0, pal.muted));
                 });
             }
             KomiDetailState::Done(Err(e)) => {
@@ -9105,6 +9439,7 @@ impl App {
             }
             KomiDetailState::Done(Ok(rels)) => {
                 if let Some(rel) = rels.first() {
+                if !skills {
                 ui.label(bold("下载", 14.0, pal.text));
                 ui.add_space(4.0);
 
@@ -9265,6 +9600,7 @@ impl App {
                     });
                 });
                 ui.add_space(10.0);
+                } // !skills：SKILLS 详情页不提供下载
                 let rel_key = format!("{}@{}", repo.full_name, rel.display_ver());
                 let rel_busy = self.komi_rel_tr_busy.contains(&rel_key);
                 let rel_has_tr = self.komi_file.release_translations.contains_key(&rel_key);
@@ -9360,6 +9696,7 @@ impl App {
                 }
             }
         }
+        } // !skills
 
         // README（放在下载、Release 之后；可显示译文）
         ui.add_space(10.0);
@@ -12704,6 +13041,7 @@ fn komi_card(
     faved: bool,
     tr_busy: bool,
     badge: Option<&KomiBadge>,
+    detail_label: &str,
 ) -> (bool, bool) {
     let mut clicked = false;
     let mut do_tr = false;
@@ -12837,7 +13175,7 @@ fn komi_card(
             fixed_region(ui, Vec2::new(inner_w, lh115), Layout::left_to_right(Align::Center), |ui| {
                 ui.set_width(inner_w);
                 ui.spacing_mut().item_spacing.x = 4.0;
-                ui.label(reg("查看详情与下载", 11.5, pal.accent));
+                ui.label(reg(detail_label, 11.5, pal.accent));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(reg("→", 12.0, pal.accent));
                     let can_tr = translated.is_none()
@@ -13052,8 +13390,8 @@ fn komi_platform_row(ui: &mut Ui, pal: &Palette, p: komi::FeedPlatform, selected
     resp.clicked()
 }
 
-/// Komi 侧栏「分类」行（复刻 Komi Store：菱形标记 + 名称，选中为实心菱形，单选）
-fn komi_category_row(ui: &mut Ui, pal: &Palette, c: komi::FeedCategory, selected: bool) -> bool {
+/// Komi / SKILLS 侧栏「分类」行（复刻 Komi Store：菱形标记 + 名称，选中为实心菱形，单选）
+fn komi_category_row(ui: &mut Ui, pal: &Palette, label: &str, selected: bool) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
     let painter = ui.painter();
     if resp.hovered() && !selected {
@@ -13076,7 +13414,7 @@ fn komi_category_row(ui: &mut Ui, pal: &Palette, c: komi::FeedCategory, selected
     painter.text(
         egui::pos2(rect.left() + 32.0, rect.center().y),
         Align2::LEFT_CENTER,
-        c.label(),
+        label,
         FontId::new(13.0, fam),
         if selected { pal.text } else { pal.text2 },
     );
@@ -13644,6 +13982,10 @@ impl eframe::App for App {
         } else {
             self.next_auto_sync = None;
             self.cfg_auto_sync_at = None;
+        }
+        // 数据变更（新增收藏 / 发现的应用 / 忽略名单 / Cookie）落盘后防抖 8 秒自动同步
+        if self.settings.sync_auto && sync::take_data_touched() && self.cfg_auto_sync_at.is_none() {
+            self.cfg_auto_sync_at = Some(Instant::now() + Duration::from_secs(8));
         }
         // 同步配置保存/应用后的防抖自动同步：8 秒到点且没有未保存编辑时执行（设置窗口开着也可执行）
         if let Some(t) = self.cfg_auto_sync_at {

@@ -12,42 +12,135 @@ static STARTUP_AUTO_SYNC_KICKED: AtomicBool = AtomicBool::new(false);
 static AUTO_SYNC_GEN: AtomicU64 = AtomicU64::new(0);
 static AUTO_SYNC_RUNNING: AtomicBool = AtomicBool::new(false);
 static SYNC_MUTEX: OnceLock<Mutex<()>> = OnceLock::new();
+static STARTUP_AUTO_SYNC_STATUS: OnceLock<Mutex<(String, String)>> = OnceLock::new();
 
 fn sync_mutex() -> &'static Mutex<()> {
     SYNC_MUTEX.get_or_init(|| Mutex::new(()))
 }
 
+/// 记录「启动时自动同步」状态，供同步界面显示（status / text）
+fn startup_sync_state() -> &'static Mutex<(String, String)> {
+    STARTUP_AUTO_SYNC_STATUS.get_or_init(|| Mutex::new(("idle".into(), String::new())))
+}
+
+fn set_startup_sync_status(status: &str, text: &str) {
+    if let Ok(mut st) = startup_sync_state().lock() {
+        *st = (status.to_string(), text.to_string());
+    }
+}
+
+fn startup_sync_status_json() -> Value {
+    let st = startup_sync_state()
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| ("idle".into(), String::new()));
+    json!({ "status": st.0, "text": st.1 })
+}
+
 fn sync_cfg_signature(s: &Settings) -> String {
     format!(
-        "{}|{}|{}|{}|{}|{}",
-        s.sync_kind, s.sync_folder, s.sync_webdav_url, s.sync_webdav_user, s.sync_webdav_pass, s.sync_password
+        "{}|{}|{}|{}|{}|{}|{}|{}",
+        s.sync_kind,
+        s.sync_folder,
+        s.sync_webdav_url,
+        s.sync_webdav_user,
+        s.sync_webdav_pass,
+        s.sync_pan_platform,
+        s.sync_pan_dir,
+        s.sync_password
     )
 }
 
-/// 自动同步调度：延迟 delay_secs 秒后在后台线程执行；期间再次调度会合并（防抖），同一时刻只跑一个同步任务
-fn schedule_auto_sync(delay_secs: u64) {
+/// 自动同步执行种类：决定是否写「启动时自动同步」状态行，以及成功时是否弹提示
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AutoSyncKind {
+    /// 启动后约 5 秒的一次
+    Startup,
+    /// 配置 / 数据变更后的防抖一次
+    Debounce,
+    /// 每 10 分钟的周期检查（与桌面端对齐）
+    Periodic,
+}
+
+/// 实际执行一次自动同步；同一时刻只允许一个同步任务（与手动同步互斥）
+fn run_auto_sync_once(kind: AutoSyncKind) {
+    if AUTO_SYNC_RUNNING.swap(true, Ordering::SeqCst) {
+        if kind == AutoSyncKind::Startup {
+            set_startup_sync_status("rescheduled", "已有同步任务执行中，已跳过本次调度");
+        }
+        return;
+    }
+    let _guard = sync_mutex().lock();
+    let s = crate::settings::load();
+    let cfg = sync::SyncConfig::from_settings(&s);
+    if s.sync_auto && cfg.is_configured() && !(cfg.kind == "folder" && !crate::has_all_files_permission()) {
+        crate::settings::set_active(&s);
+        match sync::sync_now(&cfg) {
+            Ok(r) => {
+                if kind == AutoSyncKind::Startup {
+                    set_startup_sync_status("done", &r.summary());
+                }
+                // 防抖 / 周期同步无变更时不弹提示，避免后台反复打扰
+                let changed =
+                    r.pushed + r.pulled + r.deleted_local + r.removed_remote + r.conflicts > 0;
+                if kind == AutoSyncKind::Startup || changed || !r.errors.is_empty() {
+                    crate::back_toast(&format!("自动同步完成：{}", r.summary()));
+                }
+            }
+            Err(e) => {
+                if kind == AutoSyncKind::Startup {
+                    set_startup_sync_status("failed", &e);
+                }
+                crate::back_toast(&format!("自动同步失败：{}", e));
+            }
+        }
+    } else if kind == AutoSyncKind::Startup {
+        let reason = if !s.sync_auto { "自动同步已关闭" } else { "未配置同步目标" };
+        set_startup_sync_status("skipped", reason);
+    }
+    drop(_guard);
+    AUTO_SYNC_RUNNING.store(false, Ordering::SeqCst);
+}
+
+/// 自动同步调度：延迟 delay_secs 秒后在后台线程执行；期间再次调度会合并（防抖）。
+/// startup 为 true 时同步记录「启动时自动同步」状态，供同步界面显示。
+fn schedule_auto_sync(delay_secs: u64, startup: bool) {
     let gen = AUTO_SYNC_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    if startup {
+        set_startup_sync_status("pending", "启动后自动同步等待执行");
+    }
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(delay_secs));
         if AUTO_SYNC_GEN.load(Ordering::SeqCst) != gen {
-            return;
-        }
-        if AUTO_SYNC_RUNNING.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let _guard = sync_mutex().lock();
-        let s = crate::settings::load();
-        let cfg = sync::SyncConfig::from_settings(&s);
-        if s.sync_auto && cfg.is_configured() && !(cfg.kind == "folder" && !crate::has_all_files_permission()) {
-            crate::settings::set_active(&s);
-            match sync::sync_now(&cfg) {
-                Ok(r) => crate::back_toast(&format!("自动同步完成：{}", r.summary())),
-                Err(e) => crate::back_toast(&format!("自动同步失败：{}", e)),
+            if startup {
+                set_startup_sync_status("rescheduled", "配置已变更，已重新安排自动同步");
             }
+            return;
         }
-        drop(_guard);
-        AUTO_SYNC_RUNNING.store(false, Ordering::SeqCst);
+        run_auto_sync_once(if startup { AutoSyncKind::Startup } else { AutoSyncKind::Debounce });
     });
+}
+
+static PERIODIC_SYNC_STARTED: AtomicBool = AtomicBool::new(false);
+
+/// 启动每 10 分钟一次的周期自动同步线程（与桌面端对齐）；应用退到后台但进程存活时同样执行
+fn ensure_periodic_sync_thread() {
+    if PERIODIC_SYNC_STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| loop {
+        std::thread::sleep(Duration::from_secs(600));
+        run_auto_sync_once(AutoSyncKind::Periodic);
+    });
+}
+
+/// 本地同步数据（收藏 / 发现的应用 / 忽略名单 / Cookie）落盘后调用：防抖 8 秒自动同步一次
+pub fn poke_data_sync() {
+    let s = crate::settings::load();
+    let cfg = sync::SyncConfig::from_settings(&s);
+    if s.sync_auto && cfg.is_configured() {
+        schedule_auto_sync(8, false);
+    }
 }
 
 fn permissions_json() -> Value {
@@ -79,6 +172,7 @@ pub fn settings_payload() -> Value {
             "auto_download_dir": auto_dir,
             "permissions": permissions_json(),
             "last_sync": last_sync,
+            "startup_auto_sync": startup_sync_status_json(),
         }
     })
 }
@@ -200,12 +294,18 @@ pub fn handle(svc: &Arc<Service>, action: &str, a: &Value) -> Option<Result<Valu
             Ok(json!({ "items": items, "timeout": false }))
         }
         "settings.get" => {
-            // 原生 Java 壳没有跑旧 egui 帧循环，这里补启动一次自动同步：首次读取设置时安排 5 秒后执行
+            // 原生 Java 壳没有跑旧 egui 帧循环，这里补启动一次自动同步：首次读取设置时安排 5 秒后执行，
+            // 并启动每 10 分钟的周期自动同步线程（与桌面端对齐）
             if !STARTUP_AUTO_SYNC_KICKED.swap(true, Ordering::SeqCst) {
+                ensure_periodic_sync_thread();
                 let s = crate::settings::load();
                 let cfg = sync::SyncConfig::from_settings(&s);
                 if s.sync_auto && cfg.is_configured() {
-                    schedule_auto_sync(5);
+                    schedule_auto_sync(5, true);
+                } else if !s.sync_auto {
+                    set_startup_sync_status("disabled", "已关闭启动时自动同步");
+                } else {
+                    set_startup_sync_status("skipped", "未配置同步目标");
                 }
             }
             Ok(settings_payload())
@@ -220,7 +320,7 @@ pub fn handle(svc: &Arc<Service>, action: &str, a: &Value) -> Option<Result<Valu
                         crate::settings::save_to_disk(&mut s);
                         if s.sync_auto && sync_cfg_signature(&s) != old_sig {
                             // 同步相关配置修改后防抖 8 秒自动同步一次
-                            schedule_auto_sync(8);
+                            schedule_auto_sync(8, false);
                         }
                         Ok(settings_payload())
                     }

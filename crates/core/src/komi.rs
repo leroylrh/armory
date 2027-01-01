@@ -8,6 +8,117 @@ use std::time::Duration;
 pub const API: &str = "https://api.github.com";
 /// 原版 Komi Store 后台搜索索引（带安装包仓库索引）：搜索页优先用它，失败时再回退 GitHub Search
 pub const BACKEND: &str = "https://api.github-store.org/v1";
+/// SKILLS（GitHub）仓库查询类型固定使用的 GitHub topic
+pub const AGENT_SKILLS_TOPIC: &str = "agent-skills";
+
+/// 仓库查询类型：Komi Store 应用 / SKILLS（GitHub）agent-skills 仓库
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum QueryKind {
+    #[default]
+    Apps,
+    AgentSkills,
+}
+
+impl QueryKind {
+    pub fn is_skills(self) -> bool {
+        self == QueryKind::AgentSkills
+    }
+
+    /// 解析桥接参数：`agent-skills` → AgentSkills，其余 → Apps
+    pub fn from_key(s: &str) -> QueryKind {
+        if s.trim().eq_ignore_ascii_case(AGENT_SKILLS_TOPIC) {
+            QueryKind::AgentSkills
+        } else {
+            QueryKind::Apps
+        }
+    }
+}
+
+/// SKILLS（GitHub）仓库专属分类：在 `topic:agent-skills` 基础上叠加 GitHub 关键词组合过滤，
+/// 与 Komi Store 应用的 `FeedCategory` 相互独立
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum SkillCategory {
+    #[default]
+    All,
+    Coding,
+    Agents,
+    Mcp,
+    Design,
+    Media,
+    Writing,
+    Data,
+    Security,
+    Office,
+    Business,
+}
+
+impl SkillCategory {
+    pub const ALL: [SkillCategory; 11] = [
+        SkillCategory::All,
+        SkillCategory::Coding,
+        SkillCategory::Agents,
+        SkillCategory::Mcp,
+        SkillCategory::Design,
+        SkillCategory::Media,
+        SkillCategory::Writing,
+        SkillCategory::Data,
+        SkillCategory::Security,
+        SkillCategory::Office,
+        SkillCategory::Business,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SkillCategory::All => "全部",
+            SkillCategory::Coding => "编程开发",
+            SkillCategory::Agents => "智能体",
+            SkillCategory::Mcp => "MCP 工具",
+            SkillCategory::Design => "设计创意",
+            SkillCategory::Media => "影音创作",
+            SkillCategory::Writing => "写作内容",
+            SkillCategory::Data => "数据研究",
+            SkillCategory::Security => "安全审计",
+            SkillCategory::Office => "办公效率",
+            SkillCategory::Business => "金融商业",
+        }
+    }
+
+    /// 解析界面 / 桥接传入的分类：既接受中文标签，也接受英文 key
+    pub fn from_label(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "" | "全部" | "all" => SkillCategory::All,
+            "编程开发" | "coding" | "code" => SkillCategory::Coding,
+            "智能体" | "agents" | "agent" => SkillCategory::Agents,
+            "mcp 工具" | "mcp工具" | "mcp" | "tools" => SkillCategory::Mcp,
+            "设计创意" | "design" => SkillCategory::Design,
+            "影音创作" | "media" | "video" => SkillCategory::Media,
+            "写作内容" | "writing" => SkillCategory::Writing,
+            "数据研究" | "data" | "research" => SkillCategory::Data,
+            "安全审计" | "security" => SkillCategory::Security,
+            "办公效率" | "office" | "productivity" => SkillCategory::Office,
+            "金融商业" | "business" | "finance" => SkillCategory::Business,
+            _ => SkillCategory::All,
+        }
+    }
+
+    /// GitHub Search 分类词：全部返回 None；其余为在 `topic:agent-skills` 之上叠加的 OR 关键词组合
+    /// （实测这些组合在 agent-skills 仓库中均有充足命中，且 GitHub Search 支持普通词 OR，不支持 topic: 的 OR）
+    pub fn qualifier(self) -> Option<&'static str> {
+        match self {
+            SkillCategory::All => None,
+            SkillCategory::Coding => Some("(coding OR developer OR code-review OR claude-code OR codex OR cursor)"),
+            SkillCategory::Agents => Some("(agents OR agentic OR multi-agent OR llm OR prompt)"),
+            SkillCategory::Mcp => Some("(mcp OR cli OR plugin OR tool)"),
+            SkillCategory::Design => Some("(design OR figma OR animation OR motion)"),
+            SkillCategory::Media => Some("(video OR audio OR ffmpeg OR image)"),
+            SkillCategory::Writing => Some("(writing OR copywriting OR markdown OR docs)"),
+            SkillCategory::Data => Some("(data OR analytics OR research OR sql)"),
+            SkillCategory::Security => Some("(security OR audit OR pentest)"),
+            SkillCategory::Office => Some("(pdf OR office OR email OR spreadsheet OR productivity OR notes)"),
+            SkillCategory::Business => Some("(finance OR trading OR business OR marketing OR seo)"),
+        }
+    }
+}
 
 /// 翻译错误前缀：MyMemory 今日免费额度耗尽（HTTP 429 + quota 警告）
 pub const QUOTA_MARK: &str = "额度已用完：";
@@ -261,6 +372,39 @@ pub fn feed_query(platform: FeedPlatform, category: FeedCategory, query: &str) -
     parts.join(" ")
 }
 
+/// 按查询类型生成发现流查询串：AgentSkills 固定 `topic:agent-skills`，叠加 SKILLS 分类词
+/// （应用平台 / 应用分类不参与过滤）；无关键词且全部分类取 ★>100，按分类筛选取 ★>20，带关键词放宽到 ★>5
+pub fn feed_query_for(
+    kind: QueryKind,
+    platform: FeedPlatform,
+    category: FeedCategory,
+    skill_category: SkillCategory,
+    query: &str,
+) -> String {
+    if kind.is_skills() {
+        let text = query.trim();
+        let mut parts: Vec<String> = Vec::new();
+        if !text.is_empty() {
+            parts.push(text.to_string());
+        }
+        parts.push(format!("topic:{}", AGENT_SKILLS_TOPIC));
+        if let Some(q) = skill_category.qualifier() {
+            parts.push(q.to_string());
+        }
+        let stars = if !text.is_empty() {
+            5
+        } else if skill_category == SkillCategory::All {
+            100
+        } else {
+            20
+        };
+        parts.push(format!("stars:>{}", stars));
+        parts.push("archived:false".into());
+        return parts.join(" ");
+    }
+    feed_query(platform, category, query)
+}
+
 /// Komi Store 排行榜（原版 Top Charts 的 ChartTab）：趋势 / 新发布 / 热门 三个榜单
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum RankChart {
@@ -319,6 +463,35 @@ pub fn rank_query(chart: RankChart, platform: FeedPlatform) -> String {
         Some(t) => format!("{} topic:{}", base, t),
         None => base,
     }
+}
+
+/// 按查询类型生成排行榜查询串：AgentSkills 用 `topic:agent-skills` 替换侧栏平台 topic，
+/// 并按 SKILLS 分类叠加关键词（按分类筛选时「热门」榜单放宽星标门槛，避免窄分类空榜）
+pub fn rank_query_for(
+    kind: QueryKind,
+    chart: RankChart,
+    platform: FeedPlatform,
+    skill_category: SkillCategory,
+) -> String {
+    if kind.is_skills() {
+        let by_cat = skill_category != SkillCategory::All;
+        let base = match chart {
+            RankChart::Trending => format!("stars:>{} archived:false pushed:>={}", if by_cat { 20 } else { 50 }, crate::util::date_days_ago(30)),
+            RankChart::Releases => format!("stars:>10 archived:false pushed:>={}", crate::util::date_days_ago(14)),
+            RankChart::Popular => format!(
+                "stars:>{} archived:false created:<{} pushed:>={}",
+                if by_cat { 100 } else { 1000 },
+                crate::util::date_days_ago(180),
+                crate::util::date_days_ago(365)
+            ),
+        };
+        let mut parts = vec![base, format!("topic:{}", AGENT_SKILLS_TOPIC)];
+        if let Some(q) = skill_category.qualifier() {
+            parts.push(q.to_string());
+        }
+        return parts.join(" ");
+    }
+    rank_query(chart, platform)
 }
 
 /// 排行榜排序字段：新发布按最近更新（updated），趋势 / 热门按星标（stars）
@@ -712,6 +885,7 @@ pub fn save(f: &KomiFile) {
     let p = crate::util::appdata_dir().join("komi.json");
     if let Ok(s) = serde_json::to_string_pretty(f) {
         let _ = std::fs::write(p, s);
+        crate::sync::mark_data_touched();
     }
 }
 
@@ -948,10 +1122,11 @@ pub fn user_repos(agent: &ureq::Agent, token: &str, page: usize) -> Result<(Vec<
 
 /// 搜索仓库（分页）：返回 (当前页仓库, 是否还有下一页)；API 限流时回退到内置推荐（仅第 1 页）
 pub fn search_page(agent: &ureq::Agent, q: &str, token: &str, sort: &str, page: usize) -> Result<(Vec<Repo>, bool), String> {
-    github_search_page(agent, q, token, Some(sort), page, 24)
+    github_search_page(agent, q, token, Some(sort), page, 24, QueryKind::Apps)
 }
 
-/// GitHub Search 仓库列表：`sort = None` 时不带 sort/order（GitHub 默认最佳匹配，与原版 BestMatch 一致）
+/// GitHub Search 仓库列表：`sort = None` 时不带 sort/order（GitHub 默认最佳匹配，与原版 BestMatch 一致）；
+/// AgentSkills 类型不走内置软件兜底，空结果给出对应提示
 fn github_search_page(
     agent: &ureq::Agent,
     q: &str,
@@ -959,6 +1134,7 @@ fn github_search_page(
     sort: Option<&str>,
     page: usize,
     per_page: usize,
+    kind: QueryKind,
 ) -> Result<(Vec<Repo>, bool), String> {
     let page = page.max(1);
     let mut url = format!(
@@ -974,7 +1150,7 @@ fn github_search_page(
     let v = match call_json(with_auth(agent.get(&url), token)) {
         Ok(v) => v,
         Err(e) if is_rate_limited(&e) => {
-            if page == 1 {
+            if !kind.is_skills() && page == 1 {
                 let fb = fallback_repos(q);
                 if !fb.is_empty() {
                     return Ok((fb, false));
@@ -998,7 +1174,11 @@ fn github_search_page(
         if page > 1 {
             return Ok((Vec::new(), false));
         }
-        return Err("没有搜到仓库，换个关键词或切换平台 / 分类试试".into());
+        return Err(if kind.is_skills() {
+            "没有搜到仓库，换个关键词试试".into()
+        } else {
+            "没有搜到仓库，换个关键词或切换平台 / 分类试试".into()
+        });
     }
     let has_more = page * per_page < total.min(960);
     Ok((out, has_more))
@@ -1011,6 +1191,22 @@ pub fn keyword_query(query: &str) -> String {
     let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
     let term = if clean.is_empty() { "stars:>100".to_string() } else { clean };
     format!("{} in:name,description archived:false fork:true", term)
+}
+
+/// 按查询类型生成关键词搜索查询串：AgentSkills 固定叠加 `topic:agent-skills` 与 SKILLS 分类词
+pub fn keyword_query_for(kind: QueryKind, skill_category: SkillCategory, query: &str) -> String {
+    if kind.is_skills() {
+        let clean = query.trim().replace('"', " ");
+        let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+        let term = if clean.is_empty() { "stars:>100".to_string() } else { clean };
+        let mut parts = vec![term, format!("topic:{}", AGENT_SKILLS_TOPIC)];
+        if let Some(q) = skill_category.qualifier() {
+            parts.push(q.to_string());
+        }
+        parts.push("in:name,description archived:false fork:true".to_string());
+        return parts.join(" ");
+    }
+    keyword_query(query)
 }
 
 #[derive(Deserialize)]
@@ -1146,6 +1342,24 @@ pub fn feed_page(
     }
 }
 
+/// 按查询类型取发现流一页：AgentSkills 直接走 GitHub Search（`topic:agent-skills` + 分类词，按星标排序），
+/// 不走 Komi Store 应用后台索引，也不回退内置桌面软件推荐
+pub fn feed_page_for(
+    agent: &ureq::Agent,
+    kind: QueryKind,
+    platform: FeedPlatform,
+    category: FeedCategory,
+    skill_category: SkillCategory,
+    token: &str,
+    page: usize,
+) -> Result<(Vec<Repo>, bool), String> {
+    if kind.is_skills() {
+        let q = feed_query_for(kind, platform, category, skill_category, "");
+        return github_search_page(agent, &q, token, Some("stars"), page, 24, kind);
+    }
+    feed_page(agent, platform, category, token, page)
+}
+
 /// 原版 Komi Store 排行榜榜单接口：`/categories/{slug}/{platform}`
 fn chart_slug(chart: RankChart) -> &'static str {
     match chart {
@@ -1253,6 +1467,23 @@ pub fn rank_page(
             search_page(agent, &q, token, rank_sort(chart), page)
         }
     }
+}
+
+/// 按查询类型取排行榜一页：AgentSkills 直接查 GitHub Search（`topic:agent-skills` + 榜单口径 + 分类词）
+pub fn rank_page_for(
+    agent: &ureq::Agent,
+    kind: QueryKind,
+    chart: RankChart,
+    platform: FeedPlatform,
+    skill_category: SkillCategory,
+    token: &str,
+    page: usize,
+) -> Result<(Vec<Repo>, bool), String> {
+    if kind.is_skills() {
+        let q = rank_query_for(kind, chart, platform, skill_category);
+        return github_search_page(agent, &q, token, Some(rank_sort(chart)), page, 24, kind);
+    }
+    rank_page(agent, chart, platform, token, page)
 }
 
 /// 原版 Komi Store 后台索引搜索一页：平台按「有无该平台安装包」过滤（不是 GitHub topic），
@@ -1439,7 +1670,7 @@ pub fn keyword_search_page(
         Ok((mut repos, more)) => {
             if page == 1 && needs_github_hits(query, &repos, 20) {
                 let q = keyword_query(query);
-                if let Ok((items, _)) = github_search_page(agent, &q, token, None, 1, 30) {
+                if let Ok((items, _)) = github_search_page(agent, &q, token, None, 1, 30, QueryKind::Apps) {
                     let mut known: std::collections::HashSet<String> =
                         repos.iter().map(|r| r.full_name.to_ascii_lowercase()).collect();
                     let mut added = 0usize;
@@ -1469,9 +1700,27 @@ pub fn keyword_search_page(
         }
         Err(_) => {
             let q = keyword_query(query);
-            github_search_page(agent, &q, token, None, page, 24)
+            github_search_page(agent, &q, token, None, page, 24, QueryKind::Apps)
         }
     }
+}
+
+/// 按查询类型做关键词搜索一页：AgentSkills 直接查 GitHub Search（关键词 + `topic:agent-skills` + 分类词），
+/// 不走 Komi Store 应用后台索引
+pub fn keyword_search_page_for(
+    agent: &ureq::Agent,
+    kind: QueryKind,
+    skill_category: SkillCategory,
+    query: &str,
+    platform: FeedPlatform,
+    token: &str,
+    page: usize,
+) -> Result<(Vec<Repo>, bool), String> {
+    if kind.is_skills() {
+        let q = keyword_query_for(kind, skill_category, query);
+        return github_search_page(agent, &q, token, None, page, 24, kind);
+    }
+    keyword_search_page(agent, query, platform, token, page)
 }
 
 /// 搜索仓库：q 已包含筛选条件（stars / topic / archived:false 等）；API 限流时回退到内置推荐
@@ -2032,6 +2281,104 @@ mod tests {
         assert_eq!(rank[0].full_name, raw_rank[0]["fullName"].as_str().unwrap());
         let (all_rank, _) = rank_page(&ag, RankChart::Trending, FeedPlatform::All, "", 1).expect("全平台榜单应返回");
         assert!(!all_rank.is_empty());
+    }
+
+    /// SKILLS（GitHub）仓库查询：发现 / 排行榜 / 关键词搜索都固定叠加 topic:agent-skills，
+    /// 不叠加应用平台 / 应用分类过滤；App 口径保持不变
+    #[test]
+    fn skills_queries_fix_agent_skills_topic() {
+        assert_eq!(QueryKind::from_key("agent-skills"), QueryKind::AgentSkills);
+        assert_eq!(QueryKind::from_key(""), QueryKind::Apps);
+
+        let feed = feed_query_for(
+            QueryKind::AgentSkills,
+            FeedPlatform::Windows,
+            FeedCategory::Ai,
+            SkillCategory::All,
+            "",
+        );
+        assert_eq!(feed, "topic:agent-skills stars:>100 archived:false");
+        let kw_feed = feed_query_for(
+            QueryKind::AgentSkills,
+            FeedPlatform::Windows,
+            FeedCategory::Ai,
+            SkillCategory::All,
+            " pdf ",
+        );
+        assert_eq!(kw_feed, "pdf topic:agent-skills stars:>5 archived:false");
+
+        let kw = keyword_query_for(QueryKind::AgentSkills, SkillCategory::All, "  pdf ");
+        assert_eq!(kw, "pdf topic:agent-skills in:name,description archived:false fork:true");
+
+        let rank = rank_query_for(
+            QueryKind::AgentSkills,
+            RankChart::Trending,
+            FeedPlatform::Android,
+            SkillCategory::All,
+        );
+        assert!(rank.contains("topic:agent-skills"));
+        assert!(!rank.contains("topic:android"));
+
+        assert_eq!(
+            feed_query_for(
+                QueryKind::Apps,
+                FeedPlatform::Windows,
+                FeedCategory::All,
+                SkillCategory::Coding,
+                ""
+            ),
+            feed_query(FeedPlatform::Windows, FeedCategory::All, "")
+        );
+        assert_eq!(keyword_query_for(QueryKind::Apps, SkillCategory::Coding, "foo"), keyword_query("foo"));
+        assert_eq!(
+            rank_query_for(
+                QueryKind::Apps,
+                RankChart::Trending,
+                FeedPlatform::Windows,
+                SkillCategory::Coding
+            ),
+            rank_query(RankChart::Trending, FeedPlatform::Windows)
+        );
+    }
+
+    /// SKILLS 分类：发现 / 排行榜 / 关键词搜索均叠加分类词，且分类标签可双向解析
+    #[test]
+    fn skills_category_filters_all_query_types() {
+        assert_eq!(SkillCategory::ALL.len(), 11);
+        for c in SkillCategory::ALL {
+            assert_eq!(SkillCategory::from_label(c.label()), c);
+        }
+        assert_eq!(SkillCategory::from_label("MCP 工具"), SkillCategory::Mcp);
+        assert_eq!(SkillCategory::from_label("coding"), SkillCategory::Coding);
+        assert_eq!(SkillCategory::from_label("未知"), SkillCategory::All);
+
+        let design = SkillCategory::Design;
+        let q = design.qualifier().unwrap();
+        assert_eq!(q, "(design OR figma OR animation OR motion)");
+
+        let feed = feed_query_for(
+            QueryKind::AgentSkills,
+            FeedPlatform::All,
+            FeedCategory::All,
+            design,
+            "",
+        );
+        assert_eq!(feed, format!("topic:agent-skills {} stars:>20 archived:false", q));
+        let kw_feed = feed_query_for(
+            QueryKind::AgentSkills,
+            FeedPlatform::All,
+            FeedCategory::All,
+            design,
+            " logo ",
+        );
+        assert_eq!(kw_feed, format!("logo topic:agent-skills {} stars:>5 archived:false", q));
+
+        let rank = rank_query_for(QueryKind::AgentSkills, RankChart::Popular, FeedPlatform::All, design);
+        assert!(rank.contains("stars:>100 "));
+        assert!(rank.contains(&format!("topic:agent-skills {}", q)));
+
+        let kw = keyword_query_for(QueryKind::AgentSkills, design, " logo ");
+        assert_eq!(kw, format!("logo topic:agent-skills {} in:name,description archived:false fork:true", q));
     }
 
     /// 实网回归：该关键词在 Windows 平台应像原版 Komi Store 一样返回一批仓库并支持翻页

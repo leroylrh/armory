@@ -131,14 +131,16 @@ pub fn handle(_svc: &Arc<Service>, action: &str, a: &Value) -> Option<Result<Val
         "komi.feed" => {
             let ag = komi::agent();
             let token = crate::settings::active().github_token;
+            let kind = komi::QueryKind::from_key(arg_s(a, "kind"));
+            let skill_category = komi::SkillCategory::from_label(&arg_s(a, "skillCategory"));
             let platform = platform_by_label(arg_s(a, "platform"));
             let category = category_by_label(arg_s(a, "category"));
             let query = arg_s(a, "query").trim().to_string();
             let page = arg_i64(a, "page", 1).max(1) as usize;
             let res = if query.is_empty() {
-                komi::feed_page(&ag, platform, category, &token, page)
+                komi::feed_page_for(&ag, kind, platform, category, skill_category, &token, page)
             } else {
-                komi::keyword_search_page(&ag, &query, platform, &token, page)
+                komi::keyword_search_page_for(&ag, kind, skill_category, &query, platform, &token, page)
             };
             res.map(|(repos, more)| {
                 json!({
@@ -151,10 +153,12 @@ pub fn handle(_svc: &Arc<Service>, action: &str, a: &Value) -> Option<Result<Val
         "komi.rank" => {
             let ag = komi::agent();
             let token = crate::settings::active().github_token;
+            let kind = komi::QueryKind::from_key(arg_s(a, "kind"));
+            let skill_category = komi::SkillCategory::from_label(&arg_s(a, "skillCategory"));
             let chart = chart_by_label(arg_s(a, "chart"));
             let platform = platform_by_label(arg_s(a, "platform"));
             let page = arg_i64(a, "page", 1).max(1) as usize;
-            komi::rank_page(&ag, chart, platform, &token, page).map(|(repos, more)| {
+            komi::rank_page_for(&ag, kind, chart, platform, skill_category, &token, page).map(|(repos, more)| {
                 json!({
                     "repos": repos.iter().map(repo_to_json).collect::<Vec<_>>(),
                     "has_more": more,

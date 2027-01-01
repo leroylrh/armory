@@ -107,6 +107,7 @@ pub fn save(f: &AndroidAppsFile) {
     if let Ok(s) = serde_json::to_string_pretty(f) {
         if std::fs::write(&tmp, s).is_ok() {
             let _ = std::fs::rename(&tmp, &p);
+            crate::sync::mark_data_touched();
         }
     }
 }

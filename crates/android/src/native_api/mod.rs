@@ -105,7 +105,7 @@ impl Service {
             .name(format!("armory-{}", tag.chars().take(18).collect::<String>()))
             .spawn(move || {
                 let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    dispatch(&svc, &action, &args)
+                    dispatch_checked(&svc, &action, &args)
                 }))
                 .unwrap_or_else(|_| Err("操作中断：内部异常".to_string()));
                 svc.put_finished(&id_clone, &tag, res);
@@ -265,6 +265,20 @@ pub fn format_size(n: u64) -> String {
     armory_core::util::fmt_bytes(n)
 }
 
+/// dispatch 后检查是否有本地同步数据被写入；有则安排防抖 8 秒自动同步。
+/// sync.* / settings.* 接口自身已有调度逻辑（且应用远端数据也会写盘），跳过避免重复调度。
+fn dispatch_checked(svc: &Arc<Service>, action: &str, a: &Value) -> Result<Value, String> {
+    let r = dispatch(svc, action, a);
+    if r.is_ok()
+        && !action.starts_with("sync.")
+        && !action.starts_with("settings.")
+        && armory_core::sync::take_data_touched()
+    {
+        settings_api::poke_data_sync();
+    }
+    r
+}
+
 fn dispatch(svc: &Arc<Service>, action: &str, a: &Value) -> Result<Value, String> {
     if let Some(r) = tasks_api::handle(svc, action, a) {
         return r;
@@ -419,7 +433,7 @@ pub unsafe extern "system" fn Java_com_luoronghui_armory_RustBridge_nativeCall(
     let args_s = jstring_to_string(&mut env, &args_json);
     let args: Value = serde_json::from_str(&args_s).unwrap_or_else(|_| json!({}));
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match service() {
-        Some(svc) => dispatch(svc, &action_s, &args),
+        Some(svc) => dispatch_checked(svc, &action_s, &args),
         None => Err("核心服务尚未初始化".to_string()),
     }))
     .unwrap_or_else(|_| Err("内部异常中断".to_string()));

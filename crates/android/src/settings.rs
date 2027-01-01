@@ -73,7 +73,7 @@ pub fn load() -> Settings {
     if s.sync_kind.trim().is_empty() {
         s.sync_kind = "folder".into();
     }
-    if !matches!(s.default_main_tab.as_str(), "local" | "komi" | "yunx_download" | "yunx_drive") {
+    if !matches!(s.default_main_tab.as_str(), "local" | "komi" | "skills" | "yunx_download" | "yunx_drive") {
         s.default_main_tab = "local".into();
     }
     // Android 默认下载期间保持唤醒（沿用原有行为）；仅首次创建设置时写入默认值
@@ -369,7 +369,7 @@ impl SettingsUi {
                     (SettingsTab::Komi, "Komi", "GitHub 令牌与商店设置", "K"),
                     (SettingsTab::Repo, "更新", "检查新版本与安装更新", "更"),
                     (SettingsTab::Rescan, "扫描", "重新扫描本机软件与主页", "扫"),
-                    (SettingsTab::Sync, "同步", "WebDAV、导出与导入备份", "同"),
+                    (SettingsTab::Sync, "同步", "文件夹 / WebDAV / 云盘、导出与导入备份", "同"),
                 ];
                 crate::ui::take_fling_delta(ui);
                 let mut picked: Option<SettingsTab> = None;
@@ -1187,16 +1187,62 @@ impl SettingsUi {
         settings_card(ui, pal, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
+                let btn_w = ((ui.available_width() - 12.0) / 3.0).clamp(60.0, 92.0);
                 let cur = self.settings.sync_kind.clone();
-                for (key, label) in [("folder", "文件夹"), ("webdav", "WebDAV")] {
-                    if seg_button(ui, pal, label, cur == key, 92.0) && cur != key {
+                for (key, label) in [("folder", "文件夹"), ("webdav", "WebDAV"), ("pan", "云盘")] {
+                    if seg_button(ui, pal, label, cur == key, btn_w) && cur != key {
                         self.settings.sync_kind = key.into();
+                        if key == "pan" && self.settings.sync_pan_platform.trim().is_empty() {
+                            let login = armory_core::yunx::load_login();
+                            self.settings.sync_pan_platform = sync::pan_sync_platforms()
+                                .iter()
+                                .find(|(k, _)| !login.get(k).trim().is_empty())
+                                .map(|(k, _)| (*k).to_string())
+                                .unwrap_or_else(|| "quark".into());
+                        }
                         self.settings.dirty = true;
                     }
                 }
             });
             ui.add_space(4.0);
-            if self.settings.sync_kind == "webdav" {
+            if self.settings.sync_kind == "pan" {
+                let sel = self.settings.sync_pan_platform.to_ascii_lowercase();
+                let login = armory_core::yunx::load_login();
+                let sel_logged = !sel.is_empty() && !login.get(&sel).trim().is_empty();
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(RichText::new("同步网盘").size(12.0).color(pal.muted));
+                    ui.label(
+                        RichText::new(if sel_logged { "已登录" } else { "未登录" })
+                            .size(11.0)
+                            .color(if sel_logged { pal.ok } else { pal.warn }),
+                    );
+                });
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    for (key, label) in sync::pan_sync_platforms() {
+                        let selected = sel == *key;
+                        if seg_button(ui, pal, label, selected, 86.0) && !selected {
+                            self.settings.sync_pan_platform = (*key).to_string();
+                            self.settings.dirty = true;
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.settings.sync_pan_dir)
+                        .hint_text(format!("同步文件夹（默认 {}）", sync::DEFAULT_PAN_DIR))
+                        .desired_width(f32::INFINITY),
+                );
+                if r.has_focus() && crate::ime_bottom_px() > 0.0 {
+                    ui.scroll_to_rect(r.rect.expand2(egui::vec2(0.0, 14.0)), Some(Align::Center));
+                }
+                if r.changed() {
+                    self.settings.dirty = true;
+                }
+            } else if self.settings.sync_kind == "webdav" {
                 for (label, hint, val) in [
                     ("WebDAV 地址", "https://dav.example.com/remote.php/dav/files/你/", &mut self.settings.sync_webdav_url),
                     ("账号", "WebDAV 用户名", &mut self.settings.sync_webdav_user),

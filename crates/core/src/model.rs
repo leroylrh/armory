@@ -190,7 +190,7 @@ pub struct Settings {
     /// 自动恢复意外中断的下载：下次打开应用时自动继续上次退出时仍在进行的下载（手动暂停或取消的不恢复）
     #[serde(default = "d_true")]
     pub auto_resume_download: bool,
-    /// 默认主选项（下次打开应用默认显示的页面）：local 本机软件 / komi Komi Store / yunx_download YunX 下载 / yunx_drive YunX 网盘
+    /// 默认主选项（下次打开应用默认显示的页面）：local 本机软件 / komi Komi Store / skills SKILLS / yunx_download YunX 下载 / yunx_drive YunX 网盘
     #[serde(default = "d_default_main_tab")]
     pub default_main_tab: String,
     /// 通知栏显示下载进度（安卓前台服务常驻通知）
@@ -206,7 +206,7 @@ pub struct Settings {
     /// 默认关闭，关闭时交给 Windows 系统卸载程序处理
     #[serde(default)]
     pub task_uninstall: bool,
-    /// 数据同步目标类型：folder（本地 / 同步盘文件夹）| webdav
+    /// 数据同步目标类型：folder（本地 / 同步盘文件夹）| webdav | pan（已登录云盘）
     #[serde(default)]
     pub sync_kind: String,
     /// folder 同步目标：文件夹路径
@@ -219,6 +219,12 @@ pub struct Settings {
     pub sync_webdav_user: String,
     #[serde(default)]
     pub sync_webdav_pass: String,
+    /// pan 同步目标：云盘平台 key（quark / uc / baidu / aliyun / 123 / 139 / xunlei / chengtong / guangya）
+    #[serde(default)]
+    pub sync_pan_platform: String,
+    /// pan 同步目标：网盘中存放同步数据的文件夹名（空 = ArmorySync）
+    #[serde(default)]
+    pub sync_pan_dir: String,
     /// 同步 / 导出加密密码（AES-256-GCM；仅保存在本机 settings.json）
     #[serde(default)]
     pub sync_password: String,
@@ -259,6 +265,8 @@ impl Default for Settings {
             sync_webdav_url: String::new(),
             sync_webdav_user: String::new(),
             sync_webdav_pass: String::new(),
+            sync_pan_platform: String::new(),
+            sync_pan_dir: String::new(),
             sync_password: String::new(),
             sync_auto: true,
             dirty: false,

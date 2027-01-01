@@ -1,7 +1,7 @@
 ﻿#Requires -Version 7.0
 <#
 .SYNOPSIS
-  一键发布「藏器 · Armory」：打包 → git 提交 → 打标签 v<版本> → 推送 → 上传 Gitee Release。
+  一键发布「藏器 · Armory」：打包 → git 提交 → 打标签 v<版本> → 推送（Gitee + GitHub）→ 上传 Gitee / GitHub Release。
 
 .DESCRIPTION
   串联 tools\package.ps1 与 tools\publish_release.py，默认完整流程：
@@ -9,14 +9,15 @@
     2. git add -A && git commit -m "release: v<版本>"
     3. 打标签 v<版本>（已存在且指向当前 HEAD、工作区干净则复用；已存在但 HEAD 已前进或还有
        未提交改动则提前拒绝，避免同一版本号发布出不一致的产物）
-    4. git push origin <分支> 与标签
-    5. 调用 tools\publish_release.py 创建/更新 Gitee Release 并上传 MSI + Setup + Android 三个 APK
+    4. git push origin / github <分支> 与标签（存在哪个远端推哪个）
+    5. 调用 tools\publish_release.py --github 创建/更新 Gitee 与 GitHub Release 并上传 MSI + Setup + Android 三个 APK
        （CHANGELOG.md「更新记录」里对应中位版本分组下的「### v<版本>」小节会作为更新说明；不发布便携版）
 
   令牌来源优先级：
     -Token 参数 → 环境变量 GITEE_TOKEN → 应用「设置 → 项目仓库与更新」里保存的 Gitee 令牌
     → 运行时交互输入（gitee.com → 设置 → 安全设置 → 私人令牌，勾选 projects）。
-  缺令牌时会在改动 git 之前就提示，避免推完才发现传不上去。
+    GitHub 令牌：-GitHubToken → 环境变量 GITHUB_TOKEN → 应用设置里的 GitHub 令牌。
+    缺令牌时会在改动 git 之前就提示，避免推完才发现传不上去。
 
 .PARAMETER Version
   可选。先把版本号同步为目标值再打包发布（如 1.18.12）；不传则用 Cargo.toml 当前版本。
@@ -24,6 +25,8 @@
   提交说明，默认 "release: v<版本>"。
 .PARAMETER Token
   Gitee 私人令牌。
+.PARAMETER GitHubToken
+  GitHub 令牌（默认读 GITHUB_TOKEN / GH_TOKEN 或应用设置里的 github_token）。
 .PARAMETER Branch
   要推送的分支，默认当前分支（通常是 main）。
 .PARAMETER SkipPackage
@@ -54,6 +57,7 @@ param(
     [string]$Version,
     [string]$Message,
     [string]$Token,
+    [string]$GitHubToken,
     [string]$Branch,
     [switch]$SkipPackage,
     [switch]$SkipGit,
@@ -96,6 +100,17 @@ function Get-StoredGiteeToken {
         if (-not (Test-Path -LiteralPath $p)) { return '' }
         $j = [IO.File]::ReadAllText($p, [Text.Encoding]::UTF8) | ConvertFrom-Json
         $t = [string]$j.gitee_token
+        if ($t) { return $t.Trim() }
+    } catch { }
+    return ''
+}
+
+function Get-StoredGitHubToken {
+    try {
+        $p = Join-Path $env:APPDATA 'SoftwareHub\settings.json'
+        if (-not (Test-Path -LiteralPath $p)) { return '' }
+        $j = [IO.File]::ReadAllText($p, [Text.Encoding]::UTF8) | ConvertFrom-Json
+        $t = [string]$j.github_token
         if ($t) { return $t.Trim() }
     } catch { }
     return ''
@@ -168,6 +183,10 @@ if (-not $SkipGit) {
 if ($tagStaleMsg -and -not $DryRun) { Fail ("本次尚未改动 git。`n" + $tagStaleMsg) }
 
 # ---------------------------------------------------------------- 令牌（放在改动 git 之前）
+$remotesToPush = @('origin')
+$allRemotes = @(& git -C $Root remote)
+if ($allRemotes -contains 'github') { $remotesToPush += 'github' }
+$ghToken = ''
 $py = $null
 if (-not $SkipPublish) {
     $py = Find-Python
@@ -179,6 +198,15 @@ if (-not $SkipPublish) {
             Fail "缺少 Gitee 令牌（本次尚未改动 git）：`n  · 传入 -Token，或设置环境变量 `$env:GITEE_TOKEN = '...'`n  · 或在应用「设置 → 项目仓库与更新」里填写 Gitee 令牌后重跑`n  （gitee.com → 设置 → 安全设置 → 私人令牌，勾选 projects）`n  如只想先提交推送：加 -SkipPublish"
         }
         Info 'Gitee 令牌：已就绪'
+        if ($remotesToPush -contains 'github') {
+            if (-not $GitHubToken) { $GitHubToken = $env:GITHUB_TOKEN }
+            if (-not $GitHubToken) { $GitHubToken = Get-StoredGitHubToken }
+            if (-not $GitHubToken) {
+                Fail "缺少 GitHub 令牌（本次尚未改动 git）：`n  · 传入 -GitHubToken，或设置环境变量 `$env:GITHUB_TOKEN = '...'`n  · 或在应用设置里填写 GitHub 令牌后重跑"
+            }
+            $ghToken = $GitHubToken
+            Info 'GitHub 令牌：已就绪'
+        }
     }
 }
 
@@ -197,18 +225,20 @@ if ($DryRun) {
     if (-not $SkipGit) {
         Info ("将执行：git add -A && git commit -m `"{0}`"" -f $Message)
         Info ("将执行：git tag {0}（如不存在）" -f $tag)
-        Info ("将执行：git push origin {0}；git push origin {1}" -f $branchName, $tag)
+        foreach ($rm in $remotesToPush) {
+            Info ("将执行：git push {0} {1}；git push {0} {2}" -f $rm, $branchName, $tag)
+        }
     } else {
         Info '跳过 git 提交/标签/推送（-SkipGit）'
     }
     if (-not $SkipPublish) {
-        Info '将执行：tools\publish_release.py --dry-run'
+        Info '将执行：tools\publish_release.py --dry-run --github'
         $env:PYTHONIOENCODING = 'utf-8'
         $env:PYTHONUTF8 = '1'
-        & $py (Join-Path $PSScriptRoot 'publish_release.py') $ver --dry-run
+        & $py (Join-Path $PSScriptRoot 'publish_release.py') $ver --dry-run --github
         if ($LASTEXITCODE -ne 0) { Fail 'publish_release.py --dry-run 失败' }
     } else {
-        Info '跳过 Gitee Release 上传（-SkipPublish）'
+        Info '跳过 Release 上传（-SkipPublish）'
     }
     return
 }
@@ -269,31 +299,40 @@ if (-not $SkipGit) {
         Info "标签 $tag 已存在并指向当前 HEAD，复用"
     }
 
-    Step "4/5 推送到 origin（$branchName + $tag）"
-    & git -C $Root push origin $branchName
-    if ($LASTEXITCODE -ne 0) { Fail "git push origin $branchName 失败" }
-    & git -C $Root push origin $tag
-    if ($LASTEXITCODE -ne 0) { Fail "git push origin $tag 失败" }
-    Info "已推送分支 $branchName 与标签 $tag"
+    Step "4/5 推送（$($remotesToPush -join ' + ')）：$branchName + $tag"
+    foreach ($rm in $remotesToPush) {
+        & git -C $Root push $rm $branchName
+        if ($LASTEXITCODE -ne 0) { Fail "git push $rm $branchName 失败" }
+        & git -C $Root push $rm $tag
+        if ($LASTEXITCODE -ne 0) { Fail "git push $rm $tag 失败" }
+        Info "已推送 $rm：分支 $branchName 与标签 $tag"
+    }
 } else {
     Step '2-4/5 跳过 git 提交/标签/推送（-SkipGit）'
 }
 
-# ---------------------------------------------------------------- 5. Gitee Release
+# ---------------------------------------------------------------- 5. Gitee + GitHub Release
 $releaseUrl = "https://gitee.com/luoronghui/soft-manager/releases/tag/$tag"
+$githubUrl = "https://github.com/leroylrh/armory/releases/tag/$tag"
 if (-not $SkipPublish) {
-    Step "5/5 上传 Gitee Release（$tag）"
+    Step "5/5 上传 Gitee + GitHub Release（$tag）"
     $env:GITEE_TOKEN = $Token
+    if ($ghToken) { $env:GITHUB_TOKEN = $ghToken }
     $env:PYTHONIOENCODING = 'utf-8'
     $env:PYTHONUTF8 = '1'
-    & $py (Join-Path $PSScriptRoot 'publish_release.py') $ver
+    $pubArgs = @($ver)
+    if ($remotesToPush -contains 'github') { $pubArgs += '--github' }
+    & $py (Join-Path $PSScriptRoot 'publish_release.py') @pubArgs
     if ($LASTEXITCODE -ne 0) { Fail "publish_release.py 失败（exit $LASTEXITCODE）；可修复后运行 pwsh -File tools\release.ps1 -SkipPackage -SkipGit 只补上传" }
 } else {
-    Step '5/5 跳过 Gitee Release 上传（-SkipPublish）'
+    Step '5/5 跳过 Release 上传（-SkipPublish）'
 }
 
 # ---------------------------------------------------------------- 汇总
 Step "发布完成 · 藏器 v$ver"
 Info ("安装包：dist\Armory-{0}-x64.msi、dist\Armory-Setup-{0}.exe" -f $ver)
-if (-not $SkipPublish) { Info "Release：$releaseUrl" }
+if (-not $SkipPublish) {
+    Info "Gitee Release：$releaseUrl"
+    if ($remotesToPush -contains 'github') { Info "GitHub Release：$githubUrl" }
+}
 Info ("耗时 {0:N1} 秒" -f ((Get-Date) - $T0).TotalSeconds)
