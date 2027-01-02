@@ -99,6 +99,11 @@ public class LocalScreen extends Page {
         searchEdit = Ui.input(act, "搜索应用名称或包名", false);
         int initSH = Ui.dp(Ui.isLandscape(act) ? 36 : 40);
         searchRow.addView(searchEdit, new LinearLayout.LayoutParams(0, initSH, 1f));
+        Button searchClear = Ui.clearBtn(searchEdit);
+        Ui.oneLine(searchClear);
+        LinearLayout.LayoutParams sclp = new LinearLayout.LayoutParams(Ui.dp(34), initSH);
+        sclp.leftMargin = Ui.dp(6);
+        searchRow.addView(searchClear, sclp);
         rescanBtn = Ui.btn(act, "重新扫描", Ui.BTN_NORMAL);
         Ui.oneLine(rescanBtn);
         rescanBtn.setOnClickListener(new View.OnClickListener() {
@@ -113,6 +118,10 @@ public class LocalScreen extends Page {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) { applyFilter(); }
             @Override public void afterTextChanged(Editable s) {}
+        });
+        // 键盘「搜索」键 / 回车确认：收起键盘并立即按当前关键词筛选
+        Ui.searchAction(searchEdit, new Runnable() {
+            @Override public void run() { applyFilter(); }
         });
 
         statsTv = Ui.sub(act, "");
@@ -355,7 +364,8 @@ public class LocalScreen extends Page {
                     act.toast("已开始下载「" + appName + "」更新包，完成后自动安装");
                     act.showJobs();
                 } else {
-                    act.toast(err != null && err.length() > 0 ? err : "添加更新任务失败");
+                    String msg = err != null && err.length() > 0 ? err : "添加更新任务失败";
+                    if (!act.handleDupError(msg)) act.toast(msg);
                 }
             }
         });

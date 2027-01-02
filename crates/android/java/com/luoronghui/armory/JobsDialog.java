@@ -30,10 +30,20 @@ public class JobsDialog extends Dialog {
     private final TextView emptyTv;
     private final ListView lv;
     private long lastSigHash = 0;
+    /** 从重复下载弹窗「跳至任务」进来时要定位并高亮的任务 id（0 表示不定位） */
+    private long focusId = 0;
+    private long focusUntil = 0;
+    private boolean focusScrolled = false;
 
     public JobsDialog(final MainActivity act) {
+        this(act, 0);
+    }
+
+    public JobsDialog(final MainActivity act, long focusId) {
         super(new android.view.ContextThemeWrapper(act, Ui.dark ? android.R.style.Theme_Material_Dialog_NoActionBar : android.R.style.Theme_Material_Light_Dialog_NoActionBar));
         this.act = act;
+        this.focusId = focusId;
+        this.focusUntil = focusId > 0 ? System.currentTimeMillis() + 4500 : 0;
         setCancelable(true);
         setCanceledOnTouchOutside(true);
 
@@ -164,9 +174,57 @@ public class JobsDialog extends Dialog {
         }
         lastSigHash = h;
         adapter.notifyDataSetChanged();
+        if (focusId > 0) {
+            if (System.currentTimeMillis() < focusUntil) {
+                if (!focusScrolled) { scrollToFocus(); focusScrolled = true; }
+                scheduleClearFocus();
+            } else {
+                focusId = 0;
+            }
+        }
         boolean empty = items.isEmpty();
         lv.setVisibility(empty ? View.GONE : View.VISIBLE);
         emptyTv.setVisibility(empty ? View.VISIBLE : View.GONE);
+    }
+
+    /** 任务队列窗口已打开时再要求定位某个任务：滚到对应卡片并高亮几秒 */
+    public void focusTask(long id) {
+        if (id <= 0) return;
+        focusId = id;
+        focusUntil = System.currentTimeMillis() + 4500;
+        focusScrolled = false;
+        refreshFromServer();
+        adapter.notifyDataSetChanged();
+        if (!focusScrolled) { scrollToFocus(); focusScrolled = true; }
+        scheduleClearFocus();
+    }
+
+    private void scrollToFocus() {
+        if (focusId <= 0) return;
+        int idx = -1;
+        for (int i = 0; i < items.size(); i++) {
+            if (items.get(i).optLong("id") == focusId) { idx = i; break; }
+        }
+        if (idx < 0) return;
+        final int pos = idx;
+        lv.post(new Runnable() {
+            @Override public void run() {
+                // 让高亮卡片尽量居中：先选中再按列表高度粗调偏移
+                lv.setSelection(pos);
+            }
+        });
+    }
+
+    private void scheduleClearFocus() {
+        if (focusId <= 0) return;
+        lv.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (focusId > 0 && System.currentTimeMillis() >= focusUntil) {
+                    focusId = 0;
+                    adapter.notifyDataSetChanged();
+                }
+            }
+        }, Math.max(0, focusUntil - System.currentTimeMillis()) + 60);
     }
 
     private void refreshLater() {
@@ -240,7 +298,9 @@ public class JobsDialog extends Dialog {
             final int status = t.optInt("status", 0);
 
             LinearLayout card = Ui.vBox(act);
-            card.setBackground(Ui.pressableBg(Ui.card, Ui.border, 10));
+            boolean focused = focusId != 0 && id == focusId && System.currentTimeMillis() < focusUntil;
+            // 定位到本任务时用琥珀色描边高亮，几秒后恢复普通卡片
+            card.setBackground(focused ? Ui.shapeStroke(Ui.warnBg, Ui.warnFg, 10) : Ui.pressableBg(Ui.card, Ui.border, 10));
             card.setPadding(Ui.dp(12), Ui.dp(10), Ui.dp(12), Ui.dp(10));
             wrap.addView(card);
 

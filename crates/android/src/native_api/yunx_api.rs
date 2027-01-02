@@ -259,6 +259,7 @@ fn parse_input(text: &str) -> Result<Value, String> {
                 "quality": m.quality,
                 "headers": headers,
                 "is_hls": m.is_hls,
+                "audio_url": m.audio_url,
             })
         }).collect();
         return Ok(json!({
@@ -276,6 +277,7 @@ fn parse_input(text: &str) -> Result<Value, String> {
 
     let p = yunx::detect(text);
     match p.platform {
+        yunx::Platform::Unknown => Err("无法识别分享链接".into()),
         yunx::Platform::Direct | yunx::Platform::GitHub => {
             let raw = p.url.split(&['?', '#'][..]).next().unwrap_or(&p.url).rsplit('/').next().unwrap_or("download.bin");
             Ok(json!({
@@ -364,8 +366,17 @@ pub fn handle(svc: &Arc<Service>, action: &str, a: &Value) -> Option<Result<Valu
                     if entries.is_empty() {
                         Err("请先选择要下载的文件".into())
                     } else {
-                        let (n, skipped) = svc.tasks.add_share_entries(&c, &entries);
-                        Ok(json!({"count": n, "skipped": skipped}))
+                        let (n, skipped, first_dup) = svc.tasks.add_share_entries(&c, &entries);
+                        if n == 0 && skipped > 0 {
+                            // 全部因重复未入队：返回 DUP 约定错误，由 Java 弹「继续下载 / 跳至任务 / 取消」选择窗
+                            if let Some(dup) = first_dup {
+                                Err(super::tasks_api::dup_error(&dup))
+                            } else {
+                                Ok(json!({"count": n, "skipped": skipped}))
+                            }
+                        } else {
+                            Ok(json!({"count": n, "skipped": skipped}))
+                        }
                     }
                 }
                 None => Err("分享会话已失效，请重新解析分享链接".into()),
@@ -563,9 +574,16 @@ pub fn handle(svc: &Arc<Service>, action: &str, a: &Value) -> Option<Result<Valu
                     if entries.is_empty() {
                         Err("请先选择要下载的文件".into())
                     } else {
-                        let (added, errs, skipped) = svc.tasks.add_drive_entries(pl, &entries);
+                        let (added, errs, skipped, first_dup) = svc.tasks.add_drive_entries(pl, &entries);
                         if added == 0 && errs > 0 && skipped == 0 {
                             Err("文件夹内没有可下载的文件或目录读取失败".into())
+                        } else if added == 0 && errs == 0 && skipped > 0 {
+                            // 全部因重复未入队（单个文件重复时即弹选择窗；多个时也按第一条弹窗说明）
+                            if let Some(dup) = first_dup {
+                                Err(super::tasks_api::dup_error(&dup))
+                            } else {
+                                Ok(json!({"count": added, "skipped": skipped}))
+                            }
                         } else {
                             Ok(json!({"count": added, "skipped": skipped}))
                         }

@@ -1292,8 +1292,12 @@ public class SettingsScreen extends Page {
                                             dlStatus.setText("已开始下载，进度见右上角「任务」，完成后自动安装");
                                         } else {
                                             String msg = err != null && err.length() > 0 ? err : "添加更新任务失败";
-                                            dlStatus.setText(msg);
-                                            act.toast(msg);
+                                            if (act.handleDupError(msg)) {
+                                                dlStatus.setText("该文件已在下载任务中");
+                                            } else {
+                                                dlStatus.setText(msg);
+                                                act.toast(msg);
+                                            }
                                         }
                                     }
                                 });

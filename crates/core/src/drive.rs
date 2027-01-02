@@ -479,6 +479,462 @@ fn val_u64(v: &Value, keys: &[&str]) -> u64 {
 }
 
 // ----------------------------------------------------------------------------
+// 网盘错误统一转成人话：不把原始 JSON / HTML / HTTP 状态码直接抛给用户
+// ----------------------------------------------------------------------------
+fn clean_server_msg(s: &str, max: usize) -> String {
+    let plain = strip_html_plain(s);
+    let mut out = String::new();
+    for part in plain.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(part);
+        if out.chars().count() >= max {
+            break;
+        }
+    }
+    if out.chars().count() > max {
+        let mut r: String = out.chars().take(max).collect();
+        r.push('…');
+        r
+    } else {
+        out
+    }
+}
+
+fn strip_html_plain(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_tag = false;
+    for ch in s.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                out.push(' ');
+            }
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out.replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+}
+
+fn friendly_transport_error(raw: &str) -> String {
+    let low = raw.to_lowercase();
+    if low.contains("timed out") || low.contains("timeout") || raw.contains("超时") {
+        "网络连接超时，请检查网络后重试".into()
+    } else if low.contains("certificate") || low.contains("tls") || low.contains("ssl") {
+        "网络连接安全校验失败，请检查系统时间或网络环境后重试".into()
+    } else if low.contains("connection refused")
+        || low.contains("connection failed")
+        || low.contains("failed to lookup")
+        || low.contains("dns")
+        || low.contains("connect")
+        || low.contains("unreachable")
+        || low.contains("network")
+    {
+        "网络连接失败，请检查网络后重试".into()
+    } else {
+        format!("网络异常，请检查网络后重试（{}）", clean_server_msg(raw, 60))
+    }
+}
+
+fn json_error_code(v: &Value) -> Option<i64> {
+    for k in ["code", "errno", "err_no", "error_code", "errorCode"] {
+        if let Some(x) = v.get(k) {
+            if let Some(n) = x.as_i64() {
+                return Some(n);
+            }
+            if let Some(s) = x.as_str() {
+                if let Ok(n) = s.trim().parse::<i64>() {
+                    return Some(n);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn json_error_message(v: &Value) -> String {
+    for k in ["message", "msg", "error_description", "errmsg", "error_msg", "err_msg", "show_msg", "detail"] {
+        if let Some(x) = v.get(k) {
+            if let Some(s) = x.as_str() {
+                let s = s.trim();
+                if !s.is_empty() {
+                    return s.to_string();
+                }
+            }
+        }
+    }
+    if let Some(x) = v.get("error") {
+        if let Some(s) = x.as_str() {
+            let s = s.trim();
+            if !s.is_empty() {
+                return s.to_string();
+            }
+        } else if x.is_object() {
+            for k in ["message", "msg", "error_description", "detail"] {
+                if let Some(s) = x.get(k).and_then(|z| z.as_str()) {
+                    if !s.trim().is_empty() {
+                        return s.trim().to_string();
+                    }
+                }
+            }
+        }
+    }
+    for p in ["data", "result"] {
+        if let Some(o) = v.get(p) {
+            for k in ["message", "msg", "error_message", "error_description", "detail"] {
+                if let Some(s) = o.get(k).and_then(|z| z.as_str()) {
+                    if !s.trim().is_empty() {
+                        return s.trim().to_string();
+                    }
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+fn find_missing_capacity(v: &Value) -> u64 {
+    let mut n = 0u64;
+    if let Some(meta) = v.get("metadata") {
+        if meta.is_object() {
+            n = val_u64(meta, &["missing_capacity", "missingCapacity"]);
+        } else if let Some(s) = meta.as_str() {
+            if let Ok(mv) = serde_json::from_str::<Value>(s) {
+                n = val_u64(&mv, &["missing_capacity", "missingCapacity"]);
+            }
+        }
+    }
+    if n == 0 {
+        n = val_u64(v, &["missing_capacity", "missingCapacity"]);
+    }
+    n
+}
+
+fn netdisk_error_reason(status: u16, code: Option<i64>, code_str: &str, raw_msg: &str, missing: u64) -> String {
+    let msg = clean_server_msg(raw_msg, 110);
+    let low = format!("{} {} {}", code_str, msg, code.map(|c| c.to_string()).unwrap_or_default()).to_lowercase();
+    let has = |keys: &[&str]| keys.iter().any(|k| low.contains(k) || msg.contains(k));
+
+    // 具体业务码优先，保持既有文案
+    if code == Some(41008) {
+        return "需要提取码或提取码错误".into();
+    }
+    if code == Some(41006) {
+        return "分享不存在或已被取消".into();
+    }
+    if code == Some(41004) {
+        return "分享已过期".into();
+    }
+    if code == Some(43011) {
+        return "文件秒传/转存失败，请重试".into();
+    }
+    if code == Some(32003)
+        || code == Some(31066)
+        || status == 507
+        || has(&[
+            "capacity limit",
+            "missing_capacity",
+            "空间不足",
+            "容量不足",
+            "存储空间不足",
+            "quota exceeded",
+            "insufficient storage",
+            "no space left",
+            "disk full",
+            "exceed capacity",
+        ])
+    {
+        return if missing > 0 {
+            format!("空间不足，还差 {}（请清理网盘或扩容后重试）", fmt_size_short(missing))
+        } else {
+            "空间不足，请清理网盘或扩容后重试".into()
+        };
+    }
+    if has(&["login_account_not_exist", "account_not_exist", "login_password_wrong", "wrong_password", "invalid_password", "invalid_credentials"]) {
+        return "账号或密码错误，请检查后重试".into();
+    }
+    if has(&["qrscan", "扫码登录", "扫码保护"]) {
+        return "该账号已开启扫码登录保护，请使用官方 App 扫码登录".into();
+    }
+    if has(&["captcha", "人机验证", "验证码"]) {
+        return "人机验证失败或触发安全验证，请重试".into();
+    }
+    if status == 401
+        || code == Some(31001)
+        || code == Some(31024)
+        || code == Some(401)
+        || has(&[
+            "unauthorized",
+            "unauthenticated",
+            "invalid token",
+            "invalid_token",
+            "token expired",
+            "token_expired",
+            "login expired",
+            "session expired",
+            "not login",
+            "need login",
+            "login required",
+            "登录态已失效",
+            "登录已失效",
+            "未登录",
+            "请登录",
+            "请重新登录",
+            "登录已过期",
+            "登录过期",
+            "会话过期",
+            "认证失败",
+            "cookie失效",
+            "cookie 失效",
+            "invalid cookie",
+        ])
+    {
+        return if status == 401 {
+            "登录态已失效，请重新登录（HTTP 401）".into()
+        } else {
+            "登录态已失效，请重新登录".into()
+        };
+    }
+    if status == 429
+        || code == Some(429)
+        || has(&["rate limit", "too many requests", "请求过于频繁", "操作频繁", "请求过快", "限流", "操作太频繁", "请稍后再试"])
+    {
+        return "操作过于频繁或已触发平台限流，请稍后重试".into();
+    }
+    if has(&["risk", "风控", "blocked", "anti-bot", "安全策略", "禁止访问"]) {
+        return if status == 403 {
+            "操作被平台安全策略拦截，请稍后重试或重新登录（HTTP 403）".into()
+        } else {
+            "操作被平台安全策略拦截，请稍后重试或重新登录".into()
+        };
+    }
+    if status == 403 || code == Some(403) {
+        return "没有权限执行该操作，请重新登录或检查账号权限（HTTP 403）".into();
+    }
+    if status == 404
+        || code == Some(404)
+        || has(&["not found", "not_found", "not exist", "does not exist", "不存在", "已被删除", "已删除", "找不到"])
+    {
+        return "请求的资源不存在或已被删除".into();
+    }
+    if status == 409
+        || code == Some(409)
+        || has(&["already exist", "already exists", "已存在", "同名", "重名"])
+    {
+        return "目标位置已存在同名文件或文件夹".into();
+    }
+    if has(&["file too large", "too large", "文件过大", "size limit", "超过大小限制"]) {
+        return "文件超过网盘单文件大小限制".into();
+    }
+    if has(&["invalid name", "invalid_name", "illegal name", "名称非法", "文件名非法"]) {
+        return "文件名不符合网盘要求，请重命名后重试".into();
+    }
+    if has(&["invalid param", "param error", "参数错误", "参数不正确"]) {
+        return "请求参数不正确，请检查后重试".into();
+    }
+    if has(&["仅限会员", "开通会员", "会员专属", "会员功能", "会员特权", "会员才能", "vip only", "vip_only", "membership", "premium only", "premium_only"]) {
+        return "该功能仅限网盘会员使用，请先在平台官网开通会员后重试".into();
+    }
+    if has(&["not support", "unsupported", "不支持"]) {
+        return "当前网盘不支持该操作".into();
+    }
+    if has(&["locked", "账号锁定", "已锁定", "锁定"]) {
+        return "账号或资源已被锁定，请稍后重试".into();
+    }
+    if status >= 500 {
+        return format!("网盘服务暂时不可用（HTTP {}），请稍后重试", status);
+    }
+    if !msg.is_empty() {
+        if msg.eq_ignore_ascii_case("login failed") || msg.eq_ignore_ascii_case("error") || msg.eq_ignore_ascii_case("failed") {
+            return if status >= 400 {
+                format!("网盘请求失败（HTTP {}），请稍后重试", status)
+            } else {
+                "网盘操作失败，请稍后重试".into()
+            };
+        }
+        return format!("网盘提示：{}", msg);
+    }
+    if let Some(c) = code {
+        if c != -1 && c != 0 {
+            return format!("请求失败（错误码 {}）", c);
+        }
+    }
+    if status >= 400 {
+        return format!("网盘请求失败（HTTP {}），请稍后重试", status);
+    }
+    "网盘操作失败，请稍后重试".into()
+}
+
+fn netdisk_http_error(status: u16, body: &str) -> String {
+    let t = body.trim().trim_start_matches('\u{feff}');
+    if let Ok(v) = serde_json::from_str::<Value>(t) {
+        let code = json_error_code(&v);
+        let code_str = val_str(&v, &["error_code", "errorCode", "err_code", "error_key"]);
+        let msg = json_error_message(&v);
+        let missing = find_missing_capacity(&v);
+        return netdisk_error_reason(status, code, &code_str, &msg, missing);
+    }
+    let markup = t.starts_with('<') || t.to_ascii_lowercase().starts_with("<!doctype");
+    let msg = if markup { String::new() } else { clean_server_msg(t, 110) };
+    netdisk_error_reason(status, None, "", &msg, 0)
+}
+
+fn http_status_in_prefix(prefix: &str) -> u16 {
+    if let Ok(re) = regex::Regex::new(r"(?i)HTTP\s+(\d{3})") {
+        if let Some(c) = re.captures(prefix) {
+            if let Ok(n) = c[1].parse::<u16>() {
+                return n;
+            }
+        }
+    }
+    0
+}
+
+fn normalize_error_prefix(p: &str) -> String {
+    let mut s = p.trim().trim_end_matches([':', '：', ' ', '\t', '\r', '\n', '-']).trim().to_string();
+    if let Ok(re) = regex::Regex::new(r"(?i)\s*[（(]\s*HTTP\s*\d{3}\s*[)）]\s*$") {
+        s = re.replace(&s, "").to_string();
+    }
+    s = s.trim_end_matches([':', '：', ' ']).trim().to_string();
+    if let Ok(re) = regex::Regex::new(r"(?i)^HTTP\s*\d{3}$") {
+        if re.is_match(s.trim()) {
+            return String::new();
+        }
+    }
+    for suffix in ["接口返回异常", "接口异常", "接口错误", "返回异常", "请求失败", "接口调用失败"] {
+        if s.ends_with(suffix) && s.chars().count() > suffix.chars().count() {
+            s = s.trim_end_matches(suffix).trim_end_matches([':', '：', ' ']).to_string();
+            break;
+        }
+    }
+    s
+}
+
+fn regex_json_string(raw: &str, keys: &[&str]) -> String {
+    for key in keys {
+        let pat = format!(r#""{}"\s*:\s*"((?:\\.|[^"\\])*)""#, regex::escape(key));
+        if let Ok(re) = regex::Regex::new(&pat) {
+            if let Some(c) = re.captures(raw) {
+                let inner = c.get(1).map(|m| m.as_str()).unwrap_or("");
+                if let Ok(unescaped) = serde_json::from_str::<String>(&format!("\"{}\"", inner)) {
+                    if !unescaped.trim().is_empty() {
+                        return unescaped;
+                    }
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+fn regex_json_number(raw: &str, keys: &[&str]) -> Option<i64> {
+    for key in keys {
+        let pat = format!(r#""{}"\s*:\s*(-?\d+)"#, regex::escape(key));
+        if let Ok(re) = regex::Regex::new(&pat) {
+            if let Some(c) = re.captures(raw) {
+                if let Ok(n) = c[1].parse::<i64>() {
+                    return Some(n);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn regex_missing_capacity(raw: &str) -> u64 {
+    if let Ok(re) = regex::Regex::new(r#""missing_capacity"\s*:\s*"?(\d+)"#) {
+        if let Some(c) = re.captures(raw) {
+            if let Ok(n) = c[1].parse::<u64>() {
+                return n;
+            }
+        }
+    }
+    0
+}
+
+/// 把错误文本里嵌的 JSON / 原始 HTTP 报文替换为可读说明；已是可读文案时原样返回。
+pub fn beautify_drive_error(e: String) -> String {
+    let raw = e.trim();
+    if raw.is_empty() {
+        return "网盘操作失败，请稍后重试".into();
+    }
+    if let Some(start) = raw.find('{') {
+        let prefix = &raw[..start];
+        let body = &raw[start..];
+        let parsed = serde_json::from_str::<Value>(body)
+            .ok()
+            .or_else(|| body.find('}').and_then(|i| serde_json::from_str::<Value>(&body[..=i]).ok()));
+        let (status, code, code_str, msg, missing) = if let Some(v) = parsed {
+            let status = v
+                .get("status")
+                .or_else(|| v.get("http_status"))
+                .and_then(|x| x.as_i64())
+                .filter(|n| (100..=599).contains(n))
+                .map(|n| n as u16)
+                .unwrap_or_else(|| http_status_in_prefix(prefix));
+            (
+                status,
+                json_error_code(&v),
+                val_str(&v, &["error_code", "errorCode", "err_code", "error_key"]),
+                json_error_message(&v),
+                find_missing_capacity(&v),
+            )
+        } else {
+            let status = regex_json_number(body, &["status", "http_status"])
+                .filter(|n| (100..=599).contains(n))
+                .map(|n| n as u16)
+                .unwrap_or_else(|| http_status_in_prefix(prefix));
+            let code = regex_json_number(body, &["code", "errno", "err_no", "error_code"]);
+            let code_str = regex_json_string(body, &["error_code", "errorCode", "err_code"]);
+            let msg = regex_json_string(body, &["message", "msg", "error_description", "errmsg", "error_msg", "error"]);
+            let missing = regex_missing_capacity(raw);
+            (status, code, code_str, msg, missing)
+        };
+        let reason = netdisk_error_reason(status, code, &code_str, &msg, missing);
+        let pfx = normalize_error_prefix(prefix);
+        return if pfx.is_empty() { reason } else { format!("{}：{}", pfx, reason) };
+    }
+    if let Ok(re) = regex::Regex::new(r"HTTP\s+(\d{3})\s*[：:]?\s*(.*)$") {
+        if let Some(c) = re.captures(raw) {
+            let status = c[1].parse::<u16>().unwrap_or(0);
+            let prefix = &raw[..c.get(0).map(|m| m.start()).unwrap_or(0)];
+            let tail = c.get(2).map(|m| m.as_str()).unwrap_or("").trim();
+            let msg = if tail.starts_with('<') { String::new() } else { clean_server_msg(tail, 110) };
+            let reason = netdisk_error_reason(status, None, "", &msg, 0);
+            let pfx = normalize_error_prefix(prefix);
+            return if pfx.is_empty() { reason } else { format!("{}：{}", pfx, reason) };
+        }
+    }
+    let low = raw.to_lowercase();
+    if low.contains("<!doctype") || low.contains("<html") || low.contains("<body") {
+        return "网盘服务返回异常页面，请稍后重试或重新登录".into();
+    }
+    if low.contains("connection failed")
+        || low.contains("connection refused")
+        || low.contains("timed out")
+        || low.contains("timeout")
+        || low.contains("failed to lookup")
+        || low.contains("dns error")
+        || low.contains("tcp connect")
+    {
+        return friendly_transport_error(raw);
+    }
+    raw.to_string()
+}
+
+fn map_drive_err<T>(r: Result<T, String>) -> Result<T, String> {
+    r.map_err(beautify_drive_error)
+}
+
+// ----------------------------------------------------------------------------
 // HTTP 基础
 // ----------------------------------------------------------------------------
 /// 发送请求：返回 (HTTP 状态码, 响应文本, 首个 Set-Cookie 的 name=value)
@@ -515,10 +971,9 @@ fn http_raw(
         }
         Err(ureq::Error::Status(code, r)) => {
             let txt = r.into_string().unwrap_or_default();
-            let short: String = txt.chars().take(160).collect();
-            Err(format!("HTTP {}：{}", code, short))
+            Err(netdisk_http_error(code, &txt))
         }
-        Err(e) => Err(format!("网络错误：{}", e)),
+        Err(e) => Err(friendly_transport_error(&e.to_string())),
     }
 }
 
@@ -556,7 +1011,7 @@ fn http_raw_cookies(
             let txt = r.into_string().unwrap_or_default();
             Ok((code, txt, scs))
         }
-        Err(e) => Err(format!("网络错误：{}", e)),
+        Err(e) => Err(friendly_transport_error(&e.to_string())),
     }
 }
 
@@ -639,7 +1094,7 @@ fn http_raw_any(
             let txt = r.into_string().unwrap_or_default();
             Ok((code, txt))
         }
-        Err(e) => Err(format!("网络错误：{}", e)),
+        Err(e) => Err(friendly_transport_error(&e.to_string())),
     }
 }
 
@@ -650,10 +1105,14 @@ fn http_json(
     headers: &[(String, String)],
     body: Option<&str>,
 ) -> Result<(Value, String), String> {
-    let (_, txt, sc) = http_raw(agent, method, url, headers, body)?;
+    let (status, txt, sc) = http_raw(agent, method, url, headers, body)?;
     match serde_json::from_str::<Value>(&txt) {
         Ok(v) => Ok((v, sc)),
-        Err(_) => Err(format!("接口返回异常：{}", txt.chars().take(120).collect::<String>())),
+        Err(_) => Err(if status >= 400 {
+            netdisk_http_error(status, &txt)
+        } else {
+            "服务返回内容异常（无法解析响应），请稍后重试或重新登录".into()
+        }),
     }
 }
 
@@ -697,18 +1156,31 @@ fn qk_ok(v: &Value) -> bool {
 }
 
 fn qk_msg(v: &Value) -> String {
-    let code = v.get("code").and_then(|x| x.as_i64()).unwrap_or(-1);
-    let msg = v.get("message").and_then(|x| x.as_str()).filter(|s| !s.is_empty()).unwrap_or("");
-    if !msg.is_empty() {
-        msg.to_string()
+    let code = json_error_code(v);
+    let status = v
+        .get("status")
+        .and_then(|x| x.as_i64())
+        .filter(|n| (100..=599).contains(n))
+        .map(|n| n as u16)
+        .unwrap_or(0);
+    let code_str = val_str(v, &["error_code", "errorCode", "err_code", "error_key"]);
+    let msg = json_error_message(v);
+    let missing = find_missing_capacity(v);
+    netdisk_error_reason(status, code, &code_str, &msg, missing)
+}
+
+fn fmt_size_short(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut n = bytes as f64;
+    let mut i = 0usize;
+    while n >= 1024.0 && i + 1 < UNITS.len() {
+        n /= 1024.0;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{} B", bytes)
     } else {
-        match code {
-            31001 => "登录态已失效，请重新登录".into(),
-            41008 => "需要提取码或提取码错误".into(),
-            41006 => "分享不存在或已被取消".into(),
-            41004 => "分享已过期".into(),
-            _ => format!("code {}", code),
-        }
+        format!("{:.2} {}", n, UNITS[i])
     }
 }
 
@@ -2550,7 +3022,13 @@ fn p115_share_code(url: &str) -> (String, String) {
 }
 
 fn p115_share_parse(agent: &ureq::Agent, parsed: &yunx::Parsed) -> Result<(ShareCtx, Vec<Entry>), String> {
-    let (code, pwd_url) = p115_share_code(&parsed.url);
+    // 原版 ShareLinkParser 已校验过标准分享链接与「115.com/sw...-提取码」口令形式，
+    // parsed.pwd_id / parsed.passcode 已按对应规则填好；仍保留旧解析做兜底。
+    let (code, pwd_url) = if parsed.pwd_id.is_empty() {
+        p115_share_code(&parsed.url)
+    } else {
+        (parsed.pwd_id.clone(), String::new())
+    };
     if code.is_empty() {
         return Err("不是有效的 115 分享链接（缺少 /s/<code>）".into());
     }
@@ -3870,6 +4348,9 @@ fn ct_code(v: &Value) -> i64 {
 
 fn ct_session(cred: &str) -> String {
     let t = cred.trim();
+    if ct_web_auth(t).is_some() {
+        return String::new();
+    }
     if t.starts_with('{') {
         if let Ok(v) = serde_json::from_str::<Value>(t) {
             let s = val_str(&v, &["session", "token", "login_key", "session_token"]);
@@ -3903,15 +4384,560 @@ fn ct_post(agent: &ureq::Agent, path: &str, body: Value) -> Result<Value, String
         let err = if status == 401 || code == 401 {
             "城通网盘登录凭证无效或已过期（session 有效期约 3 天），请重新登录或在官网「开放接口登录密钥管理」重新生成密钥".to_string()
         } else if !msg.is_empty() {
-            format!("城通网盘接口错误：{}", msg.chars().take(160).collect::<String>())
+            format!("城通网盘接口错误：{}", netdisk_error_reason(status, Some(code), "", &msg, 0))
         } else if txt.trim().is_empty() {
             format!("城通网盘接口错误（HTTP {}）", status)
         } else {
-            format!("城通网盘接口返回异常：{}", txt.chars().take(110).collect::<String>())
+            format!("城通网盘接口返回异常：{}", netdisk_http_error(status, &txt))
         };
         return Err(err);
     }
     Ok(v)
+}
+
+// ----------------------------------------------------------------------------
+// 城通网盘网页端凭证（kind=ctweb）：官方 my.ctfile.com 同款 v4 Bearer 接口
+// 账号密码登录（exchange-token）与「网页登录」都走这里，不再依赖仅限会员的开放接口密钥。
+// ----------------------------------------------------------------------------
+#[derive(Clone, Default)]
+struct CtWebAuth {
+    token: String,
+    refresh: String,
+    /// 访问令牌过期时间（Unix 毫秒；0 = 未知）
+    expires_ms: u64,
+}
+
+fn ct_web_auth(cred: &str) -> Option<CtWebAuth> {
+    let t = cred.trim();
+    if !t.starts_with('{') {
+        return None;
+    }
+    let v: Value = serde_json::from_str(t).ok()?;
+    if val_str(&v, &["kind"]) != "ctweb" {
+        return None;
+    }
+    let token = val_str(&v, &["token", "access_token"])
+        .trim()
+        .trim_start_matches("Bearer ")
+        .trim()
+        .to_string();
+    if token.is_empty() {
+        return None;
+    }
+    let expires_ms = v
+        .get("expires_ms")
+        .or_else(|| v.get("access_token_expiry"))
+        .map(|x| x.as_u64().or_else(|| x.as_str().and_then(|s| s.trim().parse::<u64>().ok())).unwrap_or(0))
+        .unwrap_or(0);
+    Some(CtWebAuth {
+        token,
+        refresh: val_str(&v, &["refresh_token", "refresh"]).trim().to_string(),
+        expires_ms,
+    })
+}
+
+fn ct_web_cred(a: &CtWebAuth) -> String {
+    json!({
+        "kind": "ctweb",
+        "token": a.token,
+        "refresh_token": a.refresh,
+        "expires_ms": a.expires_ms,
+    })
+    .to_string()
+}
+
+/// 城通网页端统一 POST（api.ctfile.com/home/...，Bearer 鉴权）。
+/// 访问令牌过期或返回 401 时自动用 refresh_token 续期一次，再重试原请求。
+fn ct_web_post(agent: &ureq::Agent, cred: &str, path: &str, body: &Value) -> Result<Value, String> {
+    let mut auth = ct_web_auth(cred)
+        .ok_or_else(|| "城通网盘登录凭据无效，请重新登录".to_string())?;
+    // 本地已知过期：先续期
+    if auth.expires_ms > 0 && auth.expires_ms <= now_ms() + 5_000 {
+        let _ = ct_web_refresh(agent, &mut auth);
+    }
+    let body_s = body.to_string();
+    let mut refreshed = false;
+    loop {
+        let url = format!("https://api.ctfile.com{}", path);
+        let headers = [
+            ("User-Agent".to_string(), UA_WIN.to_string()),
+            ("Content-Type".to_string(), "application/json".to_string()),
+            ("Accept".to_string(), "application/json".to_string()),
+            ("Origin".to_string(), "https://my.ctfile.com".to_string()),
+            ("Referer".to_string(), "https://my.ctfile.com/".to_string()),
+            ("Authorization".to_string(), format!("Bearer {}", auth.token)),
+        ];
+        let (status, txt) = http_raw_any(agent, "POST", &url, &headers, Some(&body_s))?;
+        let v: Value = serde_json::from_str(&txt).unwrap_or(Value::Null);
+        let code = ct_code(&v);
+        let msg = val_str(&v, &["message", "msg", "error"]);
+        let low = msg.to_lowercase();
+        let auth_fail = status == 401
+            || code == 401
+            || low.contains("token")
+            || low.contains("登录已过期")
+            || low.contains("请先登录")
+            || low.contains("未登录");
+        if status < 400 && (code == 200 || code == 0) {
+            return Ok(v);
+        }
+        if auth_fail && !refreshed && !auth.refresh.is_empty() && ct_web_refresh(agent, &mut auth).is_ok() {
+            refreshed = true;
+            continue;
+        }
+        if auth_fail {
+            return Err("城通网盘网页登录已失效，请在账号页重新选择「去登录」".to_string());
+        }
+        let err_code = val_str(&v, &["error_code"]);
+        return Err(if !msg.is_empty() {
+            format!("城通网盘接口错误：{}", netdisk_error_reason(status, Some(code), &err_code, &msg, 0))
+        } else if txt.trim().is_empty() {
+            format!("城通网盘接口错误（HTTP {}）", status)
+        } else {
+            format!("城通网盘接口返回异常：{}", netdisk_http_error(status, &txt))
+        });
+    }
+}
+
+fn ct_web_refresh(agent: &ureq::Agent, auth: &mut CtWebAuth) -> Result<(), String> {
+    if auth.refresh.is_empty() {
+        return Err("城通网盘网页登录已失效，请重新登录".into());
+    }
+    let url = "https://api.ctfile.com/home/user/auth/refresh-token";
+    let headers = [
+        ("User-Agent".to_string(), UA_WIN.to_string()),
+        ("Content-Type".to_string(), "application/json".to_string()),
+        ("Accept".to_string(), "application/json".to_string()),
+        ("Origin".to_string(), "https://my.ctfile.com".to_string()),
+        ("Referer".to_string(), "https://my.ctfile.com/".to_string()),
+    ];
+    let body = json!({ "refresh_token": auth.refresh, "rotate_token": false }).to_string();
+    let (status, txt) = http_raw_any(agent, "POST", url, &headers, Some(&body))?;
+    let v: Value = serde_json::from_str(&txt).unwrap_or(Value::Null);
+    let code = ct_code(&v);
+    let data = v.get("data").filter(|x| x.is_object()).cloned().unwrap_or_else(|| v.clone());
+    let token = val_str(&data, &["token", "access_token"]).trim().trim_start_matches("Bearer ").trim().to_string();
+    if status >= 400 || !(code == 200 || code == 0) || token.is_empty() {
+        return Err("城通网盘网页登录已失效，请重新登录".into());
+    }
+    auth.token = token;
+    let new_refresh = val_str(&data, &["refresh_token"]).trim().to_string();
+    if !new_refresh.is_empty() {
+        auth.refresh = new_refresh;
+    }
+    let expires_in = data
+        .get("expires_in")
+        .or_else(|| v.get("expires_in"))
+        .map(|x| x.as_u64().or_else(|| x.as_str().and_then(|s| s.parse().ok())).unwrap_or(0))
+        .unwrap_or(0);
+    auth.expires_ms = if expires_in > 0 { now_ms() + expires_in * 1000 } else { 0 };
+    Ok(())
+}
+
+fn ct_web_workspace(agent: &ureq::Agent, cred: &str) -> Result<i64, String> {
+    let v = ct_web_post(agent, cred, "/home/workspace/manage/list", &json!({ "start": 0, "pagesize": 100 }))?;
+    let pick = |arr: Option<&Value>| -> Option<i64> {
+        arr.and_then(|x| x.as_array()).and_then(|a| a.first()).and_then(|w| {
+            w.get("id")
+                .or_else(|| w.get("workspace_id"))
+                .and_then(|x| x.as_i64().or_else(|| x.as_str().and_then(|s| s.trim().parse::<i64>().ok())))
+        })
+    };
+    let mut ws = pick(v.get("workspaces"));
+    if ws.is_none() {
+        if let Some(d) = v.get("data") {
+            ws = pick(d.get("workspaces")).or_else(|| pick(d.get("list"))).or_else(|| pick(Some(d)));
+        }
+    }
+    match ws {
+        Some(id) if id > 0 => Ok(id),
+        _ => Err("城通网盘未返回可用工作区（请确认账号已激活网页端空间）".into()),
+    }
+}
+
+fn ct_web_mkdir(agent: &ureq::Agent, cred: &str, parent: &str, name: &str) -> Result<(), String> {
+    let ws = ct_web_workspace(agent, cred)?;
+    let folder = if parent.trim().is_empty() { "d0" } else { parent.trim() };
+    ct_web_post(
+        agent,
+        cred,
+        "/home/file/manage/create-folder",
+        &json!({ "workspace_id": ws, "folder_id": folder, "name": name }),
+    )?;
+    Ok(())
+}
+
+fn ct_web_rename(agent: &ureq::Agent, cred: &str, e: &Entry, new_name: &str) -> Result<(), String> {
+    let ws = ct_web_workspace(agent, cred)?;
+    ct_web_post(
+        agent,
+        cred,
+        "/home/file/manage/rename",
+        &json!({ "id": e.id, "name": new_name, "workspace_id": ws, "is_rename": 1 }),
+    )?;
+    Ok(())
+}
+
+fn ct_web_delete(agent: &ureq::Agent, cred: &str, e: &Entry) -> Result<(), String> {
+    let ws = ct_web_workspace(agent, cred)?;
+    ct_web_post(
+        agent,
+        cred,
+        "/home/file/manage/delete",
+        &json!({ "ids": e.id, "workspace_id": ws, "force": 0 }),
+    )?;
+    Ok(())
+}
+
+fn ct_web_move(agent: &ureq::Agent, cred: &str, entries: &[Entry], dest: &str) -> Result<(), String> {
+    let ws = ct_web_workspace(agent, cred)?;
+    let ids = entries.iter().map(|e| e.id.clone()).collect::<Vec<_>>().join(",");
+    let target = if dest.trim().is_empty() { "d0" } else { dest.trim() };
+    ct_web_post(
+        agent,
+        cred,
+        "/home/file/manage/move",
+        &json!({ "workspace_id": ws, "ids": ids, "target_folder_id": target, "target_workspace_id": ws }),
+    )?;
+    Ok(())
+}
+
+fn ct_web_entry_key(it: &Value) -> (String, bool) {
+    let mut key = val_str(it, &["fid", "key", "id"]);
+    let is_dir = val_str(it, &["type"]).eq_ignore_ascii_case("folder")
+        || it.get("is_folder").and_then(|x| x.as_bool()).unwrap_or(false)
+        || val_str(it, &["icon"]) == "folder"
+        || val_str(it, &["ext"]) == "folder"
+        || key.starts_with('d');
+    if !key.is_empty() && !key.starts_with('d') && !key.starts_with('f') {
+        key = format!("{}{}", if is_dir { "d" } else { "f" }, key);
+    }
+    (key, is_dir)
+}
+
+fn ct_web_list(agent: &ureq::Agent, cred: &str, dir: &str) -> Result<Vec<Entry>, String> {
+    let ws = ct_web_workspace(agent, cred)?;
+    let folder = if dir.trim().is_empty() { "d0" } else { dir.trim() };
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut start = 0u32;
+    for _ in 0..200 {
+        let v = ct_web_post(
+            agent,
+            cred,
+            "/home/file/browse/list",
+            &json!({
+                "workspace_id": ws,
+                "folder_id": folder,
+                "orderby": "az",
+                "filter": "all",
+                "keyword": "",
+                "start": start,
+                "pagesize": 100,
+            }),
+        )?;
+        let data = v.get("data").filter(|x| x.is_object());
+        let results = data
+            .and_then(|d| d.get("results"))
+            .or_else(|| v.get("results"))
+            .or_else(|| v.get("items"))
+            .and_then(|x| x.as_array())
+            .cloned()
+            .unwrap_or_default();
+        if results.is_empty() {
+            break;
+        }
+        let n = results.len();
+        let mut added = 0;
+        for it in &results {
+            let (key, is_dir) = ct_web_entry_key(it);
+            if key.is_empty() || !seen.insert(key.clone()) {
+                continue;
+            }
+            added += 1;
+            let size = it
+                .get("size")
+                .map(|x| x.as_u64().or_else(|| x.as_str().and_then(|s| s.trim().parse::<u64>().ok())).unwrap_or(0))
+                .unwrap_or(0);
+            out.push(Entry {
+                id: key.clone(),
+                parent: folder.to_string(),
+                name: val_str(it, &["name"]),
+                size: if is_dir { 0 } else { size },
+                is_dir,
+                token: key,
+                mtime: entry_mtime(it, &["date", "time", "add_time", "lastOpTime", "updated_at"]),
+            });
+        }
+        if added == 0 || n < 100 {
+            break;
+        }
+        start = start.saturating_add(n as u32);
+    }
+    Ok(out)
+}
+
+fn ct_web_dl(agent: &ureq::Agent, cred: &str, e: &Entry) -> Result<DlSpec, String> {
+    let ws = ct_web_workspace(agent, cred)?;
+    let v = ct_web_post(
+        agent,
+        cred,
+        "/home/file/browse/create-download-auth",
+        &json!({ "ids": e.id, "workspace_id": ws }),
+    )?;
+    let auth = if v.get("download_signature").is_some() {
+        v.clone()
+    } else {
+        v.get("data").cloned().unwrap_or(Value::Null)
+    };
+    let sig0 = val_str(&auth, &["download_signature"]);
+    if sig0.is_empty() {
+        return Err("城通网盘未返回下载授权，请稍后重试".into());
+    }
+    let want = ct_plain_id(&e.id);
+    let mut sign = String::new();
+    let mut cursor = Value::Null;
+    for _ in 0..50 {
+        let mut body = json!({
+            "userid": auth.get("userid").cloned().unwrap_or(json!(0)),
+            "downuid": auth.get("downuid").cloned().unwrap_or(json!(0)),
+            "ids": auth.get("ids").cloned().unwrap_or(json!(e.id)),
+            "workspace_id": auth.get("workspace_id").cloned().unwrap_or(json!(ws)),
+            "expires_at": auth.get("expires_at").cloned().unwrap_or(json!(0)),
+            "download_signature": auth.get("download_signature").cloned().unwrap_or(json!("")),
+            "limit": 500,
+        });
+        if !cursor.is_null() {
+            body["cursor"] = cursor.clone();
+        }
+        let lv = ct_web_post(agent, cred, "/home/file/browse/download-list", &body)?;
+        let results = lv
+            .get("results")
+            .or_else(|| lv.get("data").and_then(|d| d.get("results")))
+            .and_then(|x| x.as_array())
+            .cloned()
+            .unwrap_or_default();
+        for it in &results {
+            let fid = val_str(it, &["fid", "key", "id"]);
+            if ct_plain_id(&fid) == want {
+                let s = val_str(it, &["download_sign", "download_signature"]);
+                if !s.is_empty() {
+                    sign = s;
+                    break;
+                }
+            }
+        }
+        if !sign.is_empty() {
+            break;
+        }
+        let has_more = lv.get("has_more").and_then(|x| x.as_bool()).unwrap_or(false);
+        let next = lv.get("next_cursor").cloned().unwrap_or(Value::Null);
+        if !has_more || next.is_null() || next == cursor {
+            break;
+        }
+        cursor = next;
+    }
+    if sign.is_empty() {
+        return Err("城通网盘未返回下载签名（请确认文件仍在网盘且账号有下载权限）".into());
+    }
+    let mut last_err = String::new();
+    for carrier in [0u64, 1, 2, 3, 7] {
+        match ct_web_post(
+            agent,
+            cred,
+            "/home/file/browse/fetch-url-direct",
+            &json!({ "download_sign": sign, "carrier": carrier }),
+        ) {
+            Ok(fv) => {
+                let data = fv.get("data").cloned().unwrap_or(Value::Null);
+                let mut url = val_str(&data, &["download_url", "url"]);
+                if url.is_empty() {
+                    url = val_str(&fv, &["download_url", "url"]);
+                }
+                if !url.is_empty() {
+                    if url.starts_with("//") {
+                        url = format!("https:{}", url);
+                    }
+                    return Ok(DlSpec {
+                        url,
+                        headers: vec![
+                            ("User-Agent".into(), UA_WIN.into()),
+                            ("Referer".into(), "https://my.ctfile.com/".into()),
+                        ],
+                    });
+                }
+                last_err = "城通网盘未返回下载地址（普通账号下载速度可能受限）".into();
+            }
+            Err(err) => last_err = err,
+        }
+    }
+    Err(if last_err.is_empty() { "城通网盘未返回下载地址".into() } else { last_err })
+}
+
+fn ct_web_upload(
+    agent: &ureq::Agent,
+    cred: &str,
+    dir: &str,
+    path: &std::path::Path,
+    name: &str,
+    progress: &mut dyn FnMut(u64),
+    canceled: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    let ws = ct_web_workspace(agent, cred)?;
+    let folder = if dir.trim().is_empty() { "d0" } else { dir.trim() };
+    let data = read_file_progress(path, progress, canceled)?;
+    let size = data.len() as u64;
+    let head = &data[..data.len().min(1_000_000)];
+    let checksum = hex_of(&md5(head));
+    let init = ct_web_post(
+        agent,
+        cred,
+        "/home/file/manage/upload",
+        &json!({
+            "folder_id": folder,
+            "path": name,
+            "size": size,
+            "checksum": checksum,
+            "workspace_id": ws,
+            "carrier": 0,
+        }),
+    )?;
+    let exists = init.get("exists").and_then(|x| x.as_u64()) == Some(1)
+        || init.get("exists").and_then(|x| x.as_bool()).unwrap_or(false)
+        || init.get("instant_upload").and_then(|x| x.as_bool()).unwrap_or(false);
+    if exists {
+        progress(size);
+        return Ok(());
+    }
+    let mut upload_url = val_str(&init, &["uploadUrl", "upload_url"]);
+    if upload_url.is_empty() {
+        let d = init.get("data").cloned().unwrap_or(Value::Null);
+        upload_url = val_str(&d, &["uploadUrl", "upload_url"]);
+    }
+    if upload_url.is_empty() {
+        return Err("城通网盘未返回上传地址，请稍后重试".into());
+    }
+    if upload_url.starts_with("//") {
+        upload_url = format!("https:{}", upload_url);
+    }
+    let server_name = {
+        let n = val_str(&init, &["file_name", "fileName"]);
+        if n.is_empty() { name.to_string() } else { n }
+    };
+    let transfer_id = format!("{:x}-{:x}", now_ms(), std::process::id());
+    let session_hash = md5_hex(&format!("{}\0{}\0{}", checksum, size, transfer_id));
+    let sep = if upload_url.contains('?') { '&' } else { '?' };
+    let put_url = format!(
+        "{}{}hash={}&path={}&contentlength={}",
+        upload_url,
+        sep,
+        session_hash,
+        enc(&server_name),
+        size
+    );
+    let resp = agent
+        .put(&put_url)
+        .set("User-Agent", UA_WIN)
+        .set("Origin", "https://my.ctfile.com")
+        .set("Referer", "https://my.ctfile.com/")
+        .set("Content-Type", "application/octet-stream")
+        .send_bytes(&data);
+    match resp {
+        Ok(r) => {
+            let txt = r.into_string().unwrap_or_default();
+            let v: Value = serde_json::from_str(&txt).unwrap_or(Value::Null);
+            let code = ct_code(&v);
+            let msg = val_str(&v, &["message", "msg", "error"]);
+            let id = v.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
+            let got_size = v.get("size").and_then(|x| x.as_u64()).unwrap_or(0);
+            if code == 200 && msg == "upload complete" && id > 0 && got_size == size {
+                progress(size);
+                Ok(())
+            } else if code == 200 && msg == "upload complete" && id > 0 {
+                // 个别情况下服务端不回填 size，确认已生成文件 ID 即视为完成
+                progress(size);
+                Ok(())
+            } else {
+                Err(format!(
+                    "城通网盘上传未完成：{}",
+                    if msg.is_empty() { format!("code={}", code) } else { netdisk_error_reason(0, Some(code), "", &msg, 0) }
+                ))
+            }
+        }
+        Err(e) => Err(upload_err_text(Platform::Chengtong, "上传", e)),
+    }
+}
+
+fn ct_web_account_info(agent: &ureq::Agent, cred: &str) -> AccountInfo {
+    let v = match ct_web_post(agent, cred, "/home/user/profile/info", &json!({})) {
+        Ok(v) => v,
+        Err(e) => return AccountInfo { valid: Some(false), err: e, ..Default::default() },
+    };
+    let d = v.get("data").cloned().unwrap_or(Value::Null);
+    let u = d
+        .get("user")
+        .filter(|x| x.is_object())
+        .or_else(|| v.get("user").filter(|x| x.is_object()))
+        .or_else(|| d.get("userinfo").filter(|x| x.is_object()))
+        .unwrap_or(&d);
+    let mut info = AccountInfo { valid: Some(true), ..Default::default() };
+    // 昵称只取真正的昵称/显示名；username 常常就是邮箱/手机号，绝不能当昵称原样展示
+    let nick = val_str(u, &["nickname", "nick_name", "display_name"]);
+    let uname = val_str(u, &["username", "email", "mobile", "phone"]);
+    let uid = val_str(u, &["userid", "id", "uid"]);
+    info.nickname = if nick.is_empty() || nick.contains('@') {
+        String::new()
+    } else if raw_phone_digits(&nick).is_some() {
+        mask_raw_phone(&nick)
+    } else {
+        nick
+    };
+    info.account = if !uname.is_empty() { uname } else { uid };
+    // 容量：优先用 workspace_id=0 查账号总配额（与官方网页端全局容量一致），失败或无 total 时再用当前工作区 ID 兜底重试
+    let mut ws_ids: Vec<i64> = vec![0];
+    if let Ok(ws) = ct_web_workspace(agent, cred) {
+        if ws > 0 && !ws_ids.contains(&ws) {
+            ws_ids.push(ws);
+        }
+    }
+    for ws in ws_ids {
+        if let Ok(q) = ct_web_post(agent, cred, "/home/workspace/quota/info", &json!({ "workspace_id": ws })) {
+            let qi = q
+                .get("quota_info")
+                .filter(|x| x.is_object())
+                .or_else(|| q.get("data").and_then(|x| x.get("quota_info")))
+                .or_else(|| q.get("data").filter(|x| x.is_object()))
+                .unwrap_or(&q);
+            let qu = |keys: &[&str]| -> u64 {
+                for k in keys {
+                    if let Some(x) = qi.get(*k) {
+                        if let Some(n) = x.as_u64() {
+                            return n;
+                        }
+                        if let Some(n) = x.as_f64() {
+                            if n > 0.0 {
+                                return n as u64;
+                            }
+                        }
+                        if let Some(s) = x.as_str() {
+                            if let Ok(n) = s.trim().parse::<u64>() {
+                                return n;
+                            }
+                        }
+                    }
+                }
+                0
+            };
+            let total = qu(&["max_public_storage"]).saturating_add(qu(&["max_private_storage"]));
+            let used = qu(&["used_public_space", "space_used"]).saturating_add(qu(&["used_private_space"]));
+            if total > 0 {
+                info.total = Some(total);
+                info.used = Some(used);
+                break;
+            }
+        }
+    }
+    info
 }
 
 /// 城通 key（d123 文件夹 / f456 文件）→ 接口参数里的纯数字 ID（根目录 d0 → 0）
@@ -3930,6 +4956,9 @@ fn ct_plain_id(key: &str) -> String {
 }
 
 fn ct_list(agent: &ureq::Agent, cred: &str, dir: &str) -> Result<Vec<Entry>, String> {
+    if ct_web_auth(cred).is_some() {
+        return ct_web_list(agent, cred, dir);
+    }
     let sess = ct_session(cred);
     if sess.is_empty() {
         return Err("还没有填写城通网盘 session 凭证".into());
@@ -3989,6 +5018,9 @@ fn ct_list(agent: &ureq::Agent, cred: &str, dir: &str) -> Result<Vec<Entry>, Str
 }
 
 fn ct_dl(agent: &ureq::Agent, cred: &str, e: &Entry) -> Result<DlSpec, String> {
+    if ct_web_auth(cred).is_some() {
+        return ct_web_dl(agent, cred, e);
+    }
     let sess = ct_session(cred);
     if sess.is_empty() {
         return Err("还没有填写城通网盘 session 凭证".into());
@@ -4019,6 +5051,9 @@ fn ct_dl(agent: &ureq::Agent, cred: &str, e: &Entry) -> Result<DlSpec, String> {
 }
 
 fn ct_mkdir(agent: &ureq::Agent, cred: &str, parent: &str, name: &str) -> Result<(), String> {
+    if ct_web_auth(cred).is_some() {
+        return ct_web_mkdir(agent, cred, parent, name);
+    }
     let sess = ct_session(cred);
     if sess.is_empty() {
         return Err("还没有填写城通网盘 session 凭证".into());
@@ -4032,6 +5067,9 @@ fn ct_mkdir(agent: &ureq::Agent, cred: &str, parent: &str, name: &str) -> Result
 }
 
 fn ct_rename(agent: &ureq::Agent, cred: &str, e: &Entry, new_name: &str) -> Result<(), String> {
+    if ct_web_auth(cred).is_some() {
+        return ct_web_rename(agent, cred, e, new_name);
+    }
     let sess = ct_session(cred);
     if sess.is_empty() {
         return Err("还没有填写城通网盘 session 凭证".into());
@@ -4054,6 +5092,9 @@ fn ct_rename(agent: &ureq::Agent, cred: &str, e: &Entry, new_name: &str) -> Resu
 }
 
 fn ct_delete(agent: &ureq::Agent, cred: &str, e: &Entry) -> Result<(), String> {
+    if ct_web_auth(cred).is_some() {
+        return ct_web_delete(agent, cred, e);
+    }
     let sess = ct_session(cred);
     if sess.is_empty() {
         return Err("还没有填写城通网盘 session 凭证".into());
@@ -4067,6 +5108,9 @@ fn ct_delete(agent: &ureq::Agent, cred: &str, e: &Entry) -> Result<(), String> {
 }
 
 fn ct_move(agent: &ureq::Agent, cred: &str, entries: &[Entry], dest: &str) -> Result<(), String> {
+    if ct_web_auth(cred).is_some() {
+        return ct_web_move(agent, cred, entries, dest);
+    }
     let sess = ct_session(cred);
     if sess.is_empty() {
         return Err("还没有填写城通网盘 session 凭证".into());
@@ -4081,6 +5125,9 @@ fn ct_move(agent: &ureq::Agent, cred: &str, entries: &[Entry], dest: &str) -> Re
 }
 
 fn ct_account_info(agent: &ureq::Agent, cred: &str) -> AccountInfo {
+    if ct_web_auth(cred).is_some() {
+        return ct_web_account_info(agent, cred);
+    }
     let sess = ct_session(cred);
     if sess.is_empty() {
         return AccountInfo { valid: Some(false), err: "城通网盘凭证为空".into(), ..Default::default() };
@@ -4314,11 +5361,15 @@ fn gy_post(agent: &ureq::Agent, raw: &str, path: &str, body: Option<&Value>) -> 
             let msg = val_str(&v, &["msg", "message", "error_description", "error"]);
             return Err(format!(
                 "光鸭云盘接口错误：{}",
-                if msg.is_empty() { txt.chars().take(140).collect::<String>() } else { msg }
+                if msg.is_empty() {
+                    netdisk_http_error(st, &txt)
+                } else {
+                    netdisk_error_reason(st, json_error_code(&v), "", &msg, 0)
+                }
             ));
         }
         if v.is_null() {
-            return Err(format!("光鸭云盘接口返回异常：{}", txt.chars().take(120).collect::<String>()));
+            return Err(format!("光鸭云盘接口返回异常：{}", netdisk_http_error(st, &txt)));
         }
         return Ok(v);
     }
@@ -4741,7 +5792,7 @@ fn dav_request(
     match resp {
         Ok(r) => Ok((r.status(), r.into_string().unwrap_or_default())),
         Err(ureq::Error::Status(code, r)) => Ok((code, r.into_string().unwrap_or_default())),
-        Err(e) => Err(format!("网络错误：{}", e)),
+        Err(e) => Err(friendly_transport_error(&e.to_string())),
     }
 }
 
@@ -5516,10 +6567,9 @@ fn upload_err_text(p: Platform, what: &str, e: ureq::Error) -> String {
     match e {
         ureq::Error::Status(code, resp) => {
             let body = resp.into_string().unwrap_or_default();
-            let snippet: String = body.chars().take(160).collect();
-            format!("{}{}失败（HTTP {}）：{}", p.label(), what, code, snippet.trim())
+            format!("{}{}失败：{}", p.label(), what, netdisk_http_error(code, &body))
         }
-        ureq::Error::Transport(t) => format!("{}{}失败：{}", p.label(), what, t),
+        ureq::Error::Transport(t) => format!("{}{}失败：{}", p.label(), what, friendly_transport_error(&t.to_string())),
     }
 }
 
@@ -5572,8 +6622,15 @@ fn qk_up_req(agent: &ureq::Agent, p: Platform, path: &str, body: &Value) -> Resu
         hdr("Content-Type", "application/json;charset=UTF-8"),
         hdr("Cookie", &ck),
     ];
-    let (v, _) = http_json(agent, "POST", &url, &h, Some(&body.to_string()))?;
-    Ok(v)
+    // 上传接口在 4xx 时也会返回带业务码的 JSON（如 32003 空间不足），不能直接把 HTTP 错误抛给用户
+    let (st, txt) = http_raw_any(agent, "POST", &url, &h, Some(&body.to_string()))?;
+    serde_json::from_str::<Value>(&txt).map_err(|_| {
+        if st >= 400 {
+            format!("{}接口返回异常：{}", p.label(), netdisk_http_error(st, &txt))
+        } else {
+            format!("{}接口返回异常：服务返回内容无法解析，请稍后重试", p.label())
+        }
+    })
 }
 
 /// 夸克/UC 获取 OSS 分片上传 / 合并分片的临时签名
@@ -5609,8 +6666,6 @@ fn qk_upload(
     let mime = mime_of(name);
     let dir_id = if dir.is_empty() { "0" } else { dir };
     progress(0);
-    // 先算整文件 md5 / sha1，用于秒传
-    let (md5hex, sha1hex) = file_md5_sha1(path, canceled)?;
     let now = now_ms();
     let body = json!({
         "file_name": name,
@@ -5633,12 +6688,15 @@ fn qk_upload(
         return Ok(());
     }
     let task_id = val_str(&data, &["task_id"]);
-    // 秒传：提交整文件 md5 / sha1，命中则直接完成
-    if !md5hex.is_empty() && !task_id.is_empty() {
-        if let Ok(hv) = qk_up_req(agent, p, "/file/update/hash", &json!({"md5": md5hex, "sha1": sha1hex, "task_id": task_id})) {
-            if qk_ok(&hv) && hv.pointer("/data/finish").and_then(|x| x.as_bool()).unwrap_or(false) {
-                progress(size);
-                return Ok(());
+    // 秒传：预检通过后再算整文件 md5 / sha1，避免空间不足 / 无权限等预检失败时白算大文件哈希
+    if !task_id.is_empty() {
+        let (md5hex, sha1hex) = file_md5_sha1(path, canceled)?;
+        if !md5hex.is_empty() {
+            if let Ok(hv) = qk_up_req(agent, p, "/file/update/hash", &json!({"md5": md5hex, "sha1": sha1hex, "task_id": task_id})) {
+                if qk_ok(&hv) && hv.pointer("/data/finish").and_then(|x| x.as_bool()).unwrap_or(false) {
+                    progress(size);
+                    return Ok(());
+                }
             }
         }
     }
@@ -6283,6 +7341,9 @@ fn ct_upload(
     progress: &mut dyn FnMut(u64),
     canceled: &dyn Fn() -> bool,
 ) -> Result<(), String> {
+    if ct_web_auth(cred).is_some() {
+        return ct_web_upload(agent, cred, dir, path, name, progress, canceled);
+    }
     let sess = ct_session(cred);
     if sess.is_empty() {
         return Err("还没有填写城通网盘 session 凭证".into());
@@ -6488,7 +7549,7 @@ pub fn drive_upload(
         return Err(UPLOAD_CANCELED.into());
     }
     let agent = upload_agent();
-    match p {
+    let r = match p {
         Platform::Quark | Platform::Uc => qk_upload(&agent, p, dir, local, name, progress, canceled),
         Platform::Baidu => {
             let cookie = baidu_cookie_ready(&cookie);
@@ -6509,7 +7570,8 @@ pub fn drive_upload(
         Platform::Chengtong => ct_upload(&agent, &cookie, dir, local, name, progress, canceled),
         Platform::Guangya => gy_upload(&agent, &cookie, dir, local, name, progress, canceled),
         _ => Err(format!("{}暂不支持上传", p.label())),
-    }
+    };
+    map_drive_err(r)
 }
 
 // ----------------------------------------------------------------------------
@@ -6591,7 +7653,7 @@ pub fn drive_list(p: Platform, dir: &str) -> Result<Vec<Entry>, String> {
         return Err(format!("{} 还没有登录，请先在账号页网页登录", p.label()));
     }
     let cookie = if p == Platform::Baidu { baidu_cookie_ready(&cookie) } else { cookie };
-    match p {
+    map_drive_err(match p {
         Platform::Quark | Platform::Uc => qk_list(&agent, p, dir),
         Platform::Pan123 => p123_list(&agent, &p123_token(&cookie), dir),
         Platform::Baidu => baidu_list(&agent, &cookie, dir),
@@ -6605,7 +7667,7 @@ pub fn drive_list(p: Platform, dir: &str) -> Result<Vec<Entry>, String> {
         Platform::Guangya => gy_list(&agent, &cookie, dir),
         Platform::Webdav => dav_list(&agent, &cookie, dir),
         _ => Err(format!("{} 暂不支持进入网盘", p.label())),
-    }
+    })
 }
 
 /// 可按系统默认程序预览 / 观看的文件类型（按扩展名分类，返回类型名用于提示）
@@ -6674,7 +7736,7 @@ pub fn drive_download(p: Platform, e: &Entry) -> Result<DlSpec, String> {
         return Err(format!("{} 还没有登录，请先在账号页网页登录", p.label()));
     }
     let cookie = if p == Platform::Baidu { baidu_cookie_ready(&cookie) } else { cookie };
-    match p {
+    map_drive_err(match p {
         Platform::Quark | Platform::Uc => qk_dl(&agent, p, &e.id),
         Platform::Pan123 => p123_dl(&agent, &p123_token(&cookie), e),
         Platform::Baidu => baidu_dlink(&agent, &cookie, &e.token),
@@ -6688,7 +7750,7 @@ pub fn drive_download(p: Platform, e: &Entry) -> Result<DlSpec, String> {
         Platform::Guangya => gy_dl(&agent, &cookie, e),
         Platform::Webdav => dav_dl(&cookie, e),
         _ => Err(format!("{} 暂不支持下载", p.label())),
-    }
+    })
 }
 
 /// 移动网盘条目到另一个目录；`dest` 为空表示根目录
@@ -6702,7 +7764,7 @@ pub fn drive_move(p: Platform, entries: &[Entry], dest: &str) -> Result<(), Stri
         return Err(format!("{} 还没有登录，请先在账号页网页登录", p.label()));
     }
     let cookie = if p == Platform::Baidu { baidu_cookie_ready(&cookie) } else { cookie };
-    match p {
+    map_drive_err(match p {
         Platform::Baidu => baidu_move(&agent, &cookie, entries, dest),
         Platform::Quark | Platform::Uc => qk_move(&agent, p, entries, dest),
         Platform::Aliyun => ali_move(&agent, &cookie, entries, dest),
@@ -6711,7 +7773,7 @@ pub fn drive_move(p: Platform, entries: &[Entry], dest: &str) -> Result<(), Stri
         Platform::Guangya => gy_move(&agent, &cookie, entries, dest),
         Platform::Webdav => dav_move(&agent, &cookie, entries, dest),
         _ => Err(format!("{} 暂未接入移动，可先在网页端操作", p.label())),
-    }
+    })
 }
 
 /// 为自己的网盘条目创建分享链接（默认有效期 `period_days` 天）
@@ -6725,11 +7787,11 @@ pub fn drive_share(p: Platform, entries: &[Entry], period_days: u32) -> Result<S
         return Err(format!("{} 还没有登录，请先在账号页网页登录", p.label()));
     }
     let cookie = if p == Platform::Baidu { baidu_cookie_ready(&cookie) } else { cookie };
-    match p {
+    map_drive_err(match p {
         Platform::Baidu => baidu_create_share(&agent, &cookie, entries, period_days),
         Platform::Quark | Platform::Uc => qk_create_share(&agent, p, entries, period_days),
         _ => Err(format!("{} 暂未接入创建分享，可先在网页端分享", p.label())),
-    }
+    })
 }
 
 pub fn drive_mkdir(p: Platform, parent: &str, name: &str) -> Result<(), String> {
@@ -6742,7 +7804,7 @@ pub fn drive_mkdir(p: Platform, parent: &str, name: &str) -> Result<(), String> 
         return Err(format!("{} 还没有登录，请先在账号页网页登录", p.label()));
     }
     let cookie = if p == Platform::Baidu { baidu_cookie_ready(&cookie) } else { cookie };
-    match p {
+    map_drive_err(match p {
         Platform::Quark | Platform::Uc => qk_mkdir(&agent, p, parent, name.trim()),
         Platform::Pan123 => p123_mkdir(&agent, &p123_token(&cookie), parent, name.trim()),
         Platform::Baidu => baidu_mkdir(&agent, &cookie, parent, name.trim()),
@@ -6756,7 +7818,7 @@ pub fn drive_mkdir(p: Platform, parent: &str, name: &str) -> Result<(), String> 
         Platform::Guangya => gy_mkdir(&agent, &cookie, parent, name.trim()),
         Platform::Webdav => dav_mkdir(&agent, &cookie, parent, name.trim()),
         _ => Err(format!("{} 暂不支持新建文件夹", p.label())),
-    }
+    })
 }
 
 pub fn drive_rename(p: Platform, e: &Entry, new_name: &str) -> Result<(), String> {
@@ -6769,7 +7831,7 @@ pub fn drive_rename(p: Platform, e: &Entry, new_name: &str) -> Result<(), String
         return Err(format!("{} 还没有登录，请先在账号页网页登录", p.label()));
     }
     let cookie = if p == Platform::Baidu { baidu_cookie_ready(&cookie) } else { cookie };
-    match p {
+    map_drive_err(match p {
         Platform::Quark | Platform::Uc => qk_rename(&agent, p, e, new_name.trim()),
         Platform::Pan123 => p123_rename(&agent, &p123_token(&cookie), e, new_name.trim()),
         Platform::Baidu => baidu_rename(&agent, &cookie, e, new_name.trim()),
@@ -6783,7 +7845,7 @@ pub fn drive_rename(p: Platform, e: &Entry, new_name: &str) -> Result<(), String
         Platform::Guangya => gy_rename(&agent, &cookie, e, new_name.trim()),
         Platform::Webdav => dav_rename(&agent, &cookie, e, new_name.trim()),
         _ => Err(format!("{} 暂不支持重命名", p.label())),
-    }
+    })
 }
 
 pub fn drive_delete(p: Platform, e: &Entry) -> Result<(), String> {
@@ -6793,7 +7855,7 @@ pub fn drive_delete(p: Platform, e: &Entry) -> Result<(), String> {
         return Err(format!("{} 还没有登录，请先在账号页网页登录", p.label()));
     }
     let cookie = if p == Platform::Baidu { baidu_cookie_ready(&cookie) } else { cookie };
-    match p {
+    map_drive_err(match p {
         Platform::Quark | Platform::Uc => qk_delete(&agent, p, e),
         Platform::Pan123 => p123_delete(&agent, &p123_token(&cookie), e),
         Platform::Baidu => baidu_delete(&agent, &cookie, e),
@@ -6807,14 +7869,14 @@ pub fn drive_delete(p: Platform, e: &Entry) -> Result<(), String> {
         Platform::Guangya => gy_delete(&agent, &cookie, e),
         Platform::Webdav => dav_delete(&agent, &cookie, e),
         _ => Err(format!("{} 暂不支持删除", p.label())),
-    }
+    })
 }
 
 /// 解析分享链接
 pub fn share_parse(p: Platform, text: &str) -> Result<(ShareCtx, Vec<Entry>), String> {
     let parsed = yunx::detect(text);
     let agent = yunx::browser_agent();
-    match p {
+    map_drive_err(match p {
         Platform::Quark | Platform::Uc => qk_share_parse(&agent, p, text, &parsed),
         Platform::Pan123 => p123_share_parse(&agent, &parsed),
         Platform::Baidu => baidu_share_parse(&agent, &parsed),
@@ -6827,13 +7889,13 @@ pub fn share_parse(p: Platform, text: &str) -> Result<(ShareCtx, Vec<Entry>), St
         Platform::Tianyi => ty_share_parse(&agent, &parsed),
         Platform::Chengtong => ct_share_parse(&agent, &parsed),
         other => Err(format!("{} 分享解析暂未接入（WebDAV 无公开分享链接）", other.label())),
-    }
+    })
 }
 
 /// 浏览分享子目录（可更新 ctx 里的 uk/share_id 等信息）
 pub fn share_list(ctx: &mut ShareCtx, dir: &str) -> Result<Vec<Entry>, String> {
     let agent = yunx::browser_agent();
-    match ctx.platform {
+    map_drive_err(match ctx.platform {
         Platform::Quark | Platform::Uc => qk_share_list(&agent, ctx, dir),
         Platform::Pan123 => p123_share_list(&agent, ctx, dir),
         Platform::Baidu => baidu_share_list(&agent, ctx, dir),
@@ -6849,13 +7911,13 @@ pub fn share_list(ctx: &mut ShareCtx, dir: &str) -> Result<Vec<Entry>, String> {
         Platform::Tianyi => ty_share_list(&agent, ctx, dir),
         Platform::Chengtong => ct_share_list(&agent, ctx, dir),
         other => Err(format!("{} 分享目录浏览暂未接入", other.label())),
-    }
+    })
 }
 
 /// 取分享内文件的下载直链
 pub fn share_download(ctx: &ShareCtx, e: &Entry) -> Result<DlSpec, String> {
     let agent = yunx::browser_agent();
-    match ctx.platform {
+    map_drive_err(match ctx.platform {
         Platform::Quark | Platform::Uc => qk_share_dl(&agent, ctx, e),
         Platform::Pan123 => p123_share_dl(&agent, ctx, e),
         Platform::Baidu => baidu_share_dl(&agent, ctx, e),
@@ -6868,7 +7930,7 @@ pub fn share_download(ctx: &ShareCtx, e: &Entry) -> Result<DlSpec, String> {
         Platform::Tianyi => ty_share_dl(&agent, ctx, e),
         Platform::Chengtong => ct_share_dl(&agent, ctx, e),
         other => Err(format!("{} 分享下载暂未接入", other.label())),
-    }
+    })
 }
 
 /// 转存分享条目到自己网盘（`to_dir` 为空表示根目录）
@@ -6877,7 +7939,7 @@ pub fn share_save(ctx: &ShareCtx, entries: &[Entry], to_dir: &str) -> Result<(),
         return Err("请先选择要转存的条目".into());
     }
     let agent = yunx::browser_agent();
-    match ctx.platform {
+    map_drive_err(match ctx.platform {
         Platform::Quark | Platform::Uc => qk_share_save(&agent, ctx, entries, to_dir),
         Platform::Pan123 => p123_share_save(&agent, ctx, entries, to_dir),
         Platform::Baidu => baidu_share_save(&agent, ctx, entries, to_dir),
@@ -6885,7 +7947,7 @@ pub fn share_save(ctx: &ShareCtx, entries: &[Entry], to_dir: &str) -> Result<(),
         Platform::Xunlei => xl_share_save(&agent, ctx, entries, to_dir),
         Platform::Aliyun => ali_share_save(ctx, entries, to_dir),
         other => Err(format!("{} 转存暂未接入", other.label())),
-    }
+    })
 }
 
 
@@ -7010,14 +8072,14 @@ fn c139_share_post(agent: &ureq::Agent, path: &str, payload: &Value, cookie: &st
     ];
     let (st, txt) = http_raw_any(agent, "POST", &format!("{}{}", C139_SHARE_BASE, path), &h, Some(&body))?;
     if st != 200 {
-        return Err(format!("移动云盘分享请求失败（HTTP {}）：{}", st, txt.chars().take(120).collect::<String>()));
+        return Err(format!("移动云盘分享请求失败：{}", netdisk_http_error(st, &txt)));
     }
     let plain = yun139_share_decrypt(&txt)?;
     if plain.starts_with(&[0x1f, 0x8b]) {
         return Err("移动云盘分享响应为压缩格式，暂无法解压".into());
     }
     let v: Value = serde_json::from_slice(&plain)
-        .map_err(|_| format!("移动云盘分享响应异常：{}", String::from_utf8_lossy(&plain).chars().take(120).collect::<String>()))?;
+        .map_err(|_| "移动云盘分享响应异常：服务返回内容无法解析，请稍后重试".to_string())?;
     let code = val_str(&v, &["code"]);
     let ok = v.get("success").and_then(|x| x.as_bool()).unwrap_or(true);
     if !ok || (!code.is_empty() && code != "0000" && code != "0" && code != "200") {
@@ -7485,12 +8547,18 @@ fn gy_share_post(agent: &ureq::Agent, path: &str, body: &Value) -> Result<Value,
 }
 
 fn gy_share_id(url: &str) -> String {
-    if let Ok(re) = regex::Regex::new(r"(?i)[?&](?:shareId|share_id)=([A-Za-z0-9_-]+)") {
-        if let Some(c) = re.captures(url) {
-            return c[1].to_string();
+    // 严格按原版：只认 /s/<shareId> 或明确的 shareId 查询参数，不再拿路径末尾字符兜底
+    for pat in [
+        r"(?i)guangyapan\.com/s/([A-Za-z0-9_-]+)",
+        r"(?i)[?&](?:shareId|share_id)=([A-Za-z0-9_-]+)",
+    ] {
+        if let Ok(re) = regex::Regex::new(pat) {
+            if let Some(c) = re.captures(url) {
+                return c[1].to_string();
+            }
         }
     }
-    last_path_seg(url)
+    String::new()
 }
 
 fn gy_share_parse(agent: &ureq::Agent, parsed: &yunx::Parsed) -> Result<(ShareCtx, Vec<Entry>), String> {
@@ -7597,18 +8665,18 @@ fn gy_share_dl(agent: &ureq::Agent, ctx: &ShareCtx, e: &Entry) -> Result<DlSpec,
 
 // -------------------------- 天翼云盘分享 --------------------------
 fn ty_share_id(url: &str) -> String {
-    if let Some(x) = url.split("/t/").nth(1) {
-        let seg = x.split(&['?', '#', '/'][..]).next().unwrap_or("");
-        if !seg.is_empty() {
-            return seg.to_string();
+    // 严格匹配 /t/<id> 或明确的 code/shareId/share_id 查询参数，不再拿路径末尾字符兜底
+    for pat in [
+        r"(?i)cloud\.189\.cn/t/([A-Za-z0-9_-]+)",
+        r"(?i)[?&](?:code|shareId|share_id)=([A-Za-z0-9_-]+)",
+    ] {
+        if let Ok(re) = regex::Regex::new(pat) {
+            if let Some(c) = re.captures(url) {
+                return c[1].to_string();
+            }
         }
     }
-    if let Ok(re) = regex::Regex::new(r"(?i)[?&](?:code|shareId|share_id)=([A-Za-z0-9_-]+)") {
-        if let Some(c) = re.captures(url) {
-            return c[1].to_string();
-        }
-    }
-    last_path_seg(url)
+    String::new()
 }
 
 fn ty_share_api(agent: &ureq::Agent, url: &str, ctx_url: &str, cookie: &str) -> Result<Value, String> {
@@ -7872,7 +8940,7 @@ fn http_any(
     let r = match resp {
         Ok(r) => r,
         Err(ureq::Error::Status(_, r)) => r,
-        Err(e) => return Err(format!("网络错误：{}", e)),
+        Err(e) => return Err(friendly_transport_error(&e.to_string())),
     };
     let status = r.status();
     let cookies: Vec<String> = r.all("set-cookie").iter().map(|s| s.to_string()).collect();
@@ -8548,7 +9616,7 @@ pub fn account_info(p: Platform, cred: &str) -> AccountInfo {
         };
     }
     let agent = yunx::browser_agent();
-    match p {
+    let info = match p {
         Platform::Quark | Platform::Uc => qk_account_info(&agent, p, cred),
         Platform::Pan123 => p123_account_info(&agent, cred),
         Platform::Baidu => baidu_account_info(&agent, cred),
@@ -8562,7 +9630,8 @@ pub fn account_info(p: Platform, cred: &str) -> AccountInfo {
         Platform::Guangya => gy_account_info(&agent, cred),
         Platform::Webdav => dav_account_info(&agent, cred),
         _ => AccountInfo { valid: None, err: "该平台暂不支持在线校验".into(), ..Default::default() },
-    }
+    };
+    AccountInfo { err: beautify_drive_error(info.err.clone()), ..info }
 }
 
 /// 该平台是否支持「账号密码登录」
@@ -8572,16 +9641,22 @@ pub fn supports_password_login(p: Platform) -> bool {
 
 /// 账号密码登录，成功返回可直接保存的凭证（123: authorToken；蓝奏云: Cookie 整行；城通: session token）
 pub fn login_password(p: Platform, account: &str, password: &str) -> Result<String, String> {
-    match p {
+    map_drive_err(match p {
         Platform::Pan123 => p123_password_login(account, password),
         Platform::Lanzou => lz_password_login(account, password),
         Platform::Chengtong => ct_password_login(account, password),
         Platform::Webdav => Err("WebDAV 请填写服务器地址、用户名和密码".into()),
         _ => Err(format!("{} 暂不支持账号密码登录，请使用手动凭证或网页登录", p.label())),
-    }
+    })
 }
 
-/// 城通网盘开放接口邮箱密码登录：成功后返回 session token（约 3 天有效）
+/// 城通网盘账号密码登录。
+///
+/// 2027-01 起旧 `rest.ctfile.com/v1/user/auth/login` 已返回 410「请升级客户端」；改为按官网新版流程：
+/// 1. 解 `/public/captcha/altcha?act=login` 的 Altcha PBKDF2 工作量证明（网页登录页同款）；
+/// 2. `POST api.ctfile.com/public/login/login`（JSON + altcha_token），从 Set-Cookie 取会话 Cookie；
+/// 3. 用网页会话 Cookie 调 `/home/user/auth/exchange-token` 换 v4 访问令牌，直接保存为网页端凭据（kind=ctweb）；
+/// 4. 后续云盘操作走官方 `/home/file/...` 网页接口，不再调用仅限会员的开放接口密钥创建接口。
 fn ct_password_login(account: &str, password: &str) -> Result<String, String> {
     let email = account.trim();
     if email.is_empty() || password.is_empty() {
@@ -8590,38 +9665,217 @@ fn ct_password_login(account: &str, password: &str) -> Result<String, String> {
     if !email.contains('@') || email.len() > 254 || password.len() > 128 {
         return Err("城通网盘账号密码登录仅支持注册邮箱（请输入完整邮箱地址）".into());
     }
-    let ag = ureq::AgentBuilder::new().timeout(Duration::from_secs(20)).build();
-    let body = json!({
+    let ag = ureq::AgentBuilder::new().timeout(Duration::from_secs(25)).build();
+    let altcha = ct_altcha_login_token(&ag)?;
+
+    // 1) 新版登录：成功时返回 Set-Cookie（ctfile_session 等）
+    let login_url = "https://api.ctfile.com/public/login/login";
+    let login_body = json!({
         "email": email,
         "password": password,
-    });
-    let url = "https://rest.ctfile.com/v1/user/auth/login";
-    let headers = [
+        "ref": "/",
+        "country": "CN",
+        "altcha_token": altcha,
+    })
+    .to_string();
+    let web_headers = [
         ("User-Agent".to_string(), UA_WIN.to_string()),
         ("Content-Type".to_string(), "application/json".to_string()),
         ("Accept".to_string(), "application/json".to_string()),
         ("Origin".to_string(), "https://www.ctfile.com".to_string()),
         ("Referer".to_string(), "https://www.ctfile.com/".to_string()),
     ];
-    let body_s = body.to_string();
-    let (status, txt) = http_raw_any(&ag, "POST", url, &headers, Some(&body_s))?;
+    let (status, txt, set_cookies) = ct_post_capture(&ag, login_url, &web_headers, &login_body)?;
     let v: Value = serde_json::from_str(&txt).unwrap_or(Value::Null);
     let code = ct_code(&v);
-    let token = val_str(&v, &["token", "session"]);
-    if status == 200 && code == 200 && !token.is_empty() && token.len() <= 2048 && !token.contains(['\r', '\n', '\0']) {
-        return Ok(token.trim().to_string());
-    }
+    let err_code = val_str(&v, &["error_code"]);
     let msg = val_str(&v, &["message", "msg", "error"]);
-    let low = msg.to_lowercase();
-    Err(if low.contains("密码") || low.contains("password") || low.contains("邮箱") || low.contains("email") || low.contains("账号") {
-        "城通网盘登录失败，请检查注册邮箱和密码".to_string()
-    } else if status == 429 || code == 429 || low.contains("频繁") {
-        "城通网盘登录请求过于频繁，请稍后重试".to_string()
-    } else if !msg.is_empty() {
-        format!("城通网盘登录失败：{}", msg.chars().take(80).collect::<String>())
-    } else {
-        format!("城通网盘登录失败（HTTP {}，code={}）", status, code)
-    })
+    let low = format!("{} {} {}", err_code, msg, txt).to_lowercase();
+    if status != 200 || !(code == 200 || code == 0) {
+        return Err(if low.contains("login_password_wrong") || low.contains("密码") || low.contains("password") || low.contains("邮箱") || low.contains("email") || low.contains("账号") {
+            "城通网盘登录失败，请检查注册邮箱和密码".to_string()
+        } else if low.contains("captcha") || low.contains("人机验证") {
+            "城通网盘人机验证失败，请重试".to_string()
+        } else if low.contains("qrscan") || low.contains("扫码") {
+            "该城通网盘账号已开启扫码登录保护，请使用城通网盘 App 扫码登录".to_string()
+        } else if low.contains("锁定") || low.contains("locked") || low.contains("失败次数") || low.contains("failed_attempts") {
+            "城通网盘登录失败次数过多，账号已暂时锁定，请稍后重试".to_string()
+        } else if status == 429 || code == 429 || low.contains("频繁") || low.contains("rate") {
+            "城通网盘登录请求过于频繁，请稍后重试".to_string()
+        } else if !msg.is_empty() {
+            format!("城通网盘登录失败：{}", netdisk_error_reason(status, Some(code), &err_code, &msg, 0))
+        } else {
+            format!("城通网盘登录失败（HTTP {}，code={}）", status, code)
+        });
+    }
+
+    // 收集服务端下发的 Cookie（同名取最后一个，避免旧值覆盖新值）
+    let mut cookies: Vec<(String, String)> = Vec::new();
+    for sc in &set_cookies {
+        let pair = sc.split(';').next().unwrap_or("").trim();
+        if let Some((k, val)) = pair.split_once('=') {
+            let k = k.trim();
+            let val = val.trim();
+            if k.is_empty() || val.is_empty() || k.contains(['\r', '\n']) || val.contains(['\r', '\n']) {
+                continue;
+            }
+            if let Some(slot) = cookies.iter_mut().find(|(n, _)| n == k) {
+                slot.1 = val.to_string();
+            } else {
+                cookies.push((k.to_string(), val.to_string()));
+            }
+        }
+    }
+    if !cookies.iter().any(|(k, _)| k == "ctfile_session") {
+        return Err("城通网盘登录成功但未返回会话 Cookie，请稍后重试".into());
+    }
+    let cookie_header = cookies.iter().map(|(k, val)| format!("{}={}", k, val)).collect::<Vec<_>>().join("; ");
+
+    // 2) 网页会话 Cookie 换 v4 访问令牌
+    let v4_headers = [
+        ("User-Agent".to_string(), UA_WIN.to_string()),
+        ("Content-Type".to_string(), "application/json".to_string()),
+        ("Accept".to_string(), "application/json".to_string()),
+        ("Origin".to_string(), "https://my.ctfile.com".to_string()),
+        ("Referer".to_string(), "https://my.ctfile.com/".to_string()),
+        ("Cookie".to_string(), cookie_header.clone()),
+    ];
+    let exchange_url = "https://api.ctfile.com/home/user/auth/exchange-token";
+    let (status2, txt2, _) = ct_post_capture(&ag, exchange_url, &v4_headers, "{}")?;
+    let v2: Value = serde_json::from_str(&txt2).unwrap_or(Value::Null);
+    let code2 = ct_code(&v2);
+    let data2 = v2.get("data").cloned().unwrap_or(Value::Null);
+    let bearer = val_str(&data2, &["token", "access_token"]).trim().trim_start_matches("Bearer ").trim().to_string();
+    if status2 != 200 || !(code2 == 200 || code2 == 0) || bearer.is_empty() {
+        let m2 = val_str(&v2, &["message", "msg", "error"]);
+        return Err(if m2.is_empty() {
+            format!("城通网盘登录会话换取失败（HTTP {}，code={}）", status2, code2)
+        } else {
+            format!("城通网盘登录会话换取失败：{}", m2.chars().take(80).collect::<String>())
+        });
+    }
+
+    // 3) 直接保存网页端 v4 访问令牌（不调用仅限会员的 /home/user/openapi/create）
+    let refresh = {
+        let rt = val_str(&data2, &["refresh_token"]);
+        if rt.is_empty() { val_str(&v2, &["refresh_token"]) } else { rt }
+    };
+    let expires_in = data2
+        .get("expires_in")
+        .or_else(|| v2.get("expires_in"))
+        .map(|x| x.as_u64().or_else(|| x.as_str().and_then(|s| s.parse().ok())).unwrap_or(0))
+        .unwrap_or(0);
+    let auth = CtWebAuth {
+        token: bearer,
+        refresh: refresh.trim().to_string(),
+        expires_ms: if expires_in > 0 { now_ms() + expires_in * 1000 } else { 0 },
+    };
+    Ok(ct_web_cred(&auth))
+}
+
+/// 带响应头（Set-Cookie）保留的 POST；HTTP 4xx/5xx 也返回状态码、响应体与响应头。
+fn ct_post_capture(
+    agent: &ureq::Agent,
+    url: &str,
+    headers: &[(String, String)],
+    body: &str,
+) -> Result<(u16, String, Vec<String>), String> {
+    let mut req = agent.post(url);
+    for (k, v) in headers {
+        if !k.is_empty() && !v.is_empty() {
+            req = req.set(k, v);
+        }
+    }
+    let resp = match req.send_string(body) {
+        Ok(r) => r,
+        Err(ureq::Error::Status(_, r)) => r,
+        Err(e) => return Err(format!("城通网盘请求失败：{}", e)),
+    };
+    let status = resp.status();
+    let set_cookies: Vec<String> = resp.all("set-cookie").into_iter().map(|s| s.to_string()).collect();
+    let txt = resp.into_string().map_err(|e| format!("城通网盘响应读取失败：{}", e))?;
+    Ok((status, txt, set_cookies))
+}
+
+fn ct_hex_bytes(s: &str) -> Option<Vec<u8>> {
+    let s = s.trim();
+    if s.len() % 2 != 0 || s.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(s.len() / 2);
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let hi = (b[i] as char).to_digit(16)?;
+        let lo = (b[i + 1] as char).to_digit(16)?;
+        out.push(((hi << 4) | lo) as u8);
+        i += 2;
+    }
+    Some(out)
+}
+
+/// 求解城通网页登录的 Altcha 挑战（PBKDF2/SHA-256 PoW），返回可直接提交的 altcha_token。
+fn ct_altcha_login_token(agent: &ureq::Agent) -> Result<String, String> {
+    use std::num::NonZeroU32;
+    let url = "https://api.ctfile.com/public/captcha/altcha?act=login";
+    let headers = [
+        ("User-Agent".to_string(), UA_WIN.to_string()),
+        ("Accept".to_string(), "application/json".to_string()),
+        ("Origin".to_string(), "https://www.ctfile.com".to_string()),
+        ("Referer".to_string(), "https://www.ctfile.com/".to_string()),
+    ];
+    let (status, txt) = http_raw_any(agent, "GET", url, &headers, None)?;
+    if status != 200 {
+        return Err(format!("城通网盘人机验证加载失败（HTTP {}）", status));
+    }
+    let v: Value = serde_json::from_str(&txt).map_err(|_| "城通网盘人机验证响应解析失败".to_string())?;
+    let p = v.get("parameters").filter(|x| x.is_object()).ok_or_else(|| "城通网盘人机验证挑战缺失".to_string())?;
+    let signature = val_str(&v, &["signature"]);
+    let algorithm = val_str(p, &["algorithm"]);
+    if signature.is_empty() || !algorithm.eq_ignore_ascii_case("PBKDF2/SHA-256") {
+        return Err(format!("城通网盘人机验证算法不受支持（{}）", if algorithm.is_empty() { "空" } else { &algorithm }));
+    }
+    let cost = p.get("cost").and_then(|x| x.as_u64()).unwrap_or(1200);
+    let key_len = p.get("keyLength").and_then(|x| x.as_u64()).unwrap_or(32) as usize;
+    if !(1..=1_000_000).contains(&cost) || !(16..=64).contains(&key_len) {
+        return Err("城通网盘人机验证参数异常".into());
+    }
+    let nonce = ct_hex_bytes(&val_str(p, &["nonce"])).ok_or_else(|| "城通网盘人机验证 nonce 无效".to_string())?;
+    let salt = ct_hex_bytes(&val_str(p, &["salt"])).ok_or_else(|| "城通网盘人机验证 salt 无效".to_string())?;
+    let prefix_hex = val_str(p, &["keyPrefix"]).to_lowercase();
+    let prefix = ct_hex_bytes(&prefix_hex).ok_or_else(|| "城通网盘人机验证 keyPrefix 无效".to_string())?;
+    if prefix.is_empty() || prefix.len() > key_len {
+        return Err("城通网盘人机验证目标前缀无效".into());
+    }
+    let iterations = NonZeroU32::new(cost as u32).ok_or_else(|| "城通网盘人机验证 cost 无效".to_string())?;
+    let mut out = vec![0u8; key_len];
+    let mut counter: u32 = 0;
+    let mut password = Vec::with_capacity(nonce.len() + 4);
+    loop {
+        password.clear();
+        password.extend_from_slice(&nonce);
+        password.extend_from_slice(&counter.to_be_bytes());
+        ring::pbkdf2::derive(ring::pbkdf2::PBKDF2_HMAC_SHA256, iterations, &salt, &password, &mut out);
+        if out[..prefix.len()].eq_ignore_ascii_case(&prefix) {
+            break;
+        }
+        counter = counter.wrapping_add(1);
+        if counter > 20_000_000 {
+            return Err("城通网盘人机验证求解超时，请重试".into());
+        }
+    }
+    let payload = json!({
+        "challenge": {
+            "parameters": p,
+            "signature": signature,
+        },
+        "solution": {
+            "counter": counter,
+            "derivedKey": hex_of(&out),
+            "time": 0,
+        }
+    });
+    Ok(b64_encode(payload.to_string().as_bytes()))
 }
 
 /// 123 云盘设备标识（`loginuuid` 头，32 位十六进制；持久化，跨启动不变）
@@ -8895,6 +10149,55 @@ mod tests {
     }
 
     #[test]
+    fn qk_capacity_error_is_friendly() {
+        let v: Value = serde_json::from_str(
+            r#"{"status":400,"code":32003,"message":"capacity limit[0]","req_id":"3519x8-2c1a4bb29f32d5","timestamp":"1798881059","metadata":{"missing_capacity":"1885110331"}}"#,
+        )
+        .unwrap();
+        let m = qk_msg(&v);
+        assert!(m.contains("空间不足"), "{}", m);
+        assert!(m.contains("1.76 GB"), "{}", m);
+        assert!(m.contains("清理网盘"), "{}", m);
+    }
+
+    #[test]
+    fn beautify_drive_error_cases() {
+        // 平台前缀 + 原始 JSON，且被截断
+        let e = r#"夸克网盘上传失败（HTTP 400）：{"status":400,"code":32003,"message":"capacity limit[0]","metadata":{"missing_capacity":"1885110331"}}"#;
+        let b = beautify_drive_error(e.into());
+        assert!(b.contains("空间不足") && b.contains("1.76 GB"), "{}", b);
+        assert!(!b.contains("{"), "{}", b);
+
+        // 纯 HTML 错误页不暴露源码
+        let h = netdisk_http_error(502, "<html><body><h1>502 Bad Gateway</h1><a href=x>nginx</a></body></html>");
+        assert!(!h.contains("<") && !h.contains("nginx"), "{}", h);
+        assert!(h.contains("服务器") || h.contains("稍后"), "{}", h);
+
+        // 常见状态分类
+        let unauth = netdisk_http_error(401, r#"{"code":401,"message":"unauthorized"}"#);
+        assert!(unauth.contains("登录"), "{}", unauth);
+        let limited = netdisk_http_error(429, "too many requests");
+        assert!(limited.contains("频繁") || limited.contains("稍后"), "{}", limited);
+        let notfound = netdisk_http_error(404, "not found");
+        assert!(notfound.contains("不存在") || notfound.contains("未找到"), "{}", notfound);
+
+        // 传输错误可读化，已可读文案保持原样
+        let t = friendly_transport_error("https://x: Connection timed out");
+        assert!(t.contains("超时"), "{}", t);
+        assert_eq!(beautify_drive_error("空间不足，请清理网盘后重试".into()), "空间不足，请清理网盘后重试");
+
+        // 截断 JSON 也能提取错误码
+        let trunc = r#"{"status":400,"code":31001,"message":"token expired"#;
+        let bt = beautify_drive_error(trunc.into());
+        assert!(bt.contains("登录"), "{}", bt);
+
+        // 会员限制提示可读化，不直接拼接原始字段
+        let vip = netdisk_error_reason(400, Some(400), "", "开放接口仅限会员使用，请先开通会员", 0);
+        assert!(vip.contains("会员") && vip.contains("开通"), "{}", vip);
+        assert!(!vip.contains("服务返回"), "{}", vip);
+    }
+
+    #[test]
     fn qk_cookie_refresh_helpers() {
         let raw = "__pus=p1; __puus=old; b-user-id=u1";
         let base = cookie_strip(raw, "__puus");
@@ -9031,7 +10334,15 @@ mod tests {
         assert_eq!(ct_plain_id("f456"), "456");
         assert_eq!(ct_plain_id(""), "0");
         assert_eq!(ct_plain_id("456"), "456");
+        let web = r#"{"kind":"ctweb","token":"Bearer eyJhbGciOiJIUzI1NiJ9.abc.def","refresh_token":"rt-1234567890","expires_ms":1893456000000}"#;
+        let a = ct_web_auth(web).expect("ctweb credential");
+        assert_eq!(a.token, "eyJhbGciOiJIUzI1NiJ9.abc.def");
+        assert_eq!(a.refresh, "rt-1234567890");
+        assert_eq!(a.expires_ms, 1893456000000);
+        // 网页端凭据不能再被当成开放接口 session 发给 rest.ctfile.com
+        assert_eq!(ct_session(web), "");
         assert!(supports_password_login(Platform::Chengtong));
+        assert!(crate::weblogin::spec_for("chengtong").is_some());
     }
 
     #[test]

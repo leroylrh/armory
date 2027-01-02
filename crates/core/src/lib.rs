@@ -9,8 +9,10 @@
 //! - [`sync`]：加密备份 / 同步导出
 
 pub mod android_apps;
+pub mod dash;
 pub mod download;
 pub mod drive;
+pub mod elastic;
 pub mod komi;
 pub mod model;
 pub mod sync;

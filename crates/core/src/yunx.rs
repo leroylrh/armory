@@ -5,10 +5,9 @@
 use crate::download::{self, DlProgress};
 use crate::util::{fmt_bytes, fmt_speed};
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File, OpenOptions};
-use std::io::Read;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -79,7 +78,102 @@ fn host_of(url: &str) -> String {
     rest.split('/').next().unwrap_or("").to_lowercase()
 }
 
-/// 从粘贴文本中识别链接与提取码
+/// 按 YunX 原版 ShareLinkParser 的正则取第一个捕获组（忽略大小写）
+fn cap_ci(pattern: &str, text: &str) -> Option<String> {
+    regex::Regex::new(&format!("(?i){}", pattern))
+        .ok()
+        .and_then(|re| re.captures(text))
+        .and_then(|c| c.get(1).map(|m| m.as_str().to_string()))
+}
+
+/// 原版 ShareLinkParser 的 pwd 参数：`?pwd=xxxx`（大小写敏感）
+fn pwd_in_url(url: &str) -> String {
+    regex::Regex::new(r"[?&]pwd=([A-Za-z0-9]+)")
+        .ok()
+        .and_then(|re| re.captures(url))
+        .map(|c| c[1].to_string())
+        .unwrap_or_default()
+}
+
+/// 原版 ShareLinkParser 的正文提取码：`提取码：xxxx` / `访问码：xxxx` / `密码：xxxx`
+fn pwd_in_text(text: &str) -> String {
+    regex::Regex::new(r"(?:提取码|访问码|密码)[：:]\s*([A-Za-z0-9]{4,8})")
+        .ok()
+        .and_then(|re| re.captures(text))
+        .map(|c| c[1].to_string())
+        .unwrap_or_default()
+}
+
+fn pwd_url_or_text(url: &str, text: &str) -> String {
+    let p = pwd_in_url(url);
+    if p.is_empty() { pwd_in_text(text) } else { p }
+}
+
+/// 是否属于网盘分享域名（这些域名下的链接必须匹配原版严格正则，匹配失败即「无法识别分享链接」）
+fn is_netdisk_host(host: &str) -> bool {
+    [
+        "quark.cn",
+        "uc.cn",
+        "lanzou",
+        "lanzn",
+        "ilanzou",
+        "baidu.com",
+        "115.com",
+        "115cdn.com",
+        "115rc.com",
+        "123pan",
+        "123865",
+        "123684",
+        "123912",
+        "139.com",
+        "xunlei.com",
+        "guangyapan",
+        "gy.cn",
+        "alipan.com",
+        "aliyundrive.com",
+        "189.cn",
+        "ctfile",
+        "ctcontents.com",
+    ]
+    .iter()
+    .any(|d| host.contains(d))
+}
+
+/// 路径是否像网盘分享页（未知域名下也不当作直链去截最后一段）
+fn looks_like_share_path(url: &str) -> bool {
+    let clean = url.split(&['?', '#'][..]).next().unwrap_or(url);
+    let path = clean.split("://").nth(1).and_then(|r| r.find('/').map(|i| &r[i..])).unwrap_or("");
+    let lower = path.to_lowercase();
+    lower.contains("/s/")
+        || lower.contains("/share/")
+        || lower.contains("/shareweb")
+        || lower.contains("/share?")
+        || lower.starts_with("/t/")
+        || lower.starts_with("/fs/")
+}
+
+/// 是否像一个真正的直链文件地址（路径最后一段带扩展名，或查询串里有文件名/下载参数）
+fn looks_like_direct_file(url: &str) -> bool {
+    let clean = url.split(&['?', '#'][..]).next().unwrap_or(url);
+    let seg = clean.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+    if let Some((_, ext)) = seg.rsplit_once('.') {
+        if !ext.is_empty()
+            && ext.len() <= 12
+            && ext.chars().all(|c| c.is_ascii_alphanumeric())
+            && seg.len() > ext.len() + 1
+        {
+            return true;
+        }
+    }
+    regex::Regex::new(r"(?i)[?&](?:filename|file_name|name|file|fn|download|response-content-disposition)=")
+        .map(|re| re.is_match(url))
+        .unwrap_or(false)
+}
+
+/// 从粘贴文本中识别链接与提取码。
+/// 网盘分享链接的识别规则移植自 YunX 原版 `ShareLinkParser.parse`：
+/// 只有匹配到对应网盘域名 + 路径正则时才认作该平台；识别不了返回 `Platform::Unknown`，
+/// 不再把最后一段路径字符强行当分享 ID / 文件名。
 pub fn detect(text: &str) -> Parsed {
     let t = text.trim();
     let magnet_re = regex::Regex::new(r#"(?i)magnet:\?[^\s"'<>]+"#).unwrap();
@@ -91,60 +185,182 @@ pub fn detect(text: &str) -> Parsed {
             pwd_id: String::new(),
         };
     }
-    let url_re = regex::Regex::new(r#"https?://[^\s""'<>，。；、）\)\]]+"#).unwrap();
+    let url_re = regex::Regex::new(r#"https?://[^\s]+"#).unwrap();
     let url = url_re
         .find(t)
-        .map(|m| m.as_str().trim_end_matches(&['.', ',', ';', ')'][..]).to_string())
+        .map(|m| {
+            m.as_str()
+                .trim_end_matches(&['。', '，', ',', '；', ';', ')', ']', '}', '"', '\''][..])
+                .to_string()
+        })
         .unwrap_or_default();
 
-    // 提取码：优先 URL 的 ?pwd=，其次正文 提取码/密码/pwd
-    let mut passcode = String::new();
-    if let Ok(re) = regex::Regex::new(r"(?i)[?&](?:pwd|p)=([A-Za-z0-9]{2,12})") {
-        if let Some(c) = re.captures(&url) {
-            passcode = c[1].to_string();
-        }
-    }
-    if passcode.is_empty() {
-        if let Ok(re) = regex::Regex::new(r"(?i)(?:提取码|提取碼|密码|密碼|访问码|pwd|passcode)\s*[:：=]?\s*([A-Za-z0-9]{4,12})") {
-            if let Some(c) = re.captures(t) {
-                passcode = c[1].to_string();
-            }
-        }
+    if url.is_empty() {
+        return Parsed { platform: Platform::Unknown, url, passcode: String::new(), pwd_id: String::new() };
     }
 
-    if url.is_empty() {
-        return Parsed { platform: Platform::Unknown, url, passcode, pwd_id: String::new() };
+    // ---- 以下顺序与正则对齐 YunX 原版 ShareLinkParser.kt ----
+    // 夸克
+    if let Some(sid) = cap_ci(r"pan\.quark\.cn/s/([A-Za-z0-9]+)", &url) {
+        return Parsed {
+            platform: Platform::Quark,
+            url: url.clone(),
+            passcode: pwd_url_or_text(&url, t),
+            pwd_id: sid,
+        };
     }
-    let host = host_of(&url);
-    let mut pwd_id = String::new();
-    let platform = if host.contains("pan.quark.cn") {
-        if let Some(seg) = url.split("/s/").nth(1) {
-            pwd_id = seg.split(&['?', '#', '/'][..]).next().unwrap_or("").to_string();
+    // UC
+    if let Some(sid) = cap_ci(r"drive\.uc\.cn/s/([A-Za-z0-9]+)", &url) {
+        return Parsed {
+            platform: Platform::Uc,
+            url: url.clone(),
+            passcode: pwd_url_or_text(&url, t),
+            pwd_id: sid,
+        };
+    }
+    // 迅雷
+    if let Some(sid) = cap_ci(r"pan\.xunlei\.com/s/([A-Za-z0-9_-]+)", &url) {
+        return Parsed {
+            platform: Platform::Xunlei,
+            url: url.clone(),
+            passcode: pwd_url_or_text(&url, t),
+            pwd_id: sid,
+        };
+    }
+    // 百度：surl 不含开头的 "1"（接口用 1 后面的部分）
+    if let Some(sid) = cap_ci(r"pan\.baidu\.com/s/(1[A-Za-z0-9_-]+)", &url) {
+        return Parsed {
+            platform: Platform::Baidu,
+            url: url.clone(),
+            passcode: pwd_url_or_text(&url, t),
+            pwd_id: sid.strip_prefix('1').unwrap_or(&sid).to_string(),
+        };
+    }
+    // 139（和彩云）
+    if let Some(sid) = cap_ci(r"yun\.139\.com/shareweb/.*?/w/i/([A-Za-z0-9_-]+)", &url) {
+        return Parsed {
+            platform: Platform::Pan139,
+            url: url.clone(),
+            passcode: pwd_url_or_text(&url, t),
+            pwd_id: sid,
+        };
+    }
+    // 123 云盘（3 种形态，按原版优先级）
+    for pat in [
+        r"123(?:865|pan)\.(?:com|cn)/s/([A-Za-z0-9]+-[A-Za-z0-9]+)",
+        r"share\.123pan\.cn/123pan/([A-Za-z0-9-]+)",
+        r"api/srr\?sk=([A-Za-z0-9-]+)",
+    ] {
+        if let Some(sid) = cap_ci(pat, &url) {
+            return Parsed {
+                platform: Platform::Pan123,
+                url: url.clone(),
+                passcode: pwd_url_or_text(&url, t),
+                pwd_id: sid,
+            };
         }
-        Platform::Quark
-    } else if host.contains("drive.uc.cn") || host.contains("fast.uc.cn") || host.contains("uc.cn") {
-        Platform::Uc
-    } else if host.contains("lanzou") {
-        Platform::Lanzou
-    } else if host.contains("pan.baidu.com") || host.contains("yun.baidu.com") {
-        Platform::Baidu
-    } else if host.contains("115.com") || host.contains("115cdn.com") {
-        Platform::Pan115
-    } else if host.contains("123pan") || host.contains("123865") || host.contains("123684") || host.contains("123912") {
-        Platform::Pan123
-    } else if host.contains("139.com") {
-        Platform::Pan139
-    } else if host.contains("xunlei.com") {
-        Platform::Xunlei
-    } else if host.contains("guangyapan") || host.contains("gy.cn") {
-        Platform::Guangya
-    } else if host.contains("alipan.com") || host.contains("aliyundrive.com") {
-        Platform::Aliyun
-    } else if host.contains("cloud.189.cn") || host.contains("189.cn") {
-        Platform::Tianyi
-    } else if host.contains("ctfile.com") || host.contains("ctfile.net") || host.contains("ctcontents.com") {
-        Platform::Chengtong
-    } else if host.contains("bilibili.com")
+    }
+    // 115 网盘：标准分享链接（提取码可能在 ?password= 或文案「访问码：xxxx」）
+    if let Some(sid) = cap_ci(r"115(?:cdn|rc)?\.com/s/(sw[A-Za-z0-9]+)", &url) {
+        let pwd = regex::Regex::new(r"[?&]password=([A-Za-z0-9]+)")
+            .ok()
+            .and_then(|re| re.captures(&url))
+            .map(|c| c[1].to_string())
+            .unwrap_or_else(|| pwd_in_text(t));
+        return Parsed {
+            platform: Platform::Pan115,
+            url: url.clone(),
+            passcode: pwd,
+            pwd_id: sid,
+        };
+    }
+    // 115 口令形式：https://115.com/sws8lxs36jf-n307/（code-提取码）
+    if let Ok(re) = regex::Regex::new(r"(?i)115(?:cdn|rc)?\.com/(sw[A-Za-z0-9]{8,})-([A-Za-z0-9]{4,8})") {
+        if let Some(c) = re.captures(&url) {
+            return Parsed {
+                platform: Platform::Pan115,
+                url: url.clone(),
+                passcode: c[2].to_string(),
+                pwd_id: c[1].to_string(),
+            };
+        }
+    }
+    // 光鸭云盘
+    if let Some(sid) = cap_ci(r"guangyapan\.com/s/([A-Za-z0-9_-]+)", &url) {
+        return Parsed {
+            platform: Platform::Guangya,
+            url: url.clone(),
+            passcode: pwd_url_or_text(&url, t),
+            pwd_id: sid,
+        };
+    }
+    // 蓝奏云优享版（先于蓝奏云判断；藏器暂按蓝奏云平台处理，解析失败会走平台提示）
+    if let Some(sid) = cap_ci(r"(?:^|[/.])ilanzou\.(?:com|net|org|cn)/s/([A-Za-z0-9_-]+)", &url) {
+        let pwd = regex::Regex::new(r"(?i)[?&](?:pwd|pass|passcode|password)=([A-Za-z0-9]+)")
+            .ok()
+            .and_then(|re| re.captures(&url))
+            .map(|c| c[1].to_string())
+            .unwrap_or_else(|| pwd_in_text(t));
+        return Parsed {
+            platform: Platform::Lanzou,
+            url: url.clone(),
+            passcode: pwd,
+            pwd_id: sid,
+        };
+    }
+    // 蓝奏云
+    if let Some(sid) = cap_ci(
+        r"(?:^|[/.])(?:lanzou[a-z0-9-]*|lan[zs]o[ux]|lanzn)\.(?:com|net|org|cn)/([A-Za-z0-9]+)",
+        &url,
+    ) {
+        let pwd = regex::Regex::new(r"(?i)[?&](?:pwd|pass|passcode|password)=([A-Za-z0-9]+)")
+            .ok()
+            .and_then(|re| re.captures(&url))
+            .map(|c| c[1].to_string())
+            .unwrap_or_else(|| pwd_in_text(t));
+        return Parsed {
+            platform: Platform::Lanzou,
+            url: url.clone(),
+            passcode: pwd,
+            pwd_id: sid,
+        };
+    }
+    // 阿里云盘（藏器扩展平台，同样按 /s/<id> 严格匹配）
+    if let Some(sid) = cap_ci(r"(?:alipan|aliyundrive)\.com/s/([A-Za-z0-9]+)", &url) {
+        return Parsed {
+            platform: Platform::Aliyun,
+            url: url.clone(),
+            passcode: pwd_url_or_text(&url, t),
+            pwd_id: sid,
+        };
+    }
+    // 天翼云盘：/t/<id> 或查询参数 code/shareId/share_id
+    if let Some(sid) = cap_ci(r"cloud\.189\.cn/t/([A-Za-z0-9_-]+)", &url).or_else(|| {
+        cap_ci(r"cloud\.189\.cn/[^\s]*?[?&](?:code|shareId|share_id)=([A-Za-z0-9_-]+)", &url)
+    }) {
+        return Parsed {
+            platform: Platform::Tianyi,
+            url: url.clone(),
+            passcode: pwd_url_or_text(&url, t),
+            pwd_id: sid,
+        };
+    }
+    // 城通网盘：域名 + 分享路径（至少一段非空路径）
+    if let Some(sid) = cap_ci(
+        r"(?:ctfile\.(?:com|net)|ctcontents\.com)/(?:[A-Za-z0-9_-]+/)*([A-Za-z0-9_-]+)(?:[?#]|$)",
+        &url,
+    ) {
+        return Parsed {
+            platform: Platform::Chengtong,
+            url: url.clone(),
+            passcode: pwd_url_or_text(&url, t),
+            pwd_id: sid,
+        };
+    }
+
+    let host = host_of(&url);
+    // 视频平台（识别入口会先走 video::detect_link，这里只用于剪贴板候选与提示）
+    if host.contains("bilibili.com")
         || host.contains("b23.tv")
         || host.contains("bili2233.cn")
         || host.contains("douyin.com")
@@ -158,13 +374,34 @@ pub fn detect(text: &str) -> Parsed {
         || host.contains("acfun.cn")
         || host.contains("pixiv.net")
     {
-        Platform::Video
-    } else if host.contains("github.com") || host.contains("raw.githubusercontent.com") {
-        Platform::GitHub
-    } else {
-        Platform::Direct
-    };
-    Parsed { platform, url, passcode, pwd_id }
+        return Parsed {
+            platform: Platform::Video,
+            url,
+            passcode: String::new(),
+            pwd_id: String::new(),
+        };
+    }
+    // GitHub
+    if host.contains("github.com") || host.contains("raw.githubusercontent.com") {
+        return Parsed { platform: Platform::GitHub, url, passcode: String::new(), pwd_id: String::new() };
+    }
+
+    // 未匹配到任何分享规则：
+    // - 网盘域名下的链接、或路径像分享页的链接：原版直接判「无法识别分享链接」，不强取末尾字符；
+    // - 真正的文件直链（带扩展名或下载参数）保留直链下载能力。
+    if is_netdisk_host(&host) || (looks_like_share_path(&url) && !looks_like_direct_file(&url)) {
+        return Parsed { platform: Platform::Unknown, url, passcode: String::new(), pwd_id: String::new() };
+    }
+    if looks_like_direct_file(&url) {
+        let passcode = pwd_url_or_text(&url, t);
+        return Parsed {
+            platform: Platform::Direct,
+            url,
+            passcode,
+            pwd_id: String::new(),
+        };
+    }
+    Parsed { platform: Platform::Unknown, url, passcode: String::new(), pwd_id: String::new() }
 }
 
 // ----------------------------------------------------------------------------
@@ -233,7 +470,7 @@ pub fn account_platforms() -> Vec<AccountPlatform> {
             label: "城通网盘",
             web: "https://www.ctfile.com/",
             embed: false,
-            hint: "点「去登录」可用城通网盘注册邮箱和密码自动换取开放接口 session token（约 3 天有效，自动保存）；手动兜底：登录城通官网后打开「开放接口登录密钥管理」页面，生成并复制 session token 粘贴到下方即可",
+            hint: "点「去登录」可用城通网盘注册邮箱和密码登录，也可选择「网页登录」在官方登录页扫码 / 验证码登录（均走官方网页接口，无需开通会员）；手动兜底：登录城通官网后打开「开放接口登录密钥管理」页面，生成并复制 session token 粘贴到下方即可",
         },
         AccountPlatform {
             key: "123",
@@ -1143,24 +1380,8 @@ pub fn quark_download_url(agent: &ureq::Agent, ctx: &QuarkCtx, f: &PanFile) -> R
 // ----------------------------------------------------------------------------
 // 多线程分片 + 断点续传（YunX 风格）
 // ----------------------------------------------------------------------------
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct ResumeMeta {
-    url: String,
-    total: u64,
-    chunk_size: u64,
-    /// 每个分块已完成的字节数
-    done: Vec<u64>,
-}
-
 fn meta_path(dest: &Path) -> PathBuf {
     PathBuf::from(format!("{}.shxmeta", dest.display()))
-}
-
-fn persist_meta(path: &Path, url: &str, total: u64, chunk_size: u64, done: &[u64]) {
-    let m = ResumeMeta { url: url.to_string(), total, chunk_size, done: done.to_vec() };
-    if let Ok(s) = serde_json::to_string(&m) {
-        let _ = fs::write(path, s);
-    }
 }
 
 /// 是否属于剪贴板自动识别关心的链接：网盘分享或 GitHub
@@ -1248,52 +1469,6 @@ pub fn clipboard_badge(p: &Platform) -> &'static str {
     }
 }
 
-/// 全局限速器（按已发送字节数与耗时做匀速间隔，跨线程共享）
-struct RateLimit {
-    bps: u64,
-    start: std::time::Instant,
-    sent: Mutex<u64>,
-}
-
-impl RateLimit {
-    fn new(bps: u64) -> Option<Arc<Self>> {
-        if bps == 0 {
-            None
-        } else {
-            Some(Arc::new(RateLimit {
-                bps,
-                start: std::time::Instant::now(),
-                sent: Mutex::new(0),
-            }))
-        }
-    }
-    fn throttle(&self, n: u64, cancel: &AtomicBool) {
-        if n == 0 {
-            return;
-        }
-        let wait = {
-            let mut g = match self.sent.lock() {
-                Ok(g) => g,
-                Err(_) => return,
-            };
-            *g = g.saturating_add(n);
-            let target = Duration::from_secs_f64(*g as f64 / self.bps as f64);
-            let el = self.start.elapsed();
-            if target > el {
-                target - el
-            } else {
-                Duration::ZERO
-            }
-        };
-        let mut left = wait;
-        while left > Duration::ZERO && !cancel.load(Ordering::Relaxed) {
-            let step = left.min(Duration::from_millis(100));
-            std::thread::sleep(step);
-            left = left.saturating_sub(step);
-        }
-    }
-}
-
 /// 下载期间阻止系统休眠的 RAII 守卫
 struct AwakeGuard(bool);
 
@@ -1337,6 +1512,7 @@ pub fn download_resume(
 }
 
 /// 带选项的分片下载：重试次数、全局限速、读缓冲、阻止休眠；服务器忽略 Range 时回退整文件下载。
+/// 分片/弹性分配器/慢连接抢占/全局并发上限均对齐 YunX 原版 DownloadManager 实现（见 crate::elastic）。
 #[allow(clippy::too_many_arguments)]
 pub fn download_resume_opts(
     agent: &ureq::Agent,
@@ -1367,248 +1543,27 @@ pub fn download_resume_opts(
         return Err(format!("无法连接下载源: {}", first_err));
     };
     let total = info.total;
-    let threads = threads.clamp(1, 32);
     if !info.ranges || total < download::MIN_CHUNK * 2 {
-        // 不支持 Range：退化为整文件下载（无法续传）
+        // 不支持 Range 或文件过小：退化为整文件下载（无法续传）
         prog.set_msg("该下载源不支持 Range 分块，改为整文件下载");
         return download::download_multithread(agent, cands_in, dest, threads, prog, cancel, headers);
     }
     prog.total.store(total, Ordering::Relaxed);
-
-    download::ensure_parent(dest)?;
-    let mpath = meta_path(dest);
-    let mut chunk_size = (total / (threads as u64 * download::PLAN_CHUNKS as u64))
-        .max(download::MIN_CHUNK)
-        .min(8 * 1024 * 1024);
-    let mut n_chunks = ((total + chunk_size - 1) / chunk_size) as usize;
-    if n_chunks > download::MAX_CHUNKS {
-        n_chunks = download::MAX_CHUNKS;
-        chunk_size = (total + n_chunks as u64 - 1) / n_chunks as u64;
-    }
-    let chunk_len = move |i: usize| -> u64 {
-        let start = i as u64 * chunk_size;
-        let end = ((i as u64 + 1) * chunk_size - 1).min(total - 1);
-        if start > end {
-            0
-        } else {
-            end - start + 1
+    match crate::elastic::download_elastic(agent, cands_in, dest, total, threads, prog, cancel, headers, opts) {
+        Ok(()) => Ok(()),
+        Err(crate::elastic::ElasticError::Cancelled) => {
+            Err("已取消（已保留下载进度，下次继续可断点续传）".into())
         }
-    };
-
-    // 读取断点
-    let mut resumed = false;
-    let mut done: Vec<u64> = vec![0; n_chunks];
-    let mut file: Option<File> = None;
-    if let Ok(s) = fs::read_to_string(&mpath) {
-        if let Ok(m) = serde_json::from_str::<ResumeMeta>(&s) {
-            if m.total == total && m.chunk_size == chunk_size && m.done.len() == n_chunks {
-                if let Ok(f) = OpenOptions::new().read(true).write(true).open(dest) {
-                    let flen = f.metadata().map(|x| x.len()).unwrap_or(0);
-                    if flen == total {
-                        done = m.done.iter().enumerate().map(|(i, &d)| d.min(chunk_len(i))).collect();
-                        file = Some(f);
-                        resumed = done.iter().any(|&d| d > 0);
-                    }
-                }
-            }
-        }
-    }
-    let file = if let Some(f) = file {
-        f
-    } else {
-        let f = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(dest)
-            .map_err(|e| format!("创建文件失败: {}", e))?;
-        f.set_len(total).map_err(|e| format!("预分配失败: {}", e))?;
-        f
-    };
-    let file = Arc::new(file);
-    let done_now: u64 = done.iter().sum();
-    prog.done.store(done_now, Ordering::Relaxed);
-    let done_shared = Arc::new(Mutex::new(done));
-    let cands: Vec<String> = cands_in.to_vec();
-    let work: Vec<usize> = (0..n_chunks)
-        .filter(|&i| {
-            let d = done_shared.lock().map(|g| g[i]).unwrap_or(0);
-            d < chunk_len(i)
-        })
-        .collect();
-    let cursor = Arc::new(AtomicUsize::new(0));
-    let stop = Arc::new(AtomicBool::new(false));
-    let fail: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-    let range_ignored = Arc::new(AtomicBool::new(false));
-    let meta_url = cands_in[0].clone();
-    let attempts = opts.attempts();
-    let read_buf = opts.buffer();
-    let limiter = RateLimit::new(opts.speed_limit_bps);
-
-    let mut handles = Vec::new();
-    let hdrs: Vec<(String, String)> = headers.to_vec();
-    for _ in 0..threads.min(work.len().max(1)) {
-        let agent = agent.clone();
-        let file = file.clone();
-        let work = work.clone();
-        let cursor = cursor.clone();
-        let stop = stop.clone();
-        let fail = fail.clone();
-        let cands = cands.clone();
-        let prog = prog.clone();
-        let cancel = cancel.clone();
-        let done_shared = done_shared.clone();
-        let mpath = mpath.clone();
-        let meta_url = meta_url.clone();
-        let hdrs = hdrs.clone();
-        let range_ignored = range_ignored.clone();
-        let limiter = limiter.clone();
-        handles.push(std::thread::spawn(move || {
-            let nc = cands.len().max(1);
-            loop {
-                if stop.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
-                    break;
-                }
-                let wi = cursor.fetch_add(1, Ordering::Relaxed);
-                if wi >= work.len() {
-                    break;
-                }
-                let idx = work[wi];
-                let start = idx as u64 * chunk_size;
-                let end = ((idx as u64 + 1) * chunk_size - 1).min(total - 1);
-                let clen = end - start + 1;
-                let mut ok = false;
-                let mut last_err = String::from("未知错误");
-                for attempt in 0..attempts {
-                    if stop.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let cur = done_shared.lock().map(|g| g[idx]).unwrap_or(0);
-                    if cur >= clen {
-                        ok = true;
-                        break;
-                    }
-                    let pos0 = start + cur;
-                    let url = &cands[(attempt as usize) % nc];
-                    match download::get_with(&agent, url, &hdrs).set("Range", &format!("bytes={}-{}", pos0, end)).call() {
-                        Ok(r) if r.status() == 206 => {
-                            let mut reader = r.into_reader();
-                            let mut buf = vec![0u8; read_buf];
-                            let mut pos = pos0;
-                            let mut good = true;
-                            loop {
-                                if stop.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
-                                    good = false;
-                                    break;
-                                }
-                                if pos > end {
-                                    break;
-                                }
-                                let want = ((end - pos + 1) as usize).min(buf.len());
-                                let n = match reader.read(&mut buf[..want]) {
-                                    Ok(0) => break,
-                                    Ok(n) => n,
-                                    Err(e) => {
-                                        last_err = format!("分块 #{} 读取中断: {}", idx, e);
-                                        good = false;
-                                        break;
-                                    }
-                                };
-                                if let Err(e) = download::write_all_at(&file, &buf[..n], pos) {
-                                    last_err = format!("写入失败: {}", e);
-                                    good = false;
-                                    stop.store(true, Ordering::Relaxed);
-                                    break;
-                                }
-                                pos += n as u64;
-                                if let Some(l) = &limiter {
-                                    l.throttle(n as u64, &cancel);
-                                }
-                                prog.done.fetch_add(n as u64, Ordering::Relaxed);
-                                if let Ok(mut g) = done_shared.lock() {
-                                    g[idx] = g[idx] + n as u64;
-                                    let snap = g.clone();
-                                    let path = mpath.clone();
-                                    // 每 1MB 落盘一次进度（小分块则每块结束落盘）
-                                    if g[idx] % (1024 * 1024) < n as u64 {
-                                        persist_meta(&path, &meta_url, total, chunk_size, &snap);
-                                    }
-                                }
-                            }
-                            if good && pos == end + 1 {
-                                if let Ok(g) = done_shared.lock() {
-                                    persist_meta(&mpath, &meta_url, total, chunk_size, &g);
-                                }
-                                ok = true;
-                                break;
-                            }
-                            if let Ok(g) = done_shared.lock() {
-                                persist_meta(&mpath, &meta_url, total, chunk_size, &g);
-                            }
-                            if last_err.starts_with("写入失败") {
-                                break;
-                            }
-                            last_err = format!("分块 #{} 不完整 ({}/{})", idx, pos - start, clen);
-                        }
-                        Ok(_) => {
-                            // 服务器忽略 Range 返回 200：停止分片，整体回退整文件下载
-                            range_ignored.store(true, Ordering::Relaxed);
-                            stop.store(true, Ordering::Relaxed);
-                            break;
-                        }
-                        Err(e) => {
-                            last_err = format!("分块 #{} 通道失败: {}", idx, e);
-                        }
-                    }
-                    if attempt + 1 < attempts {
-                        std::thread::sleep(Duration::from_millis((250 * (attempt as u64 + 1)).min(1200)));
-                    }
-                }
-                if range_ignored.load(Ordering::Relaxed) {
-                    break;
-                }
-                if !ok && !stop.load(Ordering::Relaxed) && !cancel.load(Ordering::Relaxed) {
-                    if let Ok(mut g) = fail.lock() {
-                        if g.is_none() {
-                            *g = Some(last_err.clone());
-                        }
-                    }
-                    stop.store(true, Ordering::Relaxed);
-                }
-            }
-        }));
-    }
-    for h in handles {
-        let _ = h.join();
-    }
-    if cancel.load(Ordering::Relaxed) && !range_ignored.load(Ordering::Relaxed) {
-        return Err("已取消（已保留下载进度，下次继续可断点续传）".into());
-    }
-    if range_ignored.load(Ordering::Relaxed) {
-        drop(file);
-        let _ = fs::remove_file(&mpath);
-        prog.done.store(0, Ordering::Relaxed);
-        prog.set_msg("服务器忽略 Range，回退整文件下载");
-        return download::download_multithread(agent, cands_in, dest, threads, prog, cancel, headers);
-    }
-    if let Some(e) = fail.lock().ok().and_then(|g| g.clone()) {
-        return Err(format!("{}（已保留进度，可重试续传）", e));
-    }
-    let all_done = done_shared
-        .lock()
-        .map(|g| g.iter().enumerate().all(|(i, &d)| d >= chunk_len(i)))
-        .unwrap_or(false);
-    if all_done {
-        let got = fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
-        if got == total {
+        Err(crate::elastic::ElasticError::RangeIgnored) => {
+            let mpath = meta_path(dest);
             let _ = fs::remove_file(&mpath);
-            Ok(())
-        } else {
-            Err(format!("文件大小校验失败: {}/{}", got, total))
+            prog.done.store(0, Ordering::Relaxed);
+            prog.set_msg("服务器忽略 Range，回退整文件下载");
+            download::download_multithread(agent, cands_in, dest, threads.max(1), prog, cancel, headers)
         }
-    } else {
-        Err("下载未完成（已保留进度，可重试续传）".into())
+        Err(crate::elastic::ElasticError::Failed(e)) => {
+            Err(format!("{}（已保留进度，可重试续传）", e))
+        }
     }
 }
 
@@ -1664,7 +1619,7 @@ pub fn save_favs(v: &[FavItem]) {
 /// 根据输入文本构造收藏项（自动识别平台、提取链接与提取码）
 pub fn make_fav(input: &str, fallback_title: &str) -> Option<FavItem> {
     let p = detect(input);
-    if !p.url.starts_with("http") && !p.url.starts_with("magnet:") {
+    if p.platform == Platform::Unknown || (!p.url.starts_with("http") && !p.url.starts_with("magnet:")) {
         return None;
     }
     let first_line = input
@@ -1835,5 +1790,69 @@ mod tests {
         assert_eq!(old.account_count("quark"), 1);
         assert_eq!(old.account_count("115"), 1);
         assert_eq!(old.get("115"), "UID=1; SEID=2");
+    }
+
+    #[test]
+    fn detect_ports_yunx_share_link_parser() {
+        // 夸克：分享文案 + 提取码
+        let p = detect("我用夸克网盘分享了「资料」，点击链接：https://pan.quark.cn/s/AbC123456#/list/share 提取码：q1w2");
+        assert_eq!(p.platform, Platform::Quark);
+        assert_eq!(p.pwd_id, "AbC123456");
+        assert_eq!(p.passcode, "q1w2");
+
+        // 百度：shareId 去掉开头的 1
+        let p = detect("https://pan.baidu.com/s/1AbC_d-123?pwd=9x8y");
+        assert_eq!(p.platform, Platform::Baidu);
+        assert_eq!(p.pwd_id, "AbC_d-123");
+        assert_eq!(p.passcode, "9x8y");
+
+        // 123：要求带一个中划线的 ShareKey
+        let p = detect("https://www.123pan.com/s/2785Vv-T4Ded?pwd=abcd");
+        assert_eq!(p.platform, Platform::Pan123);
+        assert_eq!(p.pwd_id, "2785Vv-T4Ded");
+        let p = detect("https://www.share.123pan.cn/123pan/2785Vv-T4Ded");
+        assert_eq!(p.platform, Platform::Pan123);
+        assert_eq!(p.pwd_id, "2785Vv-T4Ded");
+        let p = detect("https://www.123pan.com/api/srr?sk=2785Vv-T4Ded&st=s");
+        assert_eq!(p.platform, Platform::Pan123);
+        assert_eq!(p.pwd_id, "2785Vv-T4Ded");
+
+        // 115 口令形式 code-提取码
+        let p = detect("https://115.com/sws8lxs36jf-n307/");
+        assert_eq!(p.platform, Platform::Pan115);
+        assert_eq!(p.pwd_id, "sws8lxs36jf");
+        assert_eq!(p.passcode, "n307");
+
+        // 蓝奏 / 蓝奏优享
+        let p = detect("https://wwx.lanzoui.com/iXnuF4c8sqmb?pwd=1234");
+        assert_eq!(p.platform, Platform::Lanzou);
+        assert_eq!(p.pwd_id, "iXnuF4c8sqmb");
+        assert_eq!(p.passcode, "1234");
+        let p = detect("https://www.ilanzou.com/s/AbC_123");
+        assert_eq!(p.platform, Platform::Lanzou);
+        assert_eq!(p.pwd_id, "AbC_123");
+    }
+
+    #[test]
+    fn detect_rejects_unrecognized_share_links_instead_of_taking_tail_chars() {
+        // 原版认不出：缺 ShareKey 的 123 链接、旧测试域名、光鸭缺 /s/、未知网盘 /s/ 链接
+        for text in [
+            "https://www.123pan.com/s/onlyabc",
+            "https://www.123684.com/s/onlyabc",
+            "https://pan.quark.cn/s/",
+            "https://www.guangyapan.com/abc123",
+            "https://www.example-pan.com/s/AbCd123",
+            "https://unknown-share.example/abc123",
+            "https://cloud.189.cn/abc123",
+        ] {
+            let p = detect(text);
+            assert_eq!(p.platform, Platform::Unknown, "{} 应判无法识别，实际 {:?}", text, p.platform);
+            assert!(p.pwd_id.is_empty(), "{} 不应强取末尾字符作为 pwd_id", text);
+        }
+
+        // 真正的文件直链仍按直链处理
+        let p = detect("http://127.0.0.1:8765/big-file-test.zip");
+        assert_eq!(p.platform, Platform::Direct);
+        assert_eq!(p.url, "http://127.0.0.1:8765/big-file-test.zip");
     }
 }

@@ -245,13 +245,12 @@ pub fn handle(_svc: &Arc<Service>, action: &str, a: &Value) -> Option<Result<Val
                             let has_rel = cached_data.get("release").map(|r| !r.is_null()).unwrap_or(false);
                             let cached_md = cached_data.get("readme").and_then(|s| s.as_str()).unwrap_or("");
                             let md_zh_checked = cached_data.get("readme_checked_zh").and_then(|v| v.as_bool()).unwrap_or(false);
-                            // 旧缓存的英文 README 未检查过中文 README 时，重新拉取一次（命中中文 README 后写回缓存）
-                            let md_ok = (cached_md.trim().is_empty() && cached_data.get("readme").is_some())
-                                || komi::mostly_cjk(cached_md) || md_zh_checked;
+                            // 旧版缓存只查过根目录 README。算法升级后要求缓存带 readme_search_ver >= 2，
+                            // 已是中文的缓存无需重拉；旧缓存里的英文 README 重拉一次，以便命中 i18n/README.zh-CN.md 等子目录中文版。
+                            let zh_search_ver = cached_data.get("readme_search_ver").and_then(|v| v.as_u64()).unwrap_or(0);
+                            let md_ok = komi::mostly_cjk(cached_md)
+                                || (zh_search_ver >= 2 && md_zh_checked);
                             if has_rel && md_ok {
-                                return Some(Ok(detail_cache_merge_local(cached_data, &full, true, false, String::new())));
-                            }
-                            if has_rel && cached_md.trim().is_empty() {
                                 return Some(Ok(detail_cache_merge_local(cached_data, &full, true, false, String::new())));
                             }
                         }
@@ -308,6 +307,7 @@ pub fn handle(_svc: &Arc<Service>, action: &str, a: &Value) -> Option<Result<Val
                             "installed_version": installed_ver,
                             "installed_apk": installed_apk,
                             "readme_checked_zh": true,
+                            "readme_search_ver": 2,
                             "plat": komi::current_platform(),
                         })
                     }
@@ -323,6 +323,7 @@ pub fn handle(_svc: &Arc<Service>, action: &str, a: &Value) -> Option<Result<Val
                         "installed_version": installed_ver,
                             "installed_apk": installed_apk,
                         "readme_checked_zh": true,
+                        "readme_search_ver": 2,
                         "plat": komi::current_platform(),
                     }),
                 };
@@ -400,6 +401,20 @@ pub fn handle(_svc: &Arc<Service>, action: &str, a: &Value) -> Option<Result<Val
                 },
                 None => Err("未找到该仓库的 Release 版本".into()),
             }
+        }
+        "komi.set_abis" => {
+            let mut out = Vec::new();
+            if let Some(arr) = a.get("abis").and_then(|v| v.as_array()) {
+                for v in arr {
+                    if let Some(s) = v.as_str() {
+                        if !s.trim().is_empty() {
+                            out.push(s.trim().to_string());
+                        }
+                    }
+                }
+            }
+            komi::set_android_abis(out);
+            Ok(json!({"ok": true}))
         }
         "komi.save_token" => {
             let mut s = crate::settings::load();

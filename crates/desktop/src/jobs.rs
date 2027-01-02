@@ -101,6 +101,14 @@ pub enum Payload {
         headers: Vec<(String, String)>,
         opts: DownloadOpts,
     },
+    /// B 站 DASH 分离轨：先下载视频轨 + 音轨，再重封装合并为标准 MP4
+    DashDownload {
+        name: String,
+        video_url: String,
+        audio_url: String,
+        headers: Vec<(String, String)>,
+        opts: DownloadOpts,
+    },
     /// 网盘上传：把本地文件上传到指定网盘目录（平台 / 目录为提交时所在网盘页的快照）
     DriveUpload {
         platform: crate::yunx::Platform,
@@ -124,6 +132,7 @@ impl Payload {
                 | Payload::UrlDownload { .. }
                 | Payload::YunxDownload { .. }
                 | Payload::HlsDownload { .. }
+                | Payload::DashDownload { .. }
         )
     }
     pub fn is_upload(&self) -> bool {
@@ -153,8 +162,17 @@ impl Payload {
                 let n = name.trim().to_lowercase();
                 if n.is_empty() { None } else { Some(format!("hls-file:{}", n)) }
             }
+            Payload::DashDownload { name, .. } => {
+                let n = name.trim().to_lowercase();
+                if n.is_empty() { None } else { Some(format!("dash-file:{}", n)) }
+            }
             Payload::GhDownload { github, pattern, .. } => {
                 Some(format!("gh:{}|{}", github.trim().to_lowercase(), pattern.trim().to_lowercase()))
+            }
+            // 本机软件更新：同一个软件（winget id，缺省用名称）下载的是同一个安装包，不能并行更新两份
+            Payload::WingetUpdate { winget, name, .. } => {
+                let k = if winget.trim().is_empty() { name.trim() } else { winget.trim() };
+                if k.is_empty() { None } else { Some(format!("winget-update:{}", k.to_lowercase())) }
             }
             _ => None,
         }
@@ -356,6 +374,16 @@ pub struct Jobs {
     persist_off: AtomicBool,
 }
 
+/// 同一下载键判重时已有任务的优先级：进行中/排队中 > 已暂停 > 失败/已取消 > 已完成
+fn dup_priority(st: JobStatus) -> u8 {
+    match st {
+        JobStatus::Queued | JobStatus::Running => 0,
+        JobStatus::Paused => 1,
+        JobStatus::Failed | JobStatus::Cancelled => 2,
+        JobStatus::Done => 3,
+    }
+}
+
 impl Jobs {
     /// 纯内存任务队列（自检等场景用，不读写磁盘）
     pub fn new(concurrency: usize, rescan: Arc<AtomicBool>) -> Arc<Self> {
@@ -513,8 +541,9 @@ impl Jobs {
         }
     }
 
-    /// 原子判重入队：若相同下载键已有排队中 / 进行中 / 已暂停的任务，则不新建任务并返回 Err(已存在任务)。
-    /// 已完成 / 失败 / 已取消的任务不拦截，允许用户重新下载。在同一 list 锁内完成检查与入队，连点不会并发漏判。
+    /// 原子判重入队：若相同下载键已有任务（进行中 / 已暂停 / 失败 / 已取消 / 已完成都算），
+    /// 则不新建任务并返回 Err(已存在任务)，由界面弹窗让用户选「继续下载 / 重新下载 / 跳至任务」。
+    /// 在同一 list 锁内完成检查与入队，连点不会并发漏判。
     pub fn submit_unique(
         &self,
         title: impl Into<String>,
@@ -525,20 +554,26 @@ impl Jobs {
         let dkey = payload.download_key();
         let mut list = self.list.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(key) = &dkey {
+            // 同一下载键有多条时优先取更活跃的那条：进行中 > 已暂停 > 失败/已取消 > 已完成
+            let mut best: Option<(u8, Arc<Job>)> = None;
             for j in list.iter() {
-                let st = j.status();
-                if matches!(st, JobStatus::Queued | JobStatus::Running | JobStatus::Paused) {
-                    let dup = j
-                        .payload
-                        .lock()
-                        .ok()
-                        .and_then(|p| p.as_ref().and_then(Payload::download_key))
-                        .as_deref()
-                        == Some(key.as_str());
-                    if dup {
-                        return Err(j.clone());
-                    }
+                let dup = j
+                    .payload
+                    .lock()
+                    .ok()
+                    .and_then(|p| p.as_ref().and_then(Payload::download_key))
+                    .as_deref()
+                    == Some(key.as_str());
+                if !dup {
+                    continue;
                 }
+                let rank = dup_priority(j.status());
+                if best.as_ref().map(|(r, _)| rank <= *r).unwrap_or(true) {
+                    best = Some((rank, j.clone()));
+                }
+            }
+            if let Some((_, j)) = best {
+                return Err(j);
             }
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
@@ -661,6 +696,17 @@ impl Jobs {
         true
     }
 
+    /// 重新下载：删掉旧任务记录与残留文件（含 .shxmeta 断点信息），再用同样的标题/副标题/任务内容新入队一条任务。
+    /// 旧文件已不在、或用户明确想从头再下一遍时使用；返回新任务（旧任务没有可复用的任务内容时返回 None）。
+    pub fn redownload(&self, job: &Arc<Job>) -> Option<Arc<Job>> {
+        let payload = job.payload.lock().ok().and_then(|g| g.clone())?;
+        let title = job.title.clone();
+        let subtitle = job.subtitle.clone();
+        self.remove(job, true);
+        let prog = DlProgress::new();
+        Some(self.submit(title, subtitle, payload, Some(prog)))
+    }
+
     /// 全部暂停：所有排队中 / 进行中的任务
     pub fn pause_all(&self) -> usize {
         let jobs: Vec<Arc<Job>> = self.list.lock().unwrap().clone();
@@ -725,6 +771,28 @@ impl Jobs {
             .iter()
             .filter(|j| matches!(j.status(), JobStatus::Running | JobStatus::Queued))
             .count()
+    }
+
+    /// 运行中任务的整体进度（按总字节数加权）；None 表示有运行中任务但暂时拿不到总大小
+    pub fn running_progress(&self) -> Option<f32> {
+        let list = self.list.lock().unwrap();
+        let mut done = 0u64;
+        let mut total = 0u64;
+        for j in list.iter().filter(|j| matches!(j.status(), JobStatus::Running | JobStatus::Queued)) {
+            if let Some(p) = &j.progress {
+                let t = p.total.load(Ordering::Relaxed);
+                let d = p.done.load(Ordering::Relaxed);
+                if t > 0 {
+                    done = done.saturating_add(d.min(t));
+                    total = total.saturating_add(t);
+                }
+            }
+        }
+        if total > 0 {
+            Some((done as f64 / total as f64).clamp(0.0, 1.0) as f32)
+        } else {
+            None
+        }
     }
 
     pub fn paused_count(&self) -> usize {
@@ -1023,22 +1091,32 @@ impl Jobs {
             Some(Payload::HlsDownload { name, url, headers, opts }) => {
                 run_hls_download(job, &name, &url, &headers, &opts)
             }
+            Some(Payload::DashDownload { name, video_url, audio_url, headers, opts }) => {
+                run_dash_download(job, &name, &video_url, &audio_url, &headers, &opts)
+            }
             Some(Payload::DriveUpload { platform, dir, dir_label, path, name, size }) => {
                 run_drive_upload(job, platform, &dir, &dir_label, &path, &name, size)
             }
             None => Err("任务内容为空".into()),
         };
-        let was_paused = job.paused.load(Ordering::SeqCst);
-        let was_cancelled = job.cancel.load(Ordering::SeqCst) || was_paused;
-        let (st, summ) = if was_paused {
-            // 暂停：保留已下载的进度（.shxmeta），点击「继续」接着下
-            let s = if job.is_download() { "进度已保留" } else { "" };
-            let s = s.to_string();
-            (JobStatus::Paused, s)
+        // 参照 YunX 原版 DownloadManager 的收尾规则：
+        // 暂停不能覆盖已经成功/失败的任务；只有因中断返回 Err 时才按停止原因落为已暂停 / 已取消
+        let cancel_flag = job.cancel.load(Ordering::SeqCst);
+        let was_paused = job.paused.load(Ordering::SeqCst)
+            || (cancel_flag && job.paused.load(Ordering::SeqCst));
+        let was_cancelled = cancel_flag && !was_paused;
+        let (st, summ) = if was_cancelled {
+            match result {
+                Ok(s) | Err(s) => (JobStatus::Cancelled, s),
+            }
         } else {
             match result {
-                Ok(s) => (if was_cancelled { JobStatus::Cancelled } else { JobStatus::Done }, s),
-                Err(e) => (if was_cancelled { JobStatus::Cancelled } else { JobStatus::Failed }, e),
+                Ok(s) => (JobStatus::Done, s),
+                Err(s) if was_paused => {
+                    // 暂停：保留已下载的进度（.shxmeta），点击「继续」接着下
+                    (JobStatus::Paused, if job.is_download() { "进度已保留".to_string() } else { String::new() })
+                }
+                Err(e) => (JobStatus::Failed, e),
             }
         };
         *job.summary.lock().unwrap() = summ.clone();
@@ -2021,6 +2099,43 @@ fn run_hls_download(
     Ok(format!("下载完成: {}（{}）", fname, dest.display()))
 }
 
+/// B 站 DASH 分轨下载 + 合轨：视频轨 / 音轨临时下载，纯 Rust 重封装为标准 MP4
+fn run_dash_download(
+    job: &Arc<Job>,
+    name: &str,
+    video_url: &str,
+    audio_url: &str,
+    headers: &[(String, String)],
+    opts: &DownloadOpts,
+) -> Result<String, String> {
+    let fname = if name.trim().is_empty() {
+        "video.mp4".to_string()
+    } else {
+        name.trim().to_string()
+    };
+    let dir = crate::yunx::yunx_dir();
+    let dest = dir.join(&fname);
+    if let Some(par) = dest.parent() {
+        let _ = std::fs::create_dir_all(par);
+    }
+    job.set_out_path(&dest);
+    job.log("DASH 分离轨（视频轨 + 音轨，下载后重封装合并）".to_string());
+    job.log(format!("视频轨: {}", video_url));
+    job.log(format!("音轨: {}", audio_url));
+    job.log(format!("保存到: {}", dest.display()));
+    let prog = job.progress.clone().unwrap_or_else(DlProgress::new);
+    crate::video::download_dash_merge(video_url, audio_url, headers, &dest, &prog, &job.cancel, opts)?;
+    let el = prog.elapsed().as_secs_f64().max(0.001);
+    let size = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+    job.log(format!(
+        "DASH 合轨完成: {} · 用时 {:.1}s · 平均 {}",
+        fmt_bytes(size),
+        el,
+        fmt_speed(size as f64 / el)
+    ));
+    Ok(format!("下载完成: {}（{}）", fname, dest.display()))
+}
+
 /// 网盘上传：把本地文件上传到指定网盘目录，进度写入 DlProgress（任务队列卡片实时显示进度 / 速度）
 fn run_drive_upload(
     job: &Arc<Job>,
@@ -2184,6 +2299,45 @@ mod tests {
         let j = js.submit("新任务", "cmd", Payload::Cmd { line: "echo x".into() }, None);
         assert_eq!(j.id, 8, "next id should follow max restored id");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn submit_unique_blocks_finished_task_with_same_file() {
+        let js = Jobs::new(1, Arc::new(AtomicBool::new(false)));
+        let payload = Payload::UrlDownload {
+            url: "https://example.invalid/x.zip".into(),
+            name: "x.zip".into(),
+            threads: 2,
+            mirrors: vec![],
+            auto_mirror: false,
+            download_only: true,
+            opts: DownloadOpts::default(),
+        };
+        let done_job = Arc::new(Job {
+            id: js.next_id.fetch_add(1, Ordering::Relaxed),
+            title: "下载 x.zip".into(),
+            subtitle: "测试".into(),
+            status: Mutex::new(JobStatus::Done),
+            logs: Mutex::new(VecDeque::new()),
+            progress: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+            paused: AtomicBool::new(false),
+            exec: AtomicBool::new(false),
+            payload: Mutex::new(Some(payload.clone())),
+            created: now_hm(),
+            finished: Mutex::new(Some(now_hm())),
+            started: Mutex::new(None),
+            ended: Mutex::new(None),
+            summary: Mutex::new(String::new()),
+            out_path: Mutex::new(None),
+        });
+        js.list.lock().unwrap().push(done_job.clone());
+        // 已完成任务只要保存路径相同也视为重复：返回已有任务让界面弹「继续下载 / 重新下载 / 跳至任务」
+        match js.submit_unique("下载 x.zip", "测试", payload.clone(), None) {
+            Err(existing) => assert_eq!(existing.id, done_job.id),
+            Ok(_) => panic!("finished task with same file should be detected as duplicate"),
+        }
+        assert_eq!(js.list.lock().unwrap().len(), 1, "duplicate submit must not enqueue a new task");
     }
 
     #[test]

@@ -6,11 +6,11 @@ use crate::download::DlProgress;
 use crate::model::DownloadOpts;
 use regex::Regex;
 use serde_json::Value;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const UA_CHROME: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const UA_IPHONE: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
@@ -87,6 +87,8 @@ pub struct VideoMedia {
     pub headers: Vec<(String, String)>,
     /// HLS (m3u8) 资源：走分片合并下载，保存为 .ts
     pub is_hls: bool,
+    /// B 站 DASH 分离音轨地址：非空时先下视频轨 + 音轨再重封装为 mp4
+    pub audio_url: String,
 }
 
 #[derive(Clone, Debug)]
@@ -695,44 +697,55 @@ fn parse_bilibili(url: &str, cookie: &str) -> Result<VideoResult, String> {
     if cid == 0 {
         return Err("B 站视频缺少 cid，无法获取播放地址".into());
     }
-    // 优先请求单文件 MP4（platform=html5 会返回 durl 渐进流，无需 DASH 合流）
-    let mut picked: Option<(String, String, i64, i64)> = None; // url, quality label, size, quality code
-    for qn in [80i64, 64, 32, 16] {
-        let play_url = format!(
-            "https://api.bilibili.com/x/player/playurl?bvid={}&cid={}&qn={}&fnval=1&fnver=0&fourk=1&platform=html5&high_quality=1",
-            real_bvid, cid, qn
-        );
-        let (_, pb) = http_get(&play_url, &api_headers)?;
-        let pv = parse_json_lenient(&pb)?;
-        if pv.get("code").and_then(|x| x.as_i64()).unwrap_or(-1) != 0 {
-            continue;
+    // 已登录时优先请求 DASH 高清（音视频分离，下载后合轨）；失败则退回单文件 MP4
+    let dash = if !cookie.trim().is_empty() {
+        bili_dash_quality(&api_headers, &real_bvid, cid)
+    } else {
+        None
+    };
+    let (media_url, audio_url, quality, size, qcode, is_dash) = if let Some((v_url, a_url, q)) = dash {
+        (v_url, a_url, format!("DASH {}", quality_label_bili(q)), -1i64, q, true)
+    } else {
+        // 优先请求单文件 MP4（platform=html5 会返回 durl 渐进流，无需 DASH 合流）
+        let mut picked: Option<(String, String, i64, i64)> = None; // url, quality label, size, quality code
+        for qn in [80i64, 64, 32, 16] {
+            let play_url = format!(
+                "https://api.bilibili.com/x/player/playurl?bvid={}&cid={}&qn={}&fnval=1&fnver=0&fourk=1&platform=html5&high_quality=1",
+                real_bvid, cid, qn
+            );
+            let (_, pb) = http_get(&play_url, &api_headers)?;
+            let pv = parse_json_lenient(&pb)?;
+            if pv.get("code").and_then(|x| x.as_i64()).unwrap_or(-1) != 0 {
+                continue;
+            }
+            let pd = match pv.get("data") {
+                Some(x) => x,
+                None => continue,
+            };
+            let durl = pd.get("durl").and_then(|x| x.as_array());
+            let Some(durl) = durl else { continue };
+            let Some(first) = durl.first() else { continue };
+            let mut mu = pickle_str(first, &["url"]);
+            if mu.is_empty() {
+                mu = first
+                    .get("backup_url")
+                    .map(first_url_in)
+                    .unwrap_or_default();
+            }
+            if mu.is_empty() {
+                continue;
+            }
+            let qcode = pd.get("quality").and_then(|x| x.as_i64()).unwrap_or(qn);
+            let size = first.get("size").and_then(|x| x.as_i64()).unwrap_or(0);
+            picked = Some((safe_url(&mu), quality_label_bili(qcode), size, qcode));
+            break;
         }
-        let pd = match pv.get("data") {
-            Some(x) => x,
-            None => continue,
+        let Some((media_url, quality, size, qcode)) = picked else {
+            return Err(
+                "B 站没有返回可下载的单文件 MP4（可能是番剧 / 付费 / 需要登录的内容，或仅返回 DASH 流）".into(),
+            );
         };
-        let durl = pd.get("durl").and_then(|x| x.as_array());
-        let Some(durl) = durl else { continue };
-        let Some(first) = durl.first() else { continue };
-        let mut mu = pickle_str(first, &["url"]);
-        if mu.is_empty() {
-            mu = first
-                .get("backup_url")
-                .map(first_url_in)
-                .unwrap_or_default();
-        }
-        if mu.is_empty() {
-            continue;
-        }
-        let qcode = pd.get("quality").and_then(|x| x.as_i64()).unwrap_or(qn);
-        let size = first.get("size").and_then(|x| x.as_i64()).unwrap_or(0);
-        picked = Some((safe_url(&mu), quality_label_bili(qcode), size, qcode));
-        break;
-    }
-    let Some((media_url, quality, size, qcode)) = picked else {
-        return Err(
-            "B 站没有返回可下载的单文件 MP4（可能是番剧 / 付费 / 需要登录的内容，或仅返回 DASH 流）".into(),
-        );
+        (media_url, String::new(), quality, size, qcode, false)
     };
     let base = if title.trim().is_empty() {
         format!("bilibili_{}", if real_bvid.is_empty() { "video" } else { &real_bvid })
@@ -743,7 +756,7 @@ fn parse_bilibili(url: &str, cookie: &str) -> Result<VideoResult, String> {
     if pages_len > 1 {
         notice = format!("多 P 视频默认解析第 1 P（共 {} P）", pages_len);
     }
-    if qcode < 80 {
+    if !is_dash && qcode < 80 {
         if !notice.is_empty() {
             notice.push_str("；");
         }
@@ -770,9 +783,74 @@ fn parse_bilibili(url: &str, cookie: &str) -> Result<VideoResult, String> {
             quality,
             headers: media_headers,
             is_hls: false,
+            audio_url,
         }],
         notice,
     })
+}
+
+/// 按 YunX 原版 BilibiliParser.dashQuality：`qn=120&fnval=4048` 取最高清晰度视频轨
+/// 与最高码率音轨；任何一步失败返回 None，由调用方退回单文件 MP4（宁可低清可用也不报错）。
+fn bili_dash_quality(
+    api_headers: &[(String, String)],
+    bvid: &str,
+    cid: i64,
+) -> Option<(String, String, i64)> {
+    let play_url = format!(
+        "https://api.bilibili.com/x/player/playurl?bvid={}&cid={}&qn=120&fnval=4048&fnver=0&fourk=1",
+        bvid, cid
+    );
+    let (_, pb) = http_get(&play_url, api_headers).ok()?;
+    let pv = parse_json_lenient(&pb).ok()?;
+    if pv.get("code").and_then(|x| x.as_i64()).unwrap_or(-1) != 0 {
+        return None;
+    }
+    let dash = pv.get("data")?.get("dash")?;
+    let videos = dash.get("video")?.as_array()?;
+    let audios = dash.get("audio")?.as_array()?;
+    // 清晰度按 id 取最高（与原版 maxByOrNull 一致）；同清晰度下 API 往往同时给出
+    // HEVC / AVC / AV1 多份视频轨，优先选兼容性最好的 AVC（H.264），避免桌面或旧设备无法解码。
+    let video_pref = |v: &Value| -> i64 {
+        let codec = v.get("codecs").and_then(|x| x.as_str()).unwrap_or("");
+        let codecid = v.get("codecid").and_then(|x| x.as_i64()).unwrap_or(0);
+        if codecid == 7 || codec.starts_with("avc1") {
+            3
+        } else if codecid == 12 || codec.starts_with("hev1") || codec.starts_with("hvc1") {
+            2
+        } else if codecid == 13 || codec.starts_with("av01") {
+            1
+        } else {
+            0
+        }
+    };
+    let best_v = videos.iter().max_by_key(|x| {
+        (
+            x.get("id").and_then(|v| v.as_i64()).unwrap_or(0),
+            video_pref(x),
+        )
+    })?;
+    let best_a = audios
+        .iter()
+        .max_by_key(|x| x.get("id").and_then(|v| v.as_i64()).unwrap_or(0))?;
+    let v_url = dash_pick_url(best_v)?;
+    let a_url = dash_pick_url(best_a)?;
+    let q = best_v.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+    Some((v_url, a_url, q))
+}
+
+fn dash_pick_url(v: &Value) -> Option<String> {
+    for key in ["baseUrl", "base_url"] {
+        if let Some(s) = v.get(key).and_then(|x| x.as_str()) {
+            let s = s.trim();
+            if !s.is_empty() && s != "null" {
+                let u = if s.starts_with("//") { format!("https:{}", s) } else { s.to_string() };
+                if u.starts_with("http") {
+                    return Some(u);
+                }
+            }
+        }
+    }
+    None
 }
 
 fn pickle_str(v: &Value, keys: &[&str]) -> String {
@@ -957,6 +1035,7 @@ fn parse_douyin(url: &str, cookie: &str) -> Result<VideoResult, String> {
             quality: "无水印原画".to_string(),
             headers: mh.clone(),
             is_hls: false,
+            audio_url: String::new(),
         });
     } else if let Some(images) = item.get("images").and_then(|x| x.as_array()) {
         for (i, img) in images.iter().enumerate() {
@@ -973,6 +1052,7 @@ fn parse_douyin(url: &str, cookie: &str) -> Result<VideoResult, String> {
                 quality: format!("图 {}", i + 1),
                 headers: mh.clone(),
                 is_hls: false,
+                audio_url: String::new(),
             });
         }
     }
@@ -1113,6 +1193,7 @@ fn parse_kuaishou(url: &str, cookie: &str) -> Result<VideoResult, String> {
             quality: "无水印原画".to_string(),
             headers: mh.clone(),
             is_hls: false,
+            audio_url: String::new(),
         });
     } else if let Some(arr) = photo
         .get("atlasImageUrls")
@@ -1137,6 +1218,7 @@ fn parse_kuaishou(url: &str, cookie: &str) -> Result<VideoResult, String> {
                 quality: format!("图 {}", i + 1),
                 headers: mh.clone(),
                 is_hls: false,
+                audio_url: String::new(),
             });
         }
     }
@@ -1286,6 +1368,7 @@ fn parse_weibo_fid(fid: &str, cookie: &str, original: &str) -> Result<VideoResul
             quality: "高清".to_string(),
             headers: mh,
             is_hls: false,
+            audio_url: String::new(),
         }],
         notice: String::new(),
     })
@@ -1389,6 +1472,7 @@ fn build_weibo_result(
             quality: "高清".to_string(),
             headers: mh,
             is_hls: false,
+            audio_url: String::new(),
         }],
         notice: String::new(),
     })
@@ -1553,6 +1637,7 @@ fn parse_acfun(url: &str, cookie: &str) -> Result<VideoResult, String> {
             quality,
             headers: mh,
             is_hls: true,
+            audio_url: String::new(),
         }],
         notice: "AcFun 使用 HLS 分片流，下载完成后合并保存为 .ts 文件（可用 VLC / PotPlayer 直接播放）".to_string(),
     })
@@ -1731,6 +1816,7 @@ fn parse_xhs(url: &str, cookie: &str) -> Result<VideoResult, String> {
             quality: if quality.is_empty() { "原画".to_string() } else { quality },
             headers: mh.clone(),
             is_hls: false,
+            audio_url: String::new(),
         });
     } else {
         let imgs = note
@@ -1761,6 +1847,7 @@ fn parse_xhs(url: &str, cookie: &str) -> Result<VideoResult, String> {
                     quality: format!("图 {}", i + 1),
                     headers: mh.clone(),
                     is_hls: false,
+                    audio_url: String::new(),
                 });
             }
         }
@@ -1927,6 +2014,7 @@ fn parse_pixiv(url: &str, cookie: &str) -> Result<VideoResult, String> {
                 quality: format!("原图 {}/{}", i + 1, arr.len()),
                 headers: headers.clone(),
                 is_hls: false,
+                audio_url: String::new(),
             });
         }
     }
@@ -2130,6 +2218,231 @@ pub fn download_hls(
     prog.total.store(done.max(1), Ordering::Relaxed);
     prog.done.store(done, Ordering::Relaxed);
     Ok(())
+}
+
+/// B 站 DASH 分轨合轨下载（对齐 YunX 原版 `dashMergeDownload`）：
+/// 视频轨 + 音轨各自单连接流式下载（断流带 Range 续写）到临时目录 → 纯 Rust 重封装为
+/// 标准 MP4 → 原子替换保存；任何一步失败都不把半成品留在下载目录，临时目录始终清理。
+pub fn download_dash_merge(
+    video_url: &str,
+    audio_url: &str,
+    headers: &[(String, String)],
+    dest: &Path,
+    prog: &DlProgress,
+    cancel: &AtomicBool,
+    opts: &DownloadOpts,
+) -> Result<(), String> {
+    if video_url.trim().is_empty() || audio_url.trim().is_empty() {
+        return Err("DASH 分轨地址不完整（缺少视频轨或音轨）".into());
+    }
+    if let Some(parent) = dest.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let base_name = dest
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "video".into());
+    let work = dest
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(format!(".dash_{}_{}_{}", base_name, std::process::id(), stamp));
+    // 清理上次异常退出遗留的同名合轨临时目录（同一保存文件不会并发下载）
+    if let Some(parent) = dest.parent() {
+        let prefix = format!(".dash_{}_", base_name);
+        if let Ok(rd) = std::fs::read_dir(parent) {
+            for e in rd.flatten() {
+                if e.file_name().to_string_lossy().starts_with(&prefix) {
+                    let _ = std::fs::remove_dir_all(e.path());
+                }
+            }
+        }
+    }
+    std::fs::create_dir_all(&work).map_err(|e| format!("创建合轨临时目录失败：{}", e))?;
+    let video_tmp = work.join("video.m4s");
+    let audio_tmp = work.join("audio.m4s");
+    let merged_tmp = work.join("merged.mp4");
+    let res = (|| -> Result<(), String> {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(12))
+            .timeout_read(Duration::from_secs(90))
+            .timeout_write(Duration::from_secs(25))
+            .build();
+        let v_len = probe_dash_size(&agent, video_url, headers);
+        let a_len = probe_dash_size(&agent, audio_url, headers);
+        let total = if v_len > 0 && a_len > 0 { v_len + a_len } else { 0 };
+        prog.total.store(total, Ordering::Relaxed);
+        prog.done.store(0, Ordering::Relaxed);
+        prog.set_msg("正在下载 DASH 视频轨…");
+        stream_dash_track(&agent, video_url, headers, &video_tmp, prog, cancel, 0, v_len, opts)?;
+        let v_done = std::fs::metadata(&video_tmp).map(|m| m.len()).unwrap_or(v_len);
+        if total > 0 {
+            prog.done.store(v_done.min(total), Ordering::Relaxed);
+        } else {
+            prog.done.store(v_done, Ordering::Relaxed);
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err("已取消".into());
+        }
+        prog.set_msg("正在下载 DASH 音轨…");
+        stream_dash_track(&agent, audio_url, headers, &audio_tmp, prog, cancel, v_done, a_len, opts)?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err("已取消".into());
+        }
+        // 合轨阶段：进度条 / 状态切到「合并中 n%」，避免停在 100% 像卡死
+        let dl_done = prog.done.load(Ordering::Relaxed);
+        prog.total.store(dl_done.max(1), Ordering::Relaxed);
+        prog.done.store(dl_done, Ordering::Relaxed);
+        prog.set_merging(true);
+        prog.set_merge_percent(0);
+        prog.set_msg("正在合并视频与音频…");
+        let mux_res = crate::dash::mux_mp4(&video_tmp, &audio_tmp, &merged_tmp, cancel, |pct| {
+            prog.set_merge_percent(pct as u64);
+        });
+        prog.set_merging(false);
+        mux_res?;
+        if dest.exists() {
+            let _ = std::fs::remove_file(dest);
+        }
+        if std::fs::rename(&merged_tmp, dest).is_err() {
+            std::fs::copy(&merged_tmp, dest).map_err(|e| format!("保存合并视频失败：{}", e))?;
+        }
+        let size = std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
+        prog.total.store(size.max(1), Ordering::Relaxed);
+        prog.done.store(size, Ordering::Relaxed);
+        prog.set_msg("");
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&work);
+    res
+}
+
+fn probe_dash_size(agent: &ureq::Agent, url: &str, headers: &[(String, String)]) -> u64 {
+    let mut req = agent.get(url);
+    for (k, v) in headers {
+        if !k.eq_ignore_ascii_case("range") {
+            req = req.set(k, v);
+        }
+    }
+    let resp = match req.set("Range", "bytes=0-0").call() {
+        Ok(r) => r,
+        Err(_) => return 0,
+    };
+    if let Some(cr) = resp.header("content-range") {
+        if let Some(total) = cr.rsplit('/').next().and_then(|s| s.trim().parse::<u64>().ok()) {
+            if total > 0 {
+                return total;
+            }
+        }
+    }
+    resp.header("content-length")
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
+fn stream_dash_track(
+    agent: &ureq::Agent,
+    url: &str,
+    headers: &[(String, String)],
+    path: &Path,
+    prog: &DlProgress,
+    cancel: &AtomicBool,
+    base_done: u64,
+    expected_len: u64,
+    opts: &DownloadOpts,
+) -> Result<(), String> {
+    let attempts = opts.attempts().max(1);
+    let mut last_err = String::new();
+    for attempt in 0..attempts {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("已取消".into());
+        }
+        let mut have = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        if expected_len > 0 && have >= expected_len {
+            prog.done.store(base_done + have, Ordering::Relaxed);
+            return Ok(());
+        }
+        let mut req = agent.get(url);
+        for (k, v) in headers {
+            let kl = k.to_ascii_lowercase();
+            if kl != "range" && kl != "host" && kl != "content-length" {
+                req = req.set(k, v);
+            }
+        }
+        if have > 0 {
+            req = req.set("Range", &format!("bytes={}-", have));
+        }
+        match req.call() {
+            Ok(resp) => {
+                let status = resp.status();
+                if status == 416 && have > 0 {
+                    // 已下完（或服务端拒绝继续 Range）：当作完成交给合轨校验
+                    prog.done.store(base_done + have, Ordering::Relaxed);
+                    return Ok(());
+                }
+                let append = status == 206 && have > 0;
+                if !append {
+                    have = 0;
+                }
+                let mut file = OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .append(append)
+                    .truncate(!append)
+                    .open(path)
+                    .map_err(|e| format!("创建分轨临时文件失败：{}", e))?;
+                let mut reader = resp.into_reader();
+                let mut buf = vec![0u8; opts.buffer_size.clamp(8 * 1024, 1024 * 1024)];
+                prog.done.store(base_done + have, Ordering::Relaxed);
+                let mut read_err: Option<String> = None;
+                loop {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err("已取消".into());
+                    }
+                    match reader.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            file.write_all(&buf[..n])
+                                .map_err(|e| format!("写入分轨临时文件失败：{}", e))?;
+                            have += n as u64;
+                            prog.done.store(base_done + have, Ordering::Relaxed);
+                        }
+                        Err(e) => {
+                            read_err = Some(format!("读取分轨数据中断：{}", e));
+                            break;
+                        }
+                    }
+                }
+                if read_err.is_none() && (expected_len == 0 || have >= expected_len) {
+                    return Ok(());
+                }
+                // 断流或连接提前结束：保留已写部分，下一轮带 Range 续传
+                last_err = match read_err {
+                    Some(e) => e,
+                    None => format!("分轨连接提前结束（{}/{} 字节）", have, expected_len),
+                };
+                if attempt + 1 < attempts {
+                    std::thread::sleep(Duration::from_millis(400 * (attempt as u64 + 1)));
+                }
+            }
+            Err(ureq::Error::Status(code, _)) => {
+                last_err = format!("HTTP {}", code);
+                if attempt + 1 < attempts {
+                    std::thread::sleep(Duration::from_millis(400 * (attempt as u64 + 1)));
+                }
+            }
+            Err(e) => {
+                last_err = format!("网络错误：{}", e);
+                if attempt + 1 < attempts {
+                    std::thread::sleep(Duration::from_millis(400 * (attempt as u64 + 1)));
+                }
+            }
+        }
+    }
+    Err(format!("DASH 分轨下载失败：{}", last_err))
 }
 #[cfg(test)]
 mod tests {

@@ -39,6 +39,8 @@ public class YunxScreen extends Page {
     private TextView suggestTv, parseStatusTv;
     private LinearLayout parseResultBox, favBox, accountsBox, shareHeaderBox;
     private boolean quotaRefreshing = false;
+    private boolean accountsRefreshing = false;
+    private JSONObject lastAccountsData;
     private long lastQuotaRefreshAt = 0L;
     private int lastSeenPanLogged = -1;
     private FrameLayout parseHost, bodyHost;
@@ -243,13 +245,24 @@ public class YunxScreen extends Page {
         driveSearch = Ui.input(act, "筛选当前目录文件名", false);
         driveSearch.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         driveSearchHolder = new LinearLayout(act);
+        driveSearchHolder.setOrientation(LinearLayout.HORIZONTAL);
+        driveSearchHolder.setGravity(Gravity.CENTER_VERTICAL);
         driveSearchHolder.setPadding(Ui.dp(12), 0, Ui.dp(12), 0);
-        driveSearchHolder.addView(driveSearch, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        driveSearchHolder.addView(driveSearch, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button driveSearchClear = Ui.clearBtn(driveSearch);
+        Ui.oneLine(driveSearchClear);
+        LinearLayout.LayoutParams dsclp = new LinearLayout.LayoutParams(Ui.dp(34), Ui.dp(38));
+        dsclp.leftMargin = Ui.dp(6);
+        driveSearchHolder.addView(driveSearchClear, dsclp);
         driveFilterRow.addView(driveSearchHolder);
         driveSearch.addTextChangedListener(new android.text.TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) { applyDriveFilter(); }
             @Override public void afterTextChanged(android.text.Editable s) {}
+        });
+        // 键盘「搜索」键 / 回车确认：收起键盘并立即按当前关键词筛选
+        Ui.searchAction(driveSearch, new Runnable() {
+            @Override public void run() { applyDriveFilter(); }
         });
 
 
@@ -504,7 +517,10 @@ public class YunxScreen extends Page {
                     new View.OnClickListener() { @Override public void onClick(View v) {
                         JSONObject env = act.sync("task.add_direct", Ui.kv("url", url, "name", fnEdit.getText().toString().trim()));
                         if (env.optBoolean("ok", false)) { act.toast("已开始下载"); Ui.hideKeyboard(act, fnEdit); }
-                        else act.toast(env.optString("error", "添加任务失败"));
+                        else {
+                            String err = env.optString("error", "添加任务失败");
+                            if (!act.handleDupError(err)) act.toast(err);
+                        }
                     } },
             }));
             parseResultBox.addView(c);
@@ -534,10 +550,12 @@ public class YunxScreen extends Page {
                         @Override public void onClick(View v) {
                             act.async("task.add_video", Ui.kv(
                                     "url", Ui.s(m, "url"), "file_name", Ui.s(m, "file_name"), "quality", Ui.s(m, "quality"),
-                                    "headers", m.optJSONArray("headers"), "is_hls", m.optBoolean("is_hls", false), "title", Ui.s(r, "title")),
+                                    "headers", m.optJSONArray("headers"), "is_hls", m.optBoolean("is_hls", false),
+                                    "audio_url", Ui.s(m, "audio_url"), "title", Ui.s(r, "title")),
                                     new MainActivity.Cb() {
                                         @Override public void done(boolean ok, Object data, String err) {
                                             if (ok) act.toast("已加入下载任务");
+                                            else if (err != null && act.handleDupError(err)) { /* 已弹重复下载选择窗 */ }
                                             else act.toast(err != null ? err : "添加任务失败");
                                         }
                                     });
@@ -773,7 +791,7 @@ public class YunxScreen extends Page {
                     if (c == 0 && sk > 0) act.toastWarn("所选文件已在下载任务中，未重复添加");
                     else if (sk > 0) act.toastWarn("已添加 " + c + " 个任务，跳过 " + sk + " 个重复任务");
                     else act.toast("已添加 " + c + " 个下载任务");
-                } else act.toast(err);
+                } else if (!act.handleDupError(err)) act.toast(err);
             }
         });
     }
@@ -884,6 +902,7 @@ public class YunxScreen extends Page {
             @Override public void done(boolean ok, Object data, String err) {
                 if (ok) {
                     JSONObject d = Ui.jo(data);
+                    lastAccountsData = d;
                     renderAccounts(d);
                     maybeAutoRefreshQuota(d);
                 }
@@ -944,11 +963,39 @@ public class YunxScreen extends Page {
             accountsBox.addView(t);
             return;
         }
-                accountsBox.addView(sectionTitle("云盘账号", "已登录 " + d.optInt("pan_logged", 0) + "/" + d.optInt("pan_total", 0)));
+        accountsBox.addView(sectionTitle("云盘账号", "已登录 " + d.optInt("pan_logged", 0) + "/" + d.optInt("pan_total", 0), new View.OnClickListener() {
+            @Override public void onClick(View v) { refreshAllAccounts(); }
+        }));
         addAccountCards(d.optJSONArray("pan"));
 
-        accountsBox.addView(sectionTitle("视频账号", "已登录 " + d.optInt("video_logged", 0) + "/" + d.optInt("video_total", 0)));
+        accountsBox.addView(sectionTitle("视频账号", "已登录 " + d.optInt("video_logged", 0) + "/" + d.optInt("video_total", 0), null));
         addAccountCards(d.optJSONArray("video"));
+    }
+
+    /** 云盘标题栏刷新按钮：与桌面端「刷新」一致，重新校验全部网盘 / 视频账号登录态并刷新昵称、容量等信息。 */
+    private void refreshAllAccounts() {
+        if (accountsRefreshing || quotaRefreshing) {
+            act.toast("正在刷新所有网盘信息…");
+            return;
+        }
+        accountsRefreshing = true;
+        quotaRefreshing = true;
+        lastQuotaRefreshAt = System.currentTimeMillis();
+        act.toast("正在刷新所有网盘信息…");
+        if (lastAccountsData != null) renderAccounts(lastAccountsData);
+        act.async("accounts.refresh", Ui.kv(), new MainActivity.Cb() {
+            @Override public void done(boolean ok, Object data, String err) {
+                accountsRefreshing = false;
+                quotaRefreshing = false;
+                if (ok) {
+                    loadAccounts();
+                    act.toast("已刷新所有网盘信息");
+                } else {
+                    if (lastAccountsData != null) renderAccounts(lastAccountsData);
+                    act.toast("刷新失败：" + (err == null || err.trim().isEmpty() ? "请稍后重试" : err.trim()));
+                }
+            }
+        });
     }
 
     /** 网盘平台卡片列表：横排紧凑单行卡片，竖向单列（与参考样式一致）。 */
@@ -965,7 +1012,12 @@ public class YunxScreen extends Page {
     }
 
     private LinearLayout sectionTitle(String label, String pillText) {
+        return sectionTitle(label, pillText, null);
+    }
+
+    private LinearLayout sectionTitle(String label, String pillText, View.OnClickListener refreshCb) {
         LinearLayout row = Ui.hBox(act);
+        row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(Ui.dp(14), Ui.dp(10), Ui.dp(14), Ui.dp(2));
         row.addView(Ui.tv(act, label, 15, Ui.text, true));
         TextView pill = Ui.tv(act, pillText, 11.5f, Ui.muted, false);
@@ -974,6 +1026,27 @@ public class YunxScreen extends Page {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.leftMargin = Ui.dp(8);
         row.addView(pill, lp);
+        if (refreshCb != null) {
+            if (accountsRefreshing) {
+                TextView busy = Ui.tv(act, "刷新中…", 11.5f, Ui.muted, false);
+                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                blp.leftMargin = Ui.dp(8);
+                row.addView(busy, blp);
+            }
+            View spacer = new View(act);
+            row.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+            android.widget.ImageButton refresh = new android.widget.ImageButton(act);
+            refresh.setImageDrawable(new Ui.LineIconDrawable(Ui.LineIconDrawable.KIND_REFRESH, Ui.text2, Ui.dp(18)));
+            refresh.setScaleType(ImageView.ScaleType.CENTER);
+            refresh.setPadding(0, 0, 0, 0);
+            refresh.setContentDescription("刷新所有网盘信息");
+            refresh.setBackground(Ui.pressableBg(Ui.card, Ui.border, 8));
+            refresh.setEnabled(!accountsRefreshing && !quotaRefreshing);
+            refresh.setAlpha(accountsRefreshing || quotaRefreshing ? 0.4f : 1f);
+            refresh.setOnClickListener(refreshCb);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(Ui.dp(32), Ui.dp(32));
+            row.addView(refresh, rlp);
+        }
         return row;
     }
 
@@ -1685,7 +1758,7 @@ public class YunxScreen extends Page {
                     if (c == 0 && sk > 0) act.toastWarn("该文件已在下载任务中，未重复添加");
                     else if (sk > 0) act.toastWarn("已添加 " + c + " 个任务，跳过 " + sk + " 个重复任务");
                     else act.toast("已添加 " + c + " 个下载任务");
-                } else act.toast(err);
+                } else if (!act.handleDupError(err)) act.toast(err);
             }
         });
     }

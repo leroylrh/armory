@@ -54,7 +54,7 @@ public class MainActivity extends android.app.Activity {
         @Override public void run() { runClipboardCheck(); }
     };
     private final Map<String, Cb> pending = new ConcurrentHashMap<>();
-    private final List<Button> taskButtons = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private final List<TaskButton> taskButtons = new java.util.concurrent.CopyOnWriteArrayList<>();
     public long lastTasksRev = 0;
     public JSONArray lastTasks = new JSONArray();
     public int runningTasks = 0;
@@ -104,6 +104,15 @@ public class MainActivity extends android.app.Activity {
                 applyThemeColors(s != null ? s.optString("theme", "system") : "system");
                 BootReceiver.saveEnabled(this, s != null && s.optBoolean("auto_start", false));
             }
+            // 将设备实际支持的 ABI 注入 Rust 核心，Komi Store 推荐 APK 时据此过滤不可安装包
+            try {
+                JSONArray abis = new JSONArray();
+                String[] sup = android.os.Build.SUPPORTED_ABIS;
+                if (sup != null) for (String abi : sup) abis.put(abi);
+                JSONObject ka = Ui.kv();
+                ka.put("abis", abis);
+                syncData("komi.set_abis", ka);
+            } catch (Throwable ignored) {}
         }
 
         rootColumn = Ui.vBox(this);
@@ -496,9 +505,9 @@ public class MainActivity extends android.app.Activity {
         return row;
     }
 
-    /** 生成「任务」入口按钮并纳入运行数同步；供各页头及详情页顶栏共用。 */
+    /** 生成「任务」入口按钮并纳入运行数 / 总进度同步；供各页头及详情页顶栏共用。 */
     public Button taskButton() {
-        Button jb = Ui.btn(this, "任务", Ui.BTN_NORMAL);
+        TaskButton jb = new TaskButton(this);
         jb.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { showJobs(); }
         });
@@ -509,7 +518,33 @@ public class MainActivity extends android.app.Activity {
 
     private void refreshTaskButtons() {
         String label = runningTasks > 0 ? "任务 " + runningTasks : "任务";
-        for (Button b : taskButtons) b.setText(label);
+        float progress = taskTotalProgress();
+        for (TaskButton b : taskButtons) {
+            b.setText(label);
+            b.setTaskProgress(progress);
+        }
+    }
+
+    /** 运行中任务的整体进度：按总字节数加权；没有运行中任务返回 -1，未知总大小返回 0.08 作为运行提示弧。 */
+    private float taskTotalProgress() {
+        if (runningTasks <= 0) return -1f;
+        long done = 0L, total = 0L;
+        JSONArray arr = lastTasks;
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                if (o.optInt("status", 0) != 1) continue;
+                long t = o.optLong("total", 0L);
+                long d = o.optLong("done", 0L);
+                if (t > 0L) {
+                    done += Math.max(0L, Math.min(d, t));
+                    total += t;
+                }
+            }
+        }
+        if (total <= 0L) return 0.08f;
+        return (float) Math.max(0.02, Math.min(1.0, (double) done / (double) total));
     }
 
     // ---------------- Bridge helpers ----------------
@@ -579,13 +614,124 @@ public class MainActivity extends android.app.Activity {
         if (!env.optBoolean("ok", false)) armoryShowToast(env.optString("error", "操作失败"));
     }
 
-    public void showJobs() {
-        if (jobsDialog != null && jobsDialog.isShowing()) return;
-        jobsDialog = new JobsDialog(this);
+    public void showJobs() { showJobs(0); }
+
+    /** focusId > 0 时打开任务队列并把对应任务卡片滚到可见区域、琥珀色高亮几秒 */
+    public void showJobs(long focusId) {
+        if (jobsDialog != null && jobsDialog.isShowing()) {
+            if (focusId > 0) jobsDialog.focusTask(focusId);
+            return;
+        }
+        jobsDialog = new JobsDialog(this, focusId);
         jobsDialog.setOnDismissListener(new android.content.DialogInterface.OnDismissListener() {
             @Override public void onDismiss(android.content.DialogInterface dialog) { jobsDialog = null; }
         });
         jobsDialog.show();
+    }
+
+    /**
+     * 重复下载拦截：Rust 在判重失败时返回 `DUP:{任务JSON}`。
+     * 这里弹窗让用户选「继续下载 / 重新下载」「跳至任务（定位本文件）」「取消」；
+     * 文件已不在本地时主按钮换成「重新下载」。返回 true 表示已识别并处理（调用方不要再 toast）。
+     */
+    public boolean handleDupError(String err) {
+        if (err == null || !err.startsWith("DUP:")) return false;
+        JSONObject t;
+        try {
+            t = new JSONObject(err.substring(4));
+        } catch (Throwable e) {
+            return false;
+        }
+        showDupDialog(t);
+        return true;
+    }
+
+    private void showDupDialog(final JSONObject t) {
+        final long id = t.optLong("id", 0);
+        final int status = t.optInt("status", 0);
+        final boolean hasFile = t.optBoolean("has_file", false);
+        final String label = Ui.s(t, "label", Ui.s(t, "name", "该文件"));
+        final String fileName = Ui.s(t, "name");
+        String stText = status == 1 ? "正在下载" : status == 2 ? "已暂停" : status == 3 ? "已完成" : status == 4 ? "下载失败" : status == 5 ? "已取消" : "队列中";
+        // 已完成 / 失败 / 已取消，但任务的文件已经不在本地 → 主按钮换成「重新下载」
+        final boolean fileMissing = !hasFile && (status == 3 || status == 4 || status == 5);
+        // 已完成且有文件 → 主按钮「打开文件」（APK 即调起安装）；进行中 / 排队中 → 主按钮「查看进度」并隐藏重复的「跳至任务」
+        final boolean openFile = !fileMissing && status == 3;
+        final boolean locateOnly = !fileMissing && (status == 1 || status == 0);
+        StringBuilder msg = new StringBuilder();
+        msg.append("任务：").append(label);
+        if (!fileName.isEmpty()) msg.append("\n文件：").append(fileName);
+        msg.append("\n状态：").append(stText);
+        if (fileMissing) {
+            msg.append("\n\n任务里的文件已不在本地，可以重新下载。");
+        } else if (openFile) {
+            msg.append("\n\n该文件已下载完成，可直接打开文件或跳至任务查看。");
+        } else if (locateOnly) {
+            msg.append("\n\n该文件正在下载，可查看任务进度。");
+        } else if (status == 2) {
+            msg.append("\n\n该文件已暂停下载，可继续下载或跳至任务查看进度。");
+        } else {
+            msg.append("\n\n该文件已在下载任务中，可继续下载（重试）或跳至任务。");
+        }
+        final String name = label;
+        final String primaryLabel = fileMissing ? "重新下载" : openFile ? "打开文件" : locateOnly ? "查看进度" : "继续下载";
+        android.app.AlertDialog.Builder b = Ui.alert(this)
+                .setTitle(fileMissing ? "文件已不在本地" : "该文件已在任务中")
+                .setMessage(msg.toString())
+                .setPositiveButton(primaryLabel, new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface d, int w) {
+                        if (fileMissing) {
+                            runDupTaskOp(id, "redownload", false, name);
+                            return;
+                        }
+                        if (openFile) {
+                            taskOp(id, "open");
+                            return;
+                        }
+                        if (status == 2 || status == 4 || status == 5) {
+                            runDupTaskOp(id, "resume", status == 2, name);
+                        } else {
+                            // 进行中 / 队列中：主按钮就是定位到对应任务，不再显示重复的「跳至任务」
+                            showJobs(id);
+                        }
+                    }
+                })
+                .setNegativeButton("取消", null);
+        if (!locateOnly) {
+            b.setNeutralButton("跳至任务（定位本文件）", new android.content.DialogInterface.OnClickListener() {
+                @Override public void onClick(android.content.DialogInterface d, int w) { showJobs(id); }
+            });
+        }
+        android.app.AlertDialog d = b.create();
+        d.show();
+        try { d.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setTextColor(Ui.text); } catch (Throwable ignored) {}
+        try { d.getButton(android.app.AlertDialog.BUTTON_NEUTRAL).setTextColor(Ui.text); } catch (Throwable ignored) {}
+        try { d.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).setTextColor(Ui.text); } catch (Throwable ignored) {}
+    }
+
+    /** 后台执行 task.op（resume / redownload），完成后 toast 并在任务队列里定位新任务 */
+    private void runDupTaskOp(final long id, final String op, final boolean isResume, final String name) {
+        new Thread(new Runnable() {
+            @Override public void run() {
+                JSONObject env = sync("task.op", Ui.kv("id", id, "op", op));
+                final boolean ok = env.optBoolean("ok", false);
+                final String e = env.optString("error", "");
+                Object data = env.opt("data");
+                JSONObject dd = data instanceof JSONObject ? (JSONObject) data : null;
+                final long newId = dd != null ? dd.optLong("id", 0) : 0;
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (!ok) {
+                            if (!handleDupError(e)) toast(e.isEmpty() ? "操作失败" : e);
+                            return;
+                        }
+                        if (isResume) toast("已继续下载：" + name);
+                        else toast("已重新开始下载：" + name);
+                        showJobs(newId > 0 ? newId : 0);
+                    }
+                });
+            }
+        }).start();
     }
 
     /** 本机软件「在 Komi Store 中显示」：切到 Komi 页并直接打开对应 GitHub 仓库详情。 */
@@ -619,12 +765,12 @@ public class MainActivity extends android.app.Activity {
             }
             lastTasksRev = t.optLong("tasks_rev", lastTasksRev);
             runningTasks = t.optInt("running_tasks", 0);
-            refreshTaskButtons();
             JSONArray arr = t.optJSONArray("tasks");
             if (arr != null) {
                 lastTasks = arr;
                 if (jobsDialog != null && jobsDialog.isShowing()) jobsDialog.onTasks(arr, t);
             }
+            refreshTaskButtons();
             // 系统通知栏下载进度（前台服务常驻通知，下载结束自动移除）
             DownloadForegroundService.sync(this, arr != null ? arr : lastTasks, runningTasks);
             if (runningTasks > 0 && !hasNotificationPermission() && !askedNotifPermThisSession
@@ -1144,6 +1290,38 @@ public class MainActivity extends android.app.Activity {
             getContentResolver().delete(uri, null, null);
         } catch (SecurityException e) {
             throw new Exception("没有权限删除该文件：" + e.getMessage());
+        }
+    }
+
+    /**
+     * 判断下载完成时发布到公共「下载/armory」的文件是否还在（uri 形式与 deleteArmoryFile 一致），
+     * 用于任务完成但文件被外部删除后提示「重新下载」。
+     */
+    public boolean armoryFileExists(String uriStr) {
+        if (uriStr == null) return false;
+        String s = uriStr.trim();
+        if (s.isEmpty()) return false;
+        try {
+            Uri uri = Uri.parse(s);
+            if ("content".equals(uri.getScheme()) && ArmoryFilesProvider.AUTHORITY.equals(uri.getAuthority())) {
+                String enc = uri.getEncodedPath();
+                if (enc == null || !enc.startsWith("/f/")) return false;
+                return new File(Uri.decode(enc.substring(3))).isFile();
+            }
+            if ("file".equals(uri.getScheme())) {
+                String p = uri.getPath();
+                return p != null && new File(p).isFile();
+            }
+            try (android.database.Cursor c = getContentResolver().query(uri, new String[]{"_id"}, null, null, null)) {
+                if (c != null) return c.moveToFirst();
+            }
+            try (android.content.res.AssetFileDescriptor fd = getContentResolver().openAssetFileDescriptor(uri, "r")) {
+                return fd != null;
+            } catch (Throwable ignored) {
+                return false;
+            }
+        } catch (Throwable t) {
+            return false;
         }
     }
 

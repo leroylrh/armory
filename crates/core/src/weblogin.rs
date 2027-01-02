@@ -27,6 +27,13 @@ pub enum Probe {
 
 const SCRIPT_123: &str = r#"(function(){try{return String(localStorage.getItem('authorToken')||'');}catch(e){return '';}})()"#;
 
+// 城通网盘网页端（my.ctfile.com）：登录令牌存于 sessionStorage（token / refresh_token / access_token_expiry）。
+// 直接返回给核心解析成 kind=ctweb 的凭据，驱动改用官方 /home/file/... 网页接口，不依赖会员开放接口。
+const SCRIPT_CHENGTONG: &str = r#"(function(){try{
+var t=sessionStorage.getItem('token');if(!t)return '';
+return JSON.stringify({kind:'ctweb',token:t,refresh_token:sessionStorage.getItem('refresh_token')||'',expires_ms:parseInt(sessionStorage.getItem('access_token_expiry')||'0',10)||0});
+}catch(e){return '';}})()"#;
+
 // 阿里云盘网页端登录态保存在 localStorage / sessionStorage（`token` 整段 JSON，含 access_token / refresh_token）
 const SCRIPT_ALIYUN: &str = r#"(function(){try{
 var pick='';
@@ -170,6 +177,12 @@ pub fn specs() -> &'static [LoginSpec] {
             },
         },
         LoginSpec {
+            key: "chengtong",
+            label: "城通网盘",
+            url: "https://my.ctfile.com/login",
+            probe: Probe::Script { js: SCRIPT_CHENGTONG, parse: parse_chengtong },
+        },
+        LoginSpec {
             key: "guangya",
             label: "光鸭云盘",
             url: "https://www.guangyapan.com/oauth/login",
@@ -230,6 +243,41 @@ fn parse_123(raw: &str) -> Option<String> {
         return None;
     }
     Some(format!("authorToken={}", token))
+}
+
+/// 城通网盘：sessionStorage 里的网页端访问令牌（访问 api.ctfile.com 的 /home/... 接口）
+fn parse_chengtong(raw: &str) -> Option<String> {
+    let text = json_string(raw).unwrap_or_else(|| raw.trim().to_string());
+    let t = text.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_str(t).ok()?;
+    if v.get("kind").and_then(|x| x.as_str()) != Some("ctweb") {
+        return None;
+    }
+    let token = v
+        .get("token")
+        .or_else(|| v.get("access_token"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches("Bearer ")
+        .trim();
+    if token.len() < 16 || token.chars().any(|c| c.is_whitespace()) {
+        return None;
+    }
+    let refresh = v.get("refresh_token").and_then(|x| x.as_str()).unwrap_or("").trim();
+    let expires_ms = v.get("expires_ms").and_then(|x| x.as_u64()).unwrap_or(0);
+    Some(
+        serde_json::json!({
+            "kind": "ctweb",
+            "token": token,
+            "refresh_token": refresh,
+            "expires_ms": expires_ms,
+        })
+        .to_string(),
+    )
 }
 
 /// 阿里云盘：localStorage token JSON（保留含 refresh_token 的对象）；也接受直接粘贴 refresh_token 原文
@@ -337,6 +385,22 @@ mod tests {
     fn xunlei_script_uses_api_client_id() {
         // 网页端 localStorage 键名必须与接口签名用的 clientId 一致，避免字母顺序写错导致永远读不到凭据
         assert!(SCRIPT_XUNLEI.contains(&format!("'{}'", crate::drive::XL_WEB_CLIENT_ID)));
+    }
+
+    #[test]
+    fn chengtong_login_spec_captures_web_token() {
+        let spec = spec_for("chengtong").expect("城通网盘应有网页登录规格");
+        assert!(matches!(spec.probe, Probe::Script { .. }));
+        assert!(spec.url.contains("my.ctfile.com"));
+        let inner = r#"{"kind":"ctweb","token":"eyJhbGciOiJIUzI1NiJ9.abcdef.ghijkl","refresh_token":"rt-1234567890","expires_ms":1893456000000}"#;
+        let raw = serde_json::to_string(inner).unwrap();
+        let out = parse_chengtong(&raw).expect("应解析出 ctweb 凭据");
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["kind"], "ctweb");
+        assert_eq!(v["token"], "eyJhbGciOiJIUzI1NiJ9.abcdef.ghijkl");
+        assert_eq!(v["refresh_token"], "rt-1234567890");
+        assert!(parse_chengtong("\"\"").is_none());
+        assert!(parse_chengtong(r#""{"kind":"other","token":"eyJhbGciOiJIUzI1NiJ9.abcdef.ghijkl"}""#).is_none());
     }
 
     #[test]

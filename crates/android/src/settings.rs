@@ -80,6 +80,7 @@ pub fn load() -> Settings {
     if !exists {
         s.keep_awake = true;
     }
+    s.migrate_download_threads_v225();
     s.dirty = false;
     set_active(&s);
     util::set_download_root(&s.download_dir);

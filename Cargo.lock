@@ -200,7 +200,7 @@ dependencies = [
 
 [[package]]
 name = "armory-android"
-version = "2.2.4"
+version = "2.2.5"
 dependencies = [
  "armory-core",
  "eframe",
@@ -215,7 +215,7 @@ dependencies = [
 
 [[package]]
 name = "armory-core"
-version = "2.2.4"
+version = "2.2.5"
 dependencies = [
  "aes",
  "base64 0.22.1",
@@ -3411,7 +3411,7 @@ dependencies = [
 
 [[package]]
 name = "software-hub"
-version = "2.2.4"
+version = "2.2.5"
 dependencies = [
  "armory-core",
  "base64 0.22.1",

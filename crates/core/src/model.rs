@@ -105,7 +105,7 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 fn d_threads() -> usize {
-    8
+    32
 }
 fn d_conc() -> usize {
     2
@@ -231,6 +231,9 @@ pub struct Settings {
     /// 自动同步：启动后与定时间隔自动检查远端并同步（对齐 Joplin 的后台定时同步）
     #[serde(default = "d_true")]
     pub sync_auto: bool,
+    /// 2.2.5 一次迁移标记：旧默认下载线程 8 对齐 YunX 原版默认 32
+    #[serde(default)]
+    pub threads_v225_migrated: bool,
     #[serde(skip)]
     pub dirty: bool,
 }
@@ -269,12 +272,22 @@ impl Default for Settings {
             sync_pan_dir: String::new(),
             sync_password: String::new(),
             sync_auto: true,
+            threads_v225_migrated: false,
             dirty: false,
         }
     }
 }
 
 impl Settings {
+    /// 2.2.5：把旧版默认 8 线程一次性迁移到 YunX 原版默认 32 线程（用户手动改过其它值则保留）
+    pub fn migrate_download_threads_v225(&mut self) {
+        if !self.threads_v225_migrated {
+            if self.threads == 8 {
+                self.threads = 32;
+            }
+            self.threads_v225_migrated = true;
+        }
+    }
     /// 下载根目录：自定义目录，或默认 `%USERPROFILE%\Downloads\SoftwareHub`
     pub fn download_root(&self) -> std::path::PathBuf {
         let raw = self.download_dir.trim().trim_matches('"').to_string();

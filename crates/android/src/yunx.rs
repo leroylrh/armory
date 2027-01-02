@@ -624,6 +624,9 @@ impl YunxUi {
         }
         let parsed = yunx::detect(&text);
         match parsed.platform {
+            yunx::Platform::Unknown => {
+                self.stage = Stage::Error("无法识别分享链接".into());
+            }
             yunx::Platform::Direct | yunx::Platform::GitHub => {
                 self.filename = download::file_name_of(&parsed.url);
                 self.stage = Stage::Direct { url: parsed.url };
@@ -1832,6 +1835,7 @@ impl YunxUi {
             headers: media.headers.clone(),
             is_hls: media.is_hls,
             title: title.to_string(),
+            audio_url: media.audio_url.clone(),
         });
         YunxDownload {
             label,
@@ -1839,7 +1843,9 @@ impl YunxUi {
             resume,
             run: Box::new(move |prog, cancel| {
                 let (opts, threads, mirrors) = crate::settings::download_profile();
-                if media.is_hls {
+                if !media.audio_url.trim().is_empty() {
+                    video::download_dash_merge(&media.url, &media.audio_url, &media.headers, &dest, prog, cancel, &opts)
+                } else if media.is_hls {
                     video::download_hls(&media.url, &media.headers, &dest, prog, cancel, &opts)
                 } else {
                     let agent = download::new_agent();

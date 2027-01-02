@@ -163,6 +163,9 @@ pub(crate) enum TaskResume {
         headers: Vec<(String, String)>,
         is_hls: bool,
         title: String,
+        /// B 站 DASH 分离音轨（旧 jobs.json 无此字段，默认空）
+        #[serde(default)]
+        audio_url: String,
     },
     Drive {
         platform: yunx::Platform,
@@ -787,6 +790,7 @@ impl ArmoryApp {
                 headers,
                 is_hls,
                 title,
+                audio_url,
             } => {
                 let media = video::VideoMedia {
                     url,
@@ -796,6 +800,7 @@ impl ArmoryApp {
                     quality,
                     headers,
                     is_hls,
+                    audio_url,
                 };
                 let job = self.yunx.video_download(media, &title);
                 self.submit_yunx_job(ctx, job);

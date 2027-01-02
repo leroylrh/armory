@@ -37,6 +37,9 @@ pub struct DlProgress {
     /// 最近 3 秒的 (采样时刻, 已完成字节) 滑动窗口，用于显示实时速度（参考 YunX / Mister Downloader）
     samples: Mutex<VecDeque<(Instant, u64)>>,
     pub msg: Mutex<String>,
+    /// DASH 分轨合轨阶段：任务已下载完两轨，正在重封装（界面显示「合并中 n%」）
+    pub merging: AtomicBool,
+    pub merge_percent: AtomicU64,
 }
 
 impl DlProgress {
@@ -48,7 +51,24 @@ impl DlProgress {
             start: Mutex::new(now),
             samples: Mutex::new(VecDeque::from([(now, 0u64)])),
             msg: Mutex::new(String::new()),
+            merging: AtomicBool::new(false),
+            merge_percent: AtomicU64::new(0),
         })
+    }
+    pub fn set_merging(&self, on: bool) {
+        self.merging.store(on, Ordering::Relaxed);
+        if !on {
+            self.merge_percent.store(0, Ordering::Relaxed);
+        }
+    }
+    pub fn is_merging(&self) -> bool {
+        self.merging.load(Ordering::Relaxed)
+    }
+    pub fn set_merge_percent(&self, pct: u64) {
+        self.merge_percent.store(pct.min(100), Ordering::Relaxed);
+    }
+    pub fn merge_pct(&self) -> u64 {
+        self.merge_percent.load(Ordering::Relaxed).min(100)
     }
     /// 暂停后继续执行前清空上一轮的进度 / 速度计时（下载器会从断点重新填充 done/total）
     pub fn reset(&self) {
@@ -65,6 +85,8 @@ impl DlProgress {
         if let Ok(mut g) = self.msg.lock() {
             g.clear();
         }
+        self.merging.store(false, Ordering::Relaxed);
+        self.merge_percent.store(0, Ordering::Relaxed);
     }
     /// 本轮已用时长
     pub fn elapsed(&self) -> Duration {

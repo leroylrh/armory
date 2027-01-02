@@ -262,6 +262,42 @@ pub fn delete_published_file(uri: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// 判断下载完成时发布到公共「下载/armory」的文件是否还在（`uri` 为发布时记录的 content:// URI）。
+/// 未初始化 Android 环境或 JNI 调用异常时偏向返回 true，避免把仍存在的文件误判为已丢失。
+pub fn published_file_exists(uri: &str) -> bool {
+    if uri.trim().is_empty() {
+        return false;
+    }
+    let Some((vm_ptr, act)) = share::target() else {
+        return true;
+    };
+    let Ok(vm) = (unsafe { JavaVM::from_raw(vm_ptr as *mut RawJavaVM) }) else {
+        return true;
+    };
+    let Ok(mut env) = vm.attach_current_thread() else {
+        return true;
+    };
+    let activity = unsafe { JObject::from_raw(act as jobject) };
+    let res: jni::errors::Result<bool> = (|| {
+        let u = env.new_string(uri)?;
+        let r = env.call_method(
+            &activity,
+            "armoryFileExists",
+            "(Ljava/lang/String;)Z",
+            &[(&u).into()],
+        )?;
+        let _ = env.delete_local_ref(u);
+        Ok(r.z().unwrap_or(true))
+    })();
+    match res {
+        Ok(v) => v,
+        Err(_) => {
+            let _ = take_exception_text(&mut env);
+            true
+        }
+    }
+}
+
 /// 用系统文件管理器打开公共「下载/Armory」目录（不存在时回退到「下载」）
 pub fn open_downloads_dir() -> Result<(), String> {
     let (vm_ptr, act) = share::target().ok_or_else(|| "未初始化 Android 环境".to_string())?;

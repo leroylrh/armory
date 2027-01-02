@@ -58,6 +58,12 @@ public class WebLoginActivity extends Activity {
         "return JSON.stringify(obj);" +
         "}catch(e){return '';}})()";
 
+    private static final String SCRIPT_CHENGTONG =
+        "(function(){try{" +
+        "var t=sessionStorage.getItem('token');if(!t)return '';" +
+        "return JSON.stringify({kind:'ctweb',token:t,refresh_token:sessionStorage.getItem('refresh_token')||'',expires_ms:parseInt(sessionStorage.getItem('access_token_expiry')||'0',10)||0});" +
+        "}catch(e){return '';}})()";
+
     private static final String SCRIPT_GUANGYA =
         "(function(){try{" +
         "var pick=null,keyUsed='';" +
@@ -211,7 +217,8 @@ public class WebLoginActivity extends Activity {
         String js = "123".equals(key) ? SCRIPT_123
             : ("xunlei".equals(key) ? SCRIPT_XUNLEI
             : ("aliyun".equals(key) ? SCRIPT_ALIYUN
-            : ("guangya".equals(key) ? SCRIPT_GUANGYA : null)));
+            : ("guangya".equals(key) ? SCRIPT_GUANGYA
+            : ("chengtong".equals(key) ? SCRIPT_CHENGTONG : null))));
         if (js != null && !probing) {
             probing = true;
             try {

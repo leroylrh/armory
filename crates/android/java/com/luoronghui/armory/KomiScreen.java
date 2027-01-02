@@ -29,6 +29,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /** Komi Store 原生页面：发现 / 排行榜 / 已安装 / 收藏 / 星标 / 仓库 + 详情与三段翻译。
  *  skillsMode = true 时作为 SKILLS（GitHub）仓库页签：模板相同，查询类型固定为 agent-skills，并用 SKILLS 专属分类。 */
@@ -45,6 +46,8 @@ public class KomiScreen extends Page {
     private Button platformChip, categoryChip, tokenToggleBtn;
     private TextView loadMoreTv;
     private View loadMoreWrap;
+    private android.widget.ProgressBar listLoadingBar;
+    private boolean topLoading = false;
     private long lastLoadMoreAt = 0L;
     private Button[] chartChips = new Button[3];
 
@@ -281,23 +284,22 @@ public class KomiScreen extends Page {
         int initSH = Ui.dp(Ui.isLandscape(act) ? 36 : 40);
         LinearLayout.LayoutParams seLp0 = new LinearLayout.LayoutParams(0, initSH, 1f);
         searchRow.addView(searchEdit, seLp0);
+        Button searchClear = Ui.clearBtn(searchEdit);
+        Ui.oneLine(searchClear);
+        LinearLayout.LayoutParams sclp = new LinearLayout.LayoutParams(Ui.dp(34), initSH);
+        sclp.leftMargin = Ui.dp(6);
+        searchRow.addView(searchClear, sclp);
         Button searchBtn = Ui.btn(act, "搜索", Ui.BTN_NORMAL);
         Ui.oneLine(searchBtn);
         searchBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 Ui.hideKeyboard(act, searchEdit);
-                String q = searchEdit.getText().toString().trim();
-                if (tab == 0 && q.equals(committedQuery)
-                        && (skillsMode ? skillCategory.equals("全部") : category.equals("全部"))) return; // 相同搜索不重复拉取
-                saveCurrentCache(false);
-                category = "全部";
-                skillCategory = "全部";
-                committedQuery = q;
-                tab = 0;
-                tabCaches.remove(cacheKey()); // 主动点搜索视为重新搜索
-                loadTab(true);
-                updateChrome();
+                submitSearchFromBox();
             }
+        });
+        // 键盘「搜索」键 / 回车直接搜索（与点搜索按钮一致）
+        Ui.searchAction(searchEdit, new Runnable() {
+            @Override public void run() { submitSearchFromBox(); }
         });
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(Ui.dp(74), initSH);
         slp.leftMargin = Ui.dp(8);
@@ -321,6 +323,14 @@ public class KomiScreen extends Page {
         subTv.setPadding(Ui.dp(14), 0, Ui.dp(14), Ui.dp(4));
         // 平台与分类已在筛选按钮上展示，不再显示重复的摘要行
         subTv.setVisibility(View.GONE);
+
+        listLoadingBar = new android.widget.ProgressBar(act, null, android.R.attr.progressBarStyleHorizontal);
+        listLoadingBar.setIndeterminate(true);
+        try {
+            listLoadingBar.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(Ui.accent));
+        } catch (Throwable ignored) {}
+        listLoadingBar.setVisibility(View.GONE);
+        mainView.addView(listLoadingBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(3)));
 
         FrameLayout listWrap = new FrameLayout(act);
         listView = new ListView(act);
@@ -475,6 +485,22 @@ public class KomiScreen extends Page {
         }
     }
 
+    /** 按搜索框当前关键词提交搜索（点「搜索」按钮或按键盘搜索 / 回车共用）。 */
+    private void submitSearchFromBox() {
+        if (searchEdit == null) return;
+        String q = searchEdit.getText().toString().trim();
+        if (tab == 0 && q.equals(committedQuery)
+                && (skillsMode ? skillCategory.equals("全部") : category.equals("全部"))) return; // 相同搜索不重复拉取
+        saveCurrentCache(false);
+        category = "全部";
+        skillCategory = "全部";
+        committedQuery = q;
+        tab = 0;
+        tabCaches.remove(cacheKey()); // 主动搜索视为重新搜索
+        loadTab(true);
+        updateChrome();
+    }
+
     private void updateChrome() {
         rebuildTabChips();
         // SKILLS（GitHub）仓库固定按 topic:agent-skills 查询，不显示平台筛选，改显示 SKILLS 专属分类（发现 / 排行榜均生效）
@@ -498,6 +524,7 @@ public class KomiScreen extends Page {
 
         tokenRow.setVisibility(View.GONE);
         subTv.setVisibility(View.GONE);
+        if (listLoadingBar != null) listLoadingBar.setVisibility(topLoading ? View.VISIBLE : View.GONE);
         updateFooter();
     }
 
@@ -507,7 +534,7 @@ public class KomiScreen extends Page {
 
     private void updateFooter() {
         if (loadMoreWrap == null) return;
-        boolean show = loading && !items.isEmpty() && canPaginate();
+        boolean show = loading && !topLoading && !items.isEmpty() && canPaginate();
         loadMoreWrap.setVisibility(show ? View.VISIBLE : View.GONE);
     }
 
@@ -653,6 +680,7 @@ public class KomiScreen extends Page {
         TabCache c = tabCaches.get(key);
         if (c != null && c.loaded) {
             loading = false;
+            topLoading = false;
             items.clear();
             items.addAll(c.items);
             page = c.page;
@@ -674,6 +702,7 @@ public class KomiScreen extends Page {
 
     private void loadLocalLists(boolean preserveScroll) {
         final int oldPos = preserveScroll && listView != null ? listView.getFirstVisiblePosition() : 0;
+        topLoading = false;
         loading = true;
         JSONObject d = act.syncData("komi.local_lists", Ui.kv());
         items.clear();
@@ -719,12 +748,22 @@ public class KomiScreen extends Page {
         final String reqQuery = committedQuery;
         final int reqPage = reset ? 1 : (page + 1);
         loading = true;
-        if (reset) items.clear();
-        adapter.notifyDataSetChanged();
+        if (reset) {
+            // 已有旧列表时保留旧结果，只在顶部显示加载条，等新结果回来再整体替换，避免搜索 / 筛选时白屏
+            topLoading = !items.isEmpty();
+            if (!topLoading) {
+                items.clear();
+                adapter.notifyDataSetChanged();
+            }
+        } else {
+            topLoading = false;
+        }
         updateChrome();
         if (items.isEmpty()) {
             emptyTv.setVisibility(View.VISIBLE);
             emptyTv.setText("正在加载仓库列表…");
+        } else {
+            emptyTv.setVisibility(View.GONE);
         }
 
         JSONObject args;
@@ -781,6 +820,7 @@ public class KomiScreen extends Page {
                 boolean stillHere = (req == reqSeq && reqKey.equals(cacheKey()));
                 if (stillHere) {
                     loading = false;
+                    topLoading = false;
                     items.clear();
                     items.addAll(rc.items);
                     hasMore = rc.hasMore;
@@ -1228,19 +1268,17 @@ public class KomiScreen extends Page {
 
         } // SKILLS 详情页不提供下载 / 安装
 
-        if (!skillsMode) {
-            // ---------- 最新 Release ----------
-            DRow rhRow = new DRow(T_REL_HEAD);
-            rhRow.flags = rel != null ? 1 : 0;
-            dRows.add(rhRow);
-            if (rel != null) {
-                String relZh = Ui.s(detailData, "release_zh");
-                String relBody = Ui.s(rel, "body");
-                String relText = (showZhRelease && !relZh.isEmpty()) ? relZh : relBody;
-                DRow rb = new DRow(T_REL_SCROLL);
-                rb.s1 = relText;
-                dRows.add(rb);
-            }
+        // ---------- 最新 Release（SKILLS 也展示版本、日期、说明与翻译，仅不显示下载 / 安装资产） ----------
+        DRow rhRow = new DRow(T_REL_HEAD);
+        rhRow.flags = rel != null ? 1 : 0;
+        dRows.add(rhRow);
+        if (rel != null) {
+            String relZh = Ui.s(detailData, "release_zh");
+            String relBody = Ui.s(rel, "body");
+            String relText = (showZhRelease && !relZh.isEmpty()) ? relZh : relBody;
+            DRow rb = new DRow(T_REL_SCROLL);
+            rb.s1 = relText;
+            dRows.add(rb);
         }
 
         // ---------- README（普通卡片正文，不拆列表行） ----------
@@ -1353,7 +1391,47 @@ public class KomiScreen extends Page {
         return t.trim();
     }
 
-    // ---------- 平台判定与推荐（对齐 komi.rs asset_platform / is_aux_asset / recommend_in） ----------
+    // ---------- 平台判定与推荐（完整对齐原版 AssetPlatform / AssetArchitectureMatcher / AssetSelector） ----------
+    private static final int ARCH_FOREIGN = -2;
+    private static final int ARCH_UNIVERSAL_MATCH = -1;
+    private static final int ARCH_X86_64 = 0;
+    private static final int ARCH_X86 = 1;
+    private static final int ARCH_AARCH64 = 2;
+    private static final int ARCH_ARM = 3;
+    private static final int ARCH_UNKNOWN = 4;
+
+    private static final Pattern RE_ALPINE_APK = Pattern.compile("(?i)(^|[^a-z0-9])(alpine3\\.\\d+|alpine[-_](?:3\\.\\d+[-_])?(?:aarch64|x86_64|armv7)|linux|amd64|386|armhf|armel|armv7l|armv6l|arm32|riscv64|riscv|s390x|ppc64le|ppc64|powerpc|mips64|mips|loong64|loongarch|sparc64|sparc)([^a-z0-9]|$)");
+    private static final Pattern RE_CAMEL = Pattern.compile("(?<=[a-z0-9])(?=[A-Z])");
+    private static final Pattern RE_BOX_ROOT = Pattern.compile("(?i)(^|[^a-z0-9])[a-z0-9]*box(?:64|86)[a-z0-9]*(?=[^a-z0-9]|$)");
+    private static final Pattern RE_ZERO_X = Pattern.compile("0x[a-z0-9]+");
+    private static final Pattern RE_LONG_HEX = Pattern.compile("[0-9a-f]{16,}");
+    private static final Pattern RE_X86_64_ABI = tailTokenRegex("x86[_-]64", "amd64", "x64");
+    private static final Pattern RE_AARCH64_ABI = tailTokenRegex("aarch64", "arm64-v8a", "arm64v8a", "arm64v8", "arm64", "armv8a", "armv8l", "armv8", "arm-v8", "v8a");
+    private static final Pattern RE_X86_HIGH_ABI = tailTokenRegex("i386", "i586", "i686");
+    private static final Pattern RE_ARM_HIGH_ABI = tailTokenRegex("armv7l", "armv7a", "armv7", "arm-v7", "armv6l", "armv6", "arm32v7", "arm32", "v7a");
+    private static final Pattern RE_X86_LOW_ABI = tokenRegex("ia32", "x86");
+    private static final Pattern RE_GO386 = tokenRegex("386");
+    private static final Pattern RE_ARM_LOW_ABI = tokenRegex("armeabi-v7a", "armeabi", "armhf", "armel", "arm");
+    private static final Pattern RE_UNIVERSAL = tokenRegex("universal", "noarch", "fat", "all[-_.\\s()+]+arch");
+    private static final Pattern RE_UNIVERSAL2 = tokenRegex("universal2");
+    private static final Pattern RE_FOREIGN = tokenRegex("riscv64", "riscv", "ppc64le", "ppc64", "powerpc", "ppc", "s390x", "loong64", "loongarch", "mips64", "mips", "sparc64", "sparc");
+    private static final Pattern RE_WIN64 = tokenRegex("win64");
+    private static final Pattern RE_WIN32 = tokenRegex("win32");
+    private static final Pattern RE_FLAVOR_DEBUG = tokenRegex("debug", "dbg", "profile");
+    private static final Pattern RE_FLAVOR_UNSTABLE = tokenRegex("nightly", "canary", "snapshot");
+    private static final Pattern RE_FLAVOR_PRE = Pattern.compile("(^|[^a-z0-9])(alpha|beta|rc|preview|pre)[-_.]?\\d*([^a-z0-9]|$)");
+    private static final Pattern RE_SYMBOL_CLI = Pattern.compile("(?:symbols|cli)");
+    private static final Pattern RE_MOBILE = tokenRegex("mobile");
+    private static final Pattern RE_SPECIAL_FORM = tokenRegex("android-tv", "androidtv", "leanback", "tv", "wear", "watch", "automotive");
+
+    private static Pattern tokenRegex(String... tokens) {
+        return Pattern.compile("(^|[^a-z0-9])(?:" + TextUtils.join("|", tokens) + ")(?=[^a-z0-9]|$)");
+    }
+
+    private static Pattern tailTokenRegex(String... tokens) {
+        return Pattern.compile("(^|[^a-z0-9]|[a-z]+)(?:" + TextUtils.join("|", tokens) + ")(?=[^a-z0-9]|$)");
+    }
+
     private static boolean isAuxAsset(String raw) {
         String n = raw.toLowerCase(java.util.Locale.US);
         return n.endsWith(".sha256") || n.endsWith(".sha512") || n.endsWith(".sig") || n.endsWith(".asc")
@@ -1361,45 +1439,271 @@ public class KomiScreen extends Page {
                 || n.endsWith(".json") || n.endsWith(".md5");
     }
 
+    /** Alpine Linux 的 .apk 不是 Android 包。 */
+    private static boolean isAndroidApk(String raw) {
+        String lower = raw.toLowerCase(java.util.Locale.US);
+        return lower.endsWith(".apk") && !RE_ALPINE_APK.matcher(lower).find();
+    }
+
+    private static int fromAbi(String raw) {
+        String s = raw == null ? "" : raw.trim().toLowerCase(java.util.Locale.US);
+        switch (s) {
+            case "arm64-v8a": case "aarch64": case "arm64": case "arm-v8a": return ARCH_AARCH64;
+            case "armeabi-v7a": case "armeabi": case "armv7": case "armv7a": case "armv7l": case "arm": case "arm32": return ARCH_ARM;
+            case "x86_64": case "x86-64": case "amd64": case "x64": return ARCH_X86_64;
+            case "x86": case "i386": case "i486": case "i586": case "i686": return ARCH_X86;
+            default: return ARCH_UNKNOWN;
+        }
+    }
+
+    private static String normalizeAssetName(String assetName) {
+        String camel = RE_CAMEL.matcher(assetName).replaceAll("-").toLowerCase(java.util.Locale.US).replace('_', '-');
+        String s = RE_BOX_ROOT.matcher(camel).replaceAll(" ");
+        s = RE_ZERO_X.matcher(s).replaceAll(" ");
+        return RE_LONG_HEX.matcher(s).replaceAll(" ");
+    }
+
+    private static boolean isUniversalMacBuild(String normalized) {
+        return RE_UNIVERSAL2.matcher(normalized).find()
+                || (RE_X86_64_ABI.matcher(normalized).find() && RE_AARCH64_ABI.matcher(normalized).find());
+    }
+
+    private static String collectHighAbi(String remaining, Pattern re, int arch, Set<Integer> into) {
+        if (!re.matcher(remaining).find()) return remaining;
+        into.add(arch);
+        return re.matcher(remaining).replaceAll(" ");
+    }
+
+    /** 返回 ARCH_FOREIGN / ARCH_UNIVERSAL_MATCH / 具体架构常量；对齐原版 AssetArchitectureMatcher.matchArchitecture。 */
+    private static int matchArchitecture(String assetName) {
+        String lower = assetName.toLowerCase(java.util.Locale.US).replace('_', '-');
+        switch (lower) {
+            case "bravemonox64.apk": return ARCH_X86_64;
+            case "bravemonox86.apk": return ARCH_X86;
+            case "bravemonoarm.apk": return ARCH_ARM;
+            case "bravemonoarm64.apk": return ARCH_AARCH64;
+            case "bravearm64universal.apk": return ARCH_AARCH64;
+            default: break;
+        }
+        boolean macInstaller = lower.endsWith(".dmg") || lower.endsWith(".pkg");
+        String normalized = normalizeAssetName(assetName);
+        if (macInstaller && isUniversalMacBuild(normalized)) return ARCH_UNIVERSAL_MATCH;
+        Set<Integer> abis = new HashSet<>();
+        String remaining = normalized;
+        remaining = collectHighAbi(remaining, RE_X86_64_ABI, ARCH_X86_64, abis);
+        remaining = collectHighAbi(remaining, RE_AARCH64_ABI, ARCH_AARCH64, abis);
+        remaining = collectHighAbi(remaining, RE_X86_HIGH_ABI, ARCH_X86, abis);
+        remaining = collectHighAbi(remaining, RE_ARM_HIGH_ABI, ARCH_ARM, abis);
+        if (RE_X86_LOW_ABI.matcher(remaining).find() || (!macInstaller && RE_GO386.matcher(remaining).find())) abis.add(ARCH_X86);
+        if (RE_ARM_LOW_ABI.matcher(remaining).find()) abis.add(ARCH_ARM);
+        if (RE_UNIVERSAL.matcher(normalized).find()) return ARCH_UNIVERSAL_MATCH;
+        if (abis.size() == 1) return abis.iterator().next();
+        if (abis.size() > 1) return ARCH_UNIVERSAL_MATCH;
+        boolean win64 = RE_WIN64.matcher(normalized).find();
+        boolean win32 = RE_WIN32.matcher(normalized).find();
+        if (win64 && !win32) return ARCH_X86_64;
+        if (win32 && !win64) return ARCH_X86;
+        if (win64 && win32) return ARCH_UNIVERSAL_MATCH;
+        if (RE_FOREIGN.matcher(normalized).find()) return ARCH_FOREIGN;
+        return ARCH_UNIVERSAL_MATCH;
+    }
+
+    private static boolean isArchCompatible(String assetName, int deviceArch) {
+        int m = matchArchitecture(assetName);
+        if (m == ARCH_UNIVERSAL_MATCH) return true;
+        if (m == ARCH_FOREIGN) return false;
+        if (deviceArch == ARCH_UNKNOWN) return true;
+        if (deviceArch == ARCH_X86_64) return m == ARCH_X86_64 || m == ARCH_X86;
+        if (deviceArch == ARCH_AARCH64) return m == ARCH_AARCH64 || m == ARCH_ARM;
+        return m == deviceArch;
+    }
+
+    private static int archRank(String assetName, int deviceArch) {
+        int m = matchArchitecture(assetName);
+        if (m == ARCH_UNIVERSAL_MATCH) return 2;
+        if (m == ARCH_FOREIGN) return 0;
+        if (m == deviceArch) return 3;
+        if ((deviceArch == ARCH_AARCH64 && m == ARCH_ARM) || (deviceArch == ARCH_X86_64 && m == ARCH_X86)) return 1;
+        return 0;
+    }
+
+    private static int flavorRank(String assetName) {
+        String name = assetName.toLowerCase(java.util.Locale.US);
+        if (RE_FLAVOR_DEBUG.matcher(name).find()) return 0;
+        if (RE_FLAVOR_UNSTABLE.matcher(name).find()) return 1;
+        if (RE_FLAVOR_PRE.matcher(name).find()) return 2;
+        return 3;
+    }
+
+    private static int deviceVariantRank(String assetName) {
+        String name = assetName.toLowerCase(java.util.Locale.US);
+        if (!name.endsWith(".apk")) return 1;
+        if (name.equals("bravemonoarm64.apk")) return 0;
+        if (RE_MOBILE.matcher(name).find()) return 2;
+        if (RE_SPECIAL_FORM.matcher(name).find()) return 0;
+        return 1;
+    }
+
+    private static int extRankBy(String name, String[] priority) {
+        String n = name.toLowerCase(java.util.Locale.US);
+        for (int i = 0; i < priority.length; i++) {
+            if (n.endsWith(priority[i])) return priority.length - i;
+        }
+        return -1;
+    }
+
     private static String assetPlatform(String raw) {
         String n = raw.toLowerCase(java.util.Locale.US);
         boolean isSrc = n.startsWith("source code") || n.contains("sourcecode") || n.contains("source-code")
                 || n.contains("source_code") || (n.endsWith(".zip") && n.contains("source"))
-                || (n.endsWith(".tar.gz") && n.contains("source"));
+                || (n.endsWith(".tar.gz") && n.contains("source")) || (n.endsWith(".tgz") && n.contains("source"))
+                || (n.endsWith(".tar.xz") && n.contains("source")) || (n.endsWith(".tar.bz2") && n.contains("source"));
         if (isSrc) return "源码";
-        if (n.endsWith(".dmg") || n.endsWith(".pkg") || n.contains("darwin") || n.contains("macos") || n.contains("osx")
-                || n.contains("-mac") || n.contains("mac-") || n.contains("mac_") || n.contains("universal")) return "macOS";
-        if (n.endsWith(".msi") || n.endsWith(".msix") || n.endsWith(".msixbundle") || n.endsWith(".exe")
-                || n.contains("windows") || n.contains("win64") || n.contains("win32") || n.contains("-win")
-                || n.contains("win-") || n.contains("win_")) return "Windows";
-        if (n.endsWith(".deb") || n.endsWith(".rpm") || n.endsWith(".appimage") || n.endsWith(".snap")
-                || n.endsWith(".flatpak") || n.contains("linux")) return "Linux";
-        if (n.endsWith(".apk") || n.endsWith(".aab") || n.endsWith(".apks") || n.contains("android")) return "Android";
+        if (n.endsWith(".apk")) return isAndroidApk(raw) ? "Android" : "Linux";
+        if (n.endsWith(".ipa")) return "其他";
+        if (n.endsWith(".msi") || n.endsWith(".exe") || n.endsWith(".msixbundle") || n.endsWith(".msix")) return "Windows";
+        if (n.endsWith(".dmg") || n.endsWith(".pkg")) return "macOS";
+        boolean rpmOk = n.endsWith(".rpm") && !n.endsWith(".src.rpm") && !n.endsWith(".nosrc.rpm");
+        if (n.endsWith(".deb") || n.endsWith(".appimage") || n.endsWith(".pkg.tar.zst") || rpmOk
+                || n.endsWith(".snap") || n.endsWith(".flatpakref")) return "Linux";
         return "其他";
     }
 
+    private static List<Integer> deviceSupportedArchs() {
+        List<Integer> out = new ArrayList<>();
+        try {
+            String[] abis = android.os.Build.SUPPORTED_ABIS;
+            if (abis != null) {
+                for (String abi : abis) {
+                    int a = fromAbi(abi);
+                    if (a != ARCH_UNKNOWN) out.add(a);
+                }
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    private static boolean androidInstallable(String name, List<Integer> supported) {
+        if (!isAndroidApk(name)) return false;
+        int m = matchArchitecture(name);
+        if (m == ARCH_UNIVERSAL_MATCH) return true;
+        if (m == ARCH_FOREIGN) return false;
+        return supported.isEmpty() || supported.contains(m);
+    }
+
+    private static int cmpDescInt(int a, int b) {
+        return Integer.compare(b, a);
+    }
+
+    private static JSONObject betterOf(JSONObject cur, JSONObject cand, int cmp) {
+        return cur == null || cmp < 0 ? cand : cur;
+    }
+
+    /** 按设备实际支持的 ABI 过滤并按原版排序选 Android APK。 */
     private static JSONObject pickAndroid(List<JSONObject> assets) {
-        int bestScore = -1;
+        List<Integer> supported = deviceSupportedArchs();
+        int preferred = supported.isEmpty() ? ARCH_UNKNOWN : supported.get(0);
         JSONObject best = null;
         for (JSONObject a : assets) {
-            String n = Ui.s(a, "name").toLowerCase(java.util.Locale.US);
-            if (isAuxAsset(n)) continue;
-            if (n.endsWith(".aab") || n.endsWith(".apks") || n.endsWith(".obb") || !n.endsWith(".apk")) continue;
-            int score = 10;
-            if (n.contains("arm64") || n.contains("aarch64") || n.contains("v8a")) score += 8;
-            else if (n.contains("universal") || n.contains("allabi") || n.contains("noarch")) score += 5;
-            else if (n.contains("x86_64") || n.contains("x64")) score += 4;
-            else if (n.contains("armeabi") || n.contains("armv7") || n.contains("v7a") || n.contains("arm32")) score += 2;
-            else if (n.contains("x86")) score += 1;
-            if (n.contains("release") || n.contains("signed")) score += 2;
-            if (n.contains("debug") || n.contains("symbol") || n.contains("beta")) score -= 2;
-            if (score > bestScore) { bestScore = score; best = a; }
+            String name = Ui.s(a, "name");
+            if (isAuxAsset(name) || !androidInstallable(name, supported)) continue;
+            long size = a.optLong("size", 0L);
+            int cmp = 0;
+            if (best != null) {
+                String bn = Ui.s(best, "name");
+                long bs = best.optLong("size", 0L);
+                cmp = cmpDescInt(flavorRank(name), flavorRank(bn));
+                if (cmp == 0) cmp = cmpDescInt(archRank(name, preferred), archRank(bn, preferred));
+                if (cmp == 0) cmp = cmpDescInt(deviceVariantRank(name), deviceVariantRank(bn));
+                if (cmp == 0) cmp = Long.compare(bs, size);
+                if (cmp == 0) cmp = name.toLowerCase(java.util.Locale.US).compareTo(bn.toLowerCase(java.util.Locale.US));
+            }
+            best = betterOf(best, a, cmp);
+        }
+        return best;
+    }
+
+    private static int windowsExtRank(String name) {
+        String n = name.toLowerCase(java.util.Locale.US);
+        int rank;
+        if (n.endsWith(".exe")) rank = (n.contains("setup") || n.contains("install")) ? 5 : 4;
+        else if (n.endsWith(".msi") || n.endsWith(".msix") || n.endsWith(".msixbundle")) rank = 3;
+        else if (n.endsWith(".zip")) rank = 1;
+        else if (n.endsWith(".7z")) rank = 0;
+        else rank = -1;
+        if (rank >= 0 && n.contains("portable")) rank -= 2;
+        return rank;
+    }
+
+    /** Windows 推荐：保留 Setup exe 优先于 MSI 的偏好，同时按版本通道 / 架构 / 形态 / 大小排序。 */
+    private static JSONObject pickWindows(List<JSONObject> assets) {
+        List<JSONObject> candidates = new ArrayList<>();
+        List<JSONObject> compatible = new ArrayList<>();
+        for (JSONObject a : assets) {
+            String name = Ui.s(a, "name");
+            if (isAuxAsset(name)) continue;
+            String n = name.toLowerCase(java.util.Locale.US);
+            if (!(n.endsWith(".exe") || n.endsWith(".msi") || n.endsWith(".msix") || n.endsWith(".msixbundle")
+                    || n.endsWith(".zip") || n.endsWith(".7z"))) continue;
+            candidates.add(a);
+            if (isArchCompatible(name, ARCH_X86_64)) compatible.add(a);
+        }
+        List<JSONObject> pool = compatible.isEmpty() ? candidates : compatible;
+        JSONObject best = null;
+        for (JSONObject a : pool) {
+            String name = Ui.s(a, "name");
+            long size = a.optLong("size", 0L);
+            int cmp = 0;
+            if (best != null) {
+                String bn = Ui.s(best, "name");
+                long bs = best.optLong("size", 0L);
+                cmp = cmpDescInt(windowsExtRank(name), windowsExtRank(bn));
+                if (cmp == 0) {
+                    int fa = RE_SYMBOL_CLI.matcher(name.toLowerCase(java.util.Locale.US)).find() ? 0 : flavorRank(name);
+                    int fb = RE_SYMBOL_CLI.matcher(bn.toLowerCase(java.util.Locale.US)).find() ? 0 : flavorRank(bn);
+                    cmp = cmpDescInt(fa, fb);
+                }
+                if (cmp == 0) cmp = cmpDescInt(archRank(name, ARCH_X86_64), archRank(bn, ARCH_X86_64));
+                if (cmp == 0) cmp = cmpDescInt(deviceVariantRank(name), deviceVariantRank(bn));
+                if (cmp == 0) cmp = Long.compare(bs, size);
+                if (cmp == 0) cmp = name.toLowerCase(java.util.Locale.US).compareTo(bn.toLowerCase(java.util.Locale.US));
+            }
+            best = betterOf(best, a, cmp);
+        }
+        return best;
+    }
+
+    private static JSONObject recommendGeneric(List<JSONObject> list, String plat, String[] priority) {
+        List<JSONObject> pool = new ArrayList<>();
+        for (JSONObject a : list) {
+            String name = Ui.s(a, "name");
+            if (!isAuxAsset(name) && plat.equals(assetPlatform(name))) pool.add(a);
+        }
+        JSONObject best = null;
+        for (JSONObject a : pool) {
+            String name = Ui.s(a, "name");
+            long size = a.optLong("size", 0L);
+            int cmp = 0;
+            if (best != null) {
+                String bn = Ui.s(best, "name");
+                long bs = best.optLong("size", 0L);
+                cmp = cmpDescInt(extRankBy(name, priority), extRankBy(bn, priority));
+                if (cmp == 0) cmp = cmpDescInt(flavorRank(name), flavorRank(bn));
+                if (cmp == 0) cmp = cmpDescInt(archRank(name, ARCH_X86_64), archRank(bn, ARCH_X86_64));
+                if (cmp == 0) cmp = cmpDescInt(deviceVariantRank(name), deviceVariantRank(bn));
+                if (cmp == 0) cmp = Long.compare(bs, size);
+                if (cmp == 0) cmp = name.toLowerCase(java.util.Locale.US).compareTo(bn.toLowerCase(java.util.Locale.US));
+            }
+            best = betterOf(best, a, cmp);
         }
         return best;
     }
 
     private static JSONObject recommendIn(List<JSONObject> list, String plat) {
         if ("Android".equals(plat)) return pickAndroid(list);
+        if ("Windows".equals(plat)) return pickWindows(list);
+        if ("macOS".equals(plat)) return recommendGeneric(list, plat, new String[]{".dmg", ".pkg"});
+        if ("Linux".equals(plat)) return recommendGeneric(list, plat, new String[]{".appimage", ".deb", ".rpm", ".pkg.tar.zst", ".snap", ".flatpakref"});
         for (JSONObject a : list) {
             if (!isAuxAsset(Ui.s(a, "name")) && plat.equals(assetPlatform(Ui.s(a, "name")))) return a;
         }
@@ -1452,7 +1756,9 @@ public class KomiScreen extends Page {
                     act.toast(installAfter ? "已加入下载任务，完成后自动安装" : "已开始下载，保存到下载目录");
                     act.showJobs();
                 } else {
-                    if (installAfter && (err.contains("安装") || !act.hasInstallPermission())) showInstallPermDialog(err, a);
+                    if (err != null && act.handleDupError(err)) {
+                        // 重复下载：已弹「继续下载 / 重新下载 / 跳至任务 / 取消」选择窗
+                    } else if (installAfter && (err.contains("安装") || !act.hasInstallPermission())) showInstallPermDialog(err, a);
                     else act.toast(err);
                 }
             }
@@ -1768,7 +2074,7 @@ public class KomiScreen extends Page {
                 if (pub.length() >= 10) pub = pub.substring(0, 10);
                 JSONArray arr = rel.optJSONArray("assets");
                 int n = arr != null ? arr.length() : 0;
-                TextView info = Ui.tv(act, ver + "   发布于 " + (pub.isEmpty() ? "未知" : pub) + "   " + n + " 个资产", 11.5f, Ui.muted, false);
+                TextView info = Ui.tv(act, ver + "   发布于 " + (pub.isEmpty() ? "未知" : pub) + (skillsMode ? "" : ("   " + n + " 个资产")), 11.5f, Ui.muted, false);
                 info.setPadding(0, Ui.dp(6), 0, 0); c.addView(info);
 
                 Button relPageBtn = dBtn("Release 页面 ↗", new View.OnClickListener() {
@@ -2159,7 +2465,7 @@ public class KomiScreen extends Page {
                         act.async("komi.reinstall", Ui.kv("full_name", Ui.s(r, "full_name"), "name", Ui.s(r, "name")), new MainActivity.Cb() {
                             @Override public void done(boolean ok, Object data, String err) {
                                 if (ok) { act.toast("已加入下载，完成后自动安装"); act.showJobs(); }
-                                else act.toast(err);
+                                else if (err == null || !act.handleDupError(err)) act.toast(err);
                             }
                         });
                     }

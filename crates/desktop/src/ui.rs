@@ -452,6 +452,12 @@ pub struct App {
     last_jobs_save: Instant,
     /// 任务日志里点「删除」且任务带下载文件时，等待确认的弹窗对象
     jobs_del_confirm: Option<Arc<Job>>,
+    /// 重复点下载 / 安装时命中的已有任务：弹窗让用户选「继续下载 / 重新下载 / 跳至任务 / 取消」
+    jobs_dup: Option<Arc<Job>>,
+    /// 「跳至任务（定位本文件）」：任务 id + 高亮截止时间；任务面板据此滚到卡片并琥珀色描边
+    jobs_focus: Option<(u64, Instant)>,
+    /// 本次 focus 是否已经滚动定位过（避免每帧重复滚动）
+    jobs_focus_scrolled: bool,
     /// 点「卸载」后等待确认的条目：确认后按设置交给系统或任务卸载
     uninstall_confirm: Option<Entry>,
 
@@ -519,6 +525,8 @@ pub struct App {
     komi_page: usize,
     komi_has_more: bool,
     komi_more_loading: bool,
+    /// 新一次搜索 / 刷新 / 切换筛选进行中：保留旧列表不清空，仅在顶部显示细加载条
+    komi_feed_refreshing: bool,
     /// 触底自动加载下一页：上次自动触发时的滚动偏移。None = 允许在触底时自动加载；
     /// Some(y) = 已在该偏移触发过，需用户继续滚动（偏移变化）或成功追加新条目后才再次触发，避免失败时反复请求
     komi_auto_more_y: Option<f32>,
@@ -776,6 +784,26 @@ fn mono(text: impl Into<String>, size: f32, color: Color32) -> RichText {
 }
 /// 输入框占位提示：独立「hint」字体族（拉丁斜体 + 中文楷体）+ 更小字号 + 弱化颜色，
 /// 与输入内容的常规字体明显区分，避免把示例文字误看成已填写的值。
+/// 搜索框右侧的「×」清除按钮：输入框有内容时才显示，点击清空。
+fn search_clear_x(ui: &mut egui::Ui, pal: &Palette, text: &mut String) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    let resp = ui
+        .add(
+            egui::Label::new(egui::RichText::new("×").size(15.0).color(pal.muted))
+                .sense(egui::Sense::click()),
+        )
+        .on_hover_text("清空");
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.clicked() {
+        text.clear();
+        true
+    } else {
+        false
+    }
+}
+
 fn hint(text: impl Into<String>, pal: &Palette) -> RichText {
     RichText::new(text).size(13.0).color(pal.muted).family(FontFamily::Name("hint".into()))
 }
@@ -1004,6 +1032,25 @@ fn progress_bar(ui: &mut Ui, pal: &Palette, frac: f32, width: f32) {
     }
 }
 
+/// 列表顶部细加载条（搜索 / 刷新时保留旧列表，用来回滑动的高亮条表示正在更新）
+fn slim_loading_bar(ui: &mut Ui, pal: &Palette, ctx: &egui::Context) {
+    let w = ui.available_width().max(1.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 3.0), Sense::hover());
+    let radius = CornerRadius::same(2);
+    ui.painter().rect_filled(rect, radius, pal.border);
+    let band = (rect.width() * 0.28).max(48.0);
+    let t = ctx.input(|i| i.time) as f32;
+    let x = rect.left() - band + (t * 0.55).fract() * (rect.width() + band);
+    let inter = Rect::from_min_max(
+        egui::pos2(x.max(rect.left()), rect.top()),
+        egui::pos2((x + band).min(rect.right()), rect.bottom()),
+    );
+    if inter.width() > 0.5 {
+        ui.painter().with_clip_rect(rect).rect_filled(inter, radius, pal.sky);
+    }
+    ctx.request_repaint();
+}
+
 /// 任务队列用 8px 圆角进度条；`phase` 为 Some 时显示来回滑动的 indeterminate 动画（安装 / 命令等无精确进度的任务）
 fn job_progress_bar(ui: &mut Ui, pal: &Palette, frac: f32, width: f32, color: Color32, phase: Option<f32>) {
     let h = 8.0;
@@ -1188,6 +1235,7 @@ impl App {
             .unwrap_or_default();
         // 下载存放位置：启动即按设置生效（空 = 默认「下载」目录）
         util::set_download_root(&settings.download_dir);
+        settings.migrate_download_threads_v225();
         settings.threads = settings.threads.clamp(1, 32);
         settings.concurrency = settings.concurrency.clamp(1, 8);
         settings.retry_count = settings.retry_count.min(10);
@@ -1313,6 +1361,9 @@ impl App {
             jobs_open: false,
             last_jobs_save: Instant::now(),
             jobs_del_confirm: None,
+            jobs_dup: None,
+            jobs_focus: None,
+            jobs_focus_scrolled: false,
             uninstall_confirm: None,
             toasts: Vec::new(),
             quiet_pause_ids: HashSet::new(),
@@ -1362,6 +1413,7 @@ impl App {
             komi_page: 1,
             komi_has_more: false,
             komi_more_loading: false,
+            komi_feed_refreshing: false,
             komi_auto_more_y: None,
             komi_gh_feed: [KomiGhFeed::NotLoggedIn, KomiGhFeed::NotLoggedIn],
             komi_gh_page: [0, 0],
@@ -2690,7 +2742,7 @@ impl App {
         let prog = DlProgress::new();
         let mirrors = self.settings.active_mirrors();
         let threads = self.settings.threads;
-        self.jobs.submit(
+        let res = self.jobs.submit_unique(
             format!("更新 {}", name),
             format!("YunX 多线程下载 · {} 线程 · {} 个镜像", threads, mirrors.len()),
             Payload::WingetUpdate {
@@ -2703,7 +2755,11 @@ impl App {
             },
             Some(prog),
         );
-        self.jobs_open = true;
+        match res {
+            Ok(_) => self.jobs_open = true,
+            // 同一软件已在任务中：弹窗让用户选继续下载 / 重新下载 / 跳至任务 / 取消
+            Err(existing) => self.jobs_dup = Some(existing),
+        }
     }
 
     /// 卸载：
@@ -2767,10 +2823,9 @@ impl App {
             },
             Some(prog),
         );
-        if res.is_ok() {
-            self.jobs_open = true;
-        } else {
-            self.toast(format!("该文件已在下载任务中，未重复添加：{}", e.name), ToastKind::Warn);
+        match res {
+            Ok(_) => self.jobs_open = true,
+            Err(existing) => self.jobs_dup = Some(existing),
         }
     }
 
@@ -2814,10 +2869,9 @@ impl App {
             },
             Some(prog),
         );
-        if res.is_ok() {
-            self.jobs_open = true;
-        } else {
-            self.toast(format!("该文件已在下载任务中，未重复添加：{}", name), ToastKind::Warn);
+        match res {
+            Ok(_) => self.jobs_open = true,
+            Err(existing) => self.jobs_dup = Some(existing),
         }
     }
 
@@ -2874,8 +2928,16 @@ impl App {
         let (plat, cat, skill_cat) = self.komi_effective_filters();
         let chart = self.komi_rank;
         let key = self.komi_query_parts(tab, query).2;
+        // 同一子页签内已有旧结果时保留旧列表，只在顶部显示加载条；切到其它子页签 / 首次加载仍显示原占位
+        let keep_old = self.komi_key.0 == tab
+            && matches!(&self.komi_feed, KomiFeed::Done(Ok(v)) if !v.is_empty());
         self.komi_key = key.clone();
-        self.komi_feed = KomiFeed::Loading;
+        if keep_old {
+            self.komi_feed_refreshing = true;
+        } else {
+            self.komi_feed = KomiFeed::Loading;
+            self.komi_feed_refreshing = false;
+        }
         self.komi_page = 1;
         self.komi_has_more = false;
         self.komi_more_loading = false;
@@ -2938,6 +3000,7 @@ impl App {
         self.komi_key = key.clone();
         if let Some(snap) = self.komi_feed_cache.get(&key).cloned() {
             self.komi_feed = KomiFeed::Done(Ok(snap.repos));
+            self.komi_feed_refreshing = false;
             self.komi_page = snap.page;
             self.komi_has_more = snap.has_more;
             self.komi_more_loading = false;
@@ -3156,8 +3219,8 @@ impl App {
             Some(prog),
         ) {
             Ok(j) => j,
-            Err(_) => {
-                self.toast(format!("该文件已在下载任务中，未重复添加：{}", asset.name), ToastKind::Warn);
+            Err(existing) => {
+                self.jobs_dup = Some(existing);
                 return;
             }
         };
@@ -3198,22 +3261,17 @@ impl App {
             None => KomiDetailState::Loading,
         };
         self.komi_detail = Some((repo.clone(), init_state));
-        // SKILLS 详情页不提供下载 / 安装，也不展示 Release 资产，省去一次 Release 请求
-        let is_skills = self.repo_kind().is_skills();
-        if is_skills {
-            self.komi_detail = Some((repo.clone(), KomiDetailState::Done(Ok(Vec::new()))));
-        } else {
-            let tx = self.komi_res_tx.clone();
-            let token = self.settings.github_token.clone();
-            let full = repo.full_name.clone();
-            let ui = ctx.clone();
-            std::thread::spawn(move || {
-                let ag = komi::agent();
-                let res = komi::latest_release(&ag, &full, &token).map(|r| vec![r]);
-                let _ = tx.send(KomiRes::Detail { full_name: full, res });
-                ui.request_repaint();
-            });
-        }
+        // SKILLS 详情页不提供下载 / 安装，但仍展示最新 Release 说明与 Release 页面入口
+        let tx = self.komi_res_tx.clone();
+        let token = self.settings.github_token.clone();
+        let full = repo.full_name.clone();
+        let ui = ctx.clone();
+        std::thread::spawn(move || {
+            let ag = komi::agent();
+            let res = komi::latest_release(&ag, &full, &token).map(|r| vec![r]);
+            let _ = tx.send(KomiRes::Detail { full_name: full, res });
+            ui.request_repaint();
+        });
         // 并行读取 README
         let tx2 = self.komi_res_tx.clone();
         let token2 = self.settings.github_token.clone();
@@ -3566,6 +3624,9 @@ impl App {
         }
         let parsed = yunx::detect(&text);
         match parsed.platform {
+            yunx::Platform::Unknown => {
+                self.yunx_state = YunxUi::Error("无法识别分享链接".into());
+            }
             yunx::Platform::Direct | yunx::Platform::GitHub => {
                 self.yunx_filename = download::file_name_of(&parsed.url);
                 self.yunx_state = YunxUi::Direct { url: parsed.url };
@@ -3610,15 +3671,17 @@ impl App {
     }
 
     fn yunx_submit_with_headers(&mut self, name: &str, url: &str, headers: Vec<(String, String)>) -> bool {
-        let added = self.yunx_submit_with_headers_ex(name, url, headers, true);
-        if !added && !url.trim().is_empty() {
+        self.jobs_dup = None;
+        let added = self.yunx_submit_with_headers_ex(name, url, headers, true, true);
+        if !added && !url.trim().is_empty() && self.jobs_dup.is_none() {
             self.toast("该文件已在下载任务中，未重复添加", ToastKind::Warn);
         }
         added
     }
 
-    /// 提交 YunX 下载；返回 true 表示实际新建了任务，false 表示地址为空或同文件任务已在队列中（不弹重复提示，由调用方汇总）
-    fn yunx_submit_with_headers_ex(&mut self, name: &str, url: &str, headers: Vec<(String, String)>, auto_open: bool) -> bool {
+    /// 提交 YunX 下载；返回 true 表示实际新建了任务，false 表示地址为空或同文件任务已在队列中。
+    /// dup_ui = true 时命中已有任务会记入 `jobs_dup` 弹选择窗；批量下载传 false 由调用方汇总提示。
+    fn yunx_submit_with_headers_ex(&mut self, name: &str, url: &str, headers: Vec<(String, String)>, auto_open: bool, dup_ui: bool) -> bool {
         if url.trim().is_empty() {
             self.toast("没有可下载的地址", ToastKind::Warn);
             return false;
@@ -3641,24 +3704,31 @@ impl App {
             },
             Some(prog),
         );
-        if res.is_ok() {
-            self.jobs_open = true;
-            true
-        } else {
-            false
+        match res {
+            Ok(_) => {
+                self.jobs_open = true;
+                true
+            }
+            Err(existing) => {
+                if dup_ui {
+                    self.jobs_dup = Some(existing);
+                }
+                false
+            }
         }
     }
 
     fn yunx_submit_spec(&mut self, name: &str, spec: &drive::DlSpec) -> bool {
-        let added = self.yunx_submit_with_headers_ex(name, &spec.url, spec.headers.clone(), true);
-        if !added {
+        self.jobs_dup = None;
+        let added = self.yunx_submit_with_headers_ex(name, &spec.url, spec.headers.clone(), true, true);
+        if !added && !spec.url.trim().is_empty() && self.jobs_dup.is_none() {
             self.toast(format!("该文件已在下载任务中，未重复添加：{}", name.trim()), ToastKind::Warn);
         }
         added
     }
 
     fn yunx_submit_spec_quiet(&mut self, name: &str, spec: &drive::DlSpec) -> bool {
-        self.yunx_submit_with_headers_ex(name, &spec.url, spec.headers.clone(), false)
+        self.yunx_submit_with_headers_ex(name, &spec.url, spec.headers.clone(), false, false)
     }
 
     /// 提交一个视频平台解析出的媒体（普通直链走多线程分片，HLS 走分片合并）
@@ -3685,10 +3755,34 @@ impl App {
                 },
                 Some(prog),
             );
-            if res.is_ok() {
-                self.jobs_open = true;
+            match res {
+                Ok(_) => self.jobs_open = true,
+                Err(existing) => self.jobs_dup = Some(existing),
+            }
+            return;
+        }
+        if !m.audio_url.trim().is_empty() {
+            let prog = DlProgress::new();
+            let fname = if m.file_name.trim().is_empty() {
+                "video.mp4".to_string()
             } else {
-                self.toast(format!("该文件已在下载任务中，未重复添加：{}", m.file_name), ToastKind::Warn);
+                m.file_name.clone()
+            };
+            let res = self.jobs.submit_unique(
+                format!("YunX 视频 {}", fname),
+                format!("DASH 分轨合流 · {}", m.quality),
+                Payload::DashDownload {
+                    name: fname,
+                    video_url: m.url.clone(),
+                    audio_url: m.audio_url.clone(),
+                    headers: m.headers.clone(),
+                    opts: self.settings.download_opts(),
+                },
+                Some(prog),
+            );
+            match res {
+                Ok(_) => self.jobs_open = true,
+                Err(existing) => self.jobs_dup = Some(existing),
             }
             return;
         }
@@ -3710,10 +3804,9 @@ impl App {
             },
             Some(prog),
         );
-        if res.is_ok() {
-            self.jobs_open = true;
-        } else {
-            self.toast(format!("该文件已在下载任务中，未重复添加：{}", m.file_name), ToastKind::Warn);
+        match res {
+            Ok(_) => self.jobs_open = true,
+            Err(existing) => self.jobs_dup = Some(existing),
         }
     }
 
@@ -4620,6 +4713,7 @@ impl App {
         if old != v && (old == View::Skills || v == View::Skills) {
             self.komi_detail = None;
             self.komi_feed = KomiFeed::Idle;
+            self.komi_feed_refreshing = false;
             self.komi_tab = 0;
             self.komi_query.clear();
             self.komi_page = 0;
@@ -5055,6 +5149,7 @@ impl App {
             String::new()
         };
         let active_jobs = self.jobs.running_count();
+        let running_frac = self.jobs.running_progress();
         let in_drive = self.view == View::Yunx && self.yunx_tab == 1 && matches!(self.yunx_state, YunxUi::Drive(_));
 
         egui::TopBottomPanel::top("topbar")
@@ -5089,12 +5184,17 @@ impl App {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         // 任务队列
                         let jl = if active_jobs > 0 { format!("任务 {} 进行中", active_jobs) } else { "任务日志".into() };
+                        // 任务队列按钮：运行中任务在按钮外圈显示琥珀色总进度环
                         let jb = egui::Button::new(reg(jl, 12.5, if self.jobs_open { pal.text } else { pal.text2 }))
                             .fill(if self.jobs_open { pal.accent_bg } else { Color32::TRANSPARENT })
                             .stroke(Stroke::new(1.0, pal.border))
                             .corner_radius(CornerRadius::same(6))
                             .min_size(Vec2::new(0.0, 30.0));
-                        if ui.add(jb).clicked() {
+                        let jb_resp = ui.add(jb);
+                        if active_jobs > 0 {
+                            paint_task_progress_ring(ui, jb_resp.rect, running_frac.unwrap_or(0.08), pal.warn);
+                        }
+                        if jb_resp.clicked() {
                             self.jobs_open = !self.jobs_open;
                         }
                         // Komi Store / SKILLS 列表：搜索框 + 刷新并入顶栏，与「任务日志」同行
@@ -5114,28 +5214,32 @@ impl App {
                                 .corner_radius(CornerRadius::same(6))
                                 .inner_margin(Margin::symmetric(10, 5))
                                 .show(ui, |ui| {
-                                    let search_hint = if self.view == View::Skills {
-                                        "搜索 agent-skills 仓库，回车确认…"
-                                    } else {
-                                        "搜索 GitHub 仓库，回车确认…"
-                                    };
-                                    let resp = ui.add(
-                                        egui::TextEdit::singleline(&mut self.komi_query)
-                                            .frame(false)
-                                            .hint_text(hint(search_hint, &pal))
-                                            .desired_width(210.0)
-                                            .font(FontId::new(13.0, FontFamily::Proportional)),
-                                    );
-                                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                                        // 搜索走「发现」流（在 已安装 / 收藏 / 排行榜 页签里回车同样跳到发现）
-                                        self.save_komi_list_snapshot();
-                                        self.komi_detail = None;
-                                        self.komi_tab = 0;
-                                        self.komi_list_scroll_top = true;
-                                        self.komi_scroll_restore = None;
-                                        let q = self.komi_query.clone();
-                                        self.komi_fetch(ctx, 0, q);
-                                    }
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        let search_hint = if self.view == View::Skills {
+                                            "搜索 agent-skills 仓库，回车确认…"
+                                        } else {
+                                            "搜索 GitHub 仓库，回车确认…"
+                                        };
+                                        let resp = ui.add(
+                                            egui::TextEdit::singleline(&mut self.komi_query)
+                                                .frame(false)
+                                                .hint_text(hint(search_hint, &pal))
+                                                .desired_width(210.0)
+                                                .font(FontId::new(13.0, FontFamily::Proportional)),
+                                        );
+                                        search_clear_x(ui, &pal, &mut self.komi_query);
+                                        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                            // 搜索走「发现」流（在 已安装 / 收藏 / 排行榜 页签里回车同样跳到发现）
+                                            self.save_komi_list_snapshot();
+                                            self.komi_detail = None;
+                                            self.komi_tab = 0;
+                                            self.komi_list_scroll_top = true;
+                                            self.komi_scroll_restore = None;
+                                            let q = self.komi_query.clone();
+                                            self.komi_fetch(ctx, 0, q);
+                                        }
+                                    });
                                 });
                         }
                         if is_local {
@@ -5162,13 +5266,21 @@ impl App {
                                 .corner_radius(CornerRadius::same(6))
                                 .inner_margin(Margin::symmetric(10, 5))
                                 .show(ui, |ui| {
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut self.search)
-                                            .frame(false)
-                                            .hint_text(hint("搜索软件 / winget ID / 描述…", &pal))
-                                            .desired_width(220.0)
-                                            .font(FontId::new(13.0, FontFamily::Proportional)),
-                                    );
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        let resp = ui.add(
+                                            egui::TextEdit::singleline(&mut self.search)
+                                                .frame(false)
+                                                .hint_text(hint("搜索软件 / winget ID / 描述…", &pal))
+                                                .desired_width(220.0)
+                                                .font(FontId::new(13.0, FontFamily::Proportional)),
+                                        );
+                                        search_clear_x(ui, &pal, &mut self.search);
+                                        // 实时过滤；回车确认后收尾（去首尾空格并退出输入焦点）
+                                        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                            self.search = self.search.trim().to_string();
+                                        }
+                                    });
                                 });
                         }
                     });
@@ -5889,6 +6001,10 @@ impl App {
         if self.komi_tab == KOMI_TAB_RANK {
             self.komi_rank_bar(ctx, ui, &pal);
             ui.add_space(8.0);
+        }
+        if self.komi_feed_refreshing {
+            slim_loading_bar(ui, &pal, ctx);
+            ui.add_space(6.0);
         }
         let mut sa = ScrollArea::vertical().auto_shrink([false; 2]).id_salt("komi_scroll");
         if let Some(y) = self.komi_scroll_restore.take() {
@@ -6971,9 +7087,21 @@ impl App {
                     ui.label(reg("暂无任务", 12.5, pal.muted));
                     return;
                 }
+                let focus_now = Instant::now();
+                let focus_id = match self.jobs_focus {
+                    Some((id, until)) if focus_now < until => Some(id),
+                    _ => {
+                        if self.jobs_focus.is_some() {
+                            self.jobs_focus = None;
+                        }
+                        None
+                    }
+                };
+                let mut focus_scrolled = self.jobs_focus_scrolled;
                 ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
                     for job in &jobs {
                         let st = job.status();
+                        let focused = focus_id == Some(job.id);
                         let is_upload_job = job.is_upload();
                         let pausing = st == JobStatus::Running && job.pause_requested();
                         let dot = match st {
@@ -6990,6 +7118,16 @@ impl App {
                         let run_word = if is_upload_job { "上传中" } else { "下载中" };
                         let status_badge: (String, Color32) = match st {
                             JobStatus::Queued => ("排队中".into(), pal.muted),
+                            JobStatus::Running
+                                if job
+                                    .progress
+                                    .as_ref()
+                                    .map(|p| p.is_merging())
+                                    .unwrap_or(false) =>
+                            {
+                                let pct = job.progress.as_ref().map(|p| p.merge_pct()).unwrap_or(0);
+                                (format!("合并中 {}%", pct), pal.accent)
+                            }
                             JobStatus::Running if p_total > 0 => job
                                 .progress
                                 .as_ref()
@@ -7006,9 +7144,9 @@ impl App {
                             JobStatus::Failed => ("失败".into(), pal.danger),
                             JobStatus::Cancelled => ("已取消".into(), pal.muted),
                         };
-                        egui::Frame::new()
-                            .fill(pal.panel)
-                            .stroke(Stroke::new(1.0, pal.border))
+                        let card_resp = egui::Frame::new()
+                            .fill(if focused { pal.warn_bg } else { pal.panel })
+                            .stroke(if focused { Stroke::new(1.5, pal.warn) } else { Stroke::new(1.0, pal.border) })
                             .corner_radius(CornerRadius::same(8))
                             .inner_margin(Margin::symmetric(10, 9))
                             .show(ui, |ui| {
@@ -7033,7 +7171,11 @@ impl App {
                                     });
                                 });
                                 // 固定三行：① 标题 + 右上角状态 ② 进度 / 结果信息 ③ 仅按钮并撑满整行
-                                let summ = job.summary.lock().unwrap().clone();
+                                // 旧版本落盘 / 旧任务里可能还留着原始 HTTP/JSON 错误，展示前统一再转成可读中文
+                                let mut summ = job.summary.lock().unwrap().clone();
+                                if st == JobStatus::Failed {
+                                    summ = drive::beautify_drive_error(summ);
+                                }
                                 let mut show_bar = false;
                                 let mut bar_frac = 0.0f32;
                                 let mut bar_col = pal.accent;
@@ -7043,7 +7185,12 @@ impl App {
                                 if let Some(p) = &job.progress {
                                     let total = p_total;
                                     let done = p.done.load(Ordering::Relaxed);
-                                    if st == JobStatus::Done {
+                                    if st == JobStatus::Running && p.is_merging() {
+                                        // DASH 合轨阶段：进度条显示合轨百分比，而不是停在 100% 像卡死
+                                        show_bar = true;
+                                        bar_frac = p.merge_pct() as f32 / 100.0;
+                                        bar_detail = format!("正在合并音视频 {}%", p.merge_pct());
+                                    } else if st == JobStatus::Done {
                                         // 下载完成：去掉进度条，只显示文件大小和平均下载速度
                                         let size = if total > 0 { done.min(total) } else { done };
                                         if size > 0 {
@@ -7132,7 +7279,13 @@ impl App {
                                     plain_detail.clone().unwrap_or_default()
                                 };
                                 let info_col = if st == JobStatus::Failed { pal.danger } else { pal.text2 };
-                                let log_vec: Vec<String> = job.logs.lock().unwrap().iter().cloned().collect();
+                                let log_vec: Vec<String> = job
+                                    .logs
+                                    .lock()
+                                    .unwrap()
+                                    .iter()
+                                    .map(|l| drive::beautify_drive_error(l.clone()))
+                                    .collect();
                                 let log_id = egui::Id::new(("joblog_toggle", job.id));
                                 let log_open = ui.memory(|m| m.data.get_temp::<bool>(log_id)).unwrap_or(false);
                                 let log_count = log_vec.len();
@@ -7278,9 +7431,17 @@ impl App {
                                         });
                                 }
                             });
+                        if focused && !focus_scrolled {
+                            ui.scroll_to_rect(card_resp.response.rect, Some(Align::Center));
+                            focus_scrolled = true;
+                        }
                         ui.add_space(6.0);
                     }
                 });
+                self.jobs_focus_scrolled = focus_scrolled;
+                if let Some((_, until)) = self.jobs_focus {
+                    ctx.request_repaint_after(until.saturating_duration_since(Instant::now()));
+                }
             });
         if open_dl_dir {
             if let Err(e) = util::open_download_dir() {
@@ -7413,6 +7574,147 @@ impl App {
             }
             3 => {
                 self.jobs_del_confirm = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// 重复下载拦截弹窗：同一文件已在任务队列时让用户选
+    /// 重复下载拦截弹窗：同一文件已在任务队列时让用户选主操作（打开文件 / 查看进度 / 继续下载 / 重新下载）、
+    /// 「跳至任务（定位本文件）」「取消」；主操作本身就是定位任务（进行中 / 排队中）时不再显示重复的「跳至任务」。
+    fn job_dup_modal(&mut self, ctx: &egui::Context) {
+        let Some(job) = self.jobs_dup.clone() else {
+            return;
+        };
+        let pal = self.pal.clone();
+        let st = job.status();
+        let path = job.out_path();
+        let file_exists = path.as_ref().map(|p| p.is_file()).unwrap_or(false);
+        // 已完成 / 失败 / 已取消，但文件已经不在本地 → 主按钮「重新下载」
+        let file_missing = !file_exists && matches!(st, JobStatus::Done | JobStatus::Failed | JobStatus::Cancelled);
+        let open_file = !file_missing && st == JobStatus::Done;
+        let locate_only = !file_missing && matches!(st, JobStatus::Queued | JobStatus::Running);
+        let primary_label = if file_missing {
+            "重新下载"
+        } else if open_file {
+            "打开文件"
+        } else if locate_only {
+            "查看进度"
+        } else {
+            "继续下载"
+        };
+        let status_text = match st {
+            JobStatus::Queued => "排队中",
+            JobStatus::Running => "正在下载",
+            JobStatus::Paused => "已暂停",
+            JobStatus::Done => "已完成",
+            JobStatus::Failed => "下载失败",
+            JobStatus::Cancelled => "已取消",
+        };
+        let sub = job.subtitle.clone();
+        let mut action = 0u8; // 1 = 主按钮（打开文件 / 查看进度 / 继续下载 / 重新下载），2 = 跳至任务，3 = 取消
+        egui::Modal::new(egui::Id::new("job_dup_confirm")).show(ctx, |ui| {
+            ui.set_width(430.0);
+            ui.label(bold(if file_missing { "文件已不在本地" } else { "该文件已在任务中" }, 16.0, pal.text));
+            ui.add_space(6.0);
+            ui.label(reg(format!("任务：{}", job.title), 12.5, pal.text2));
+            if let Some(p) = &path {
+                ui.label(reg(format!("文件：{}", util::short_path(p, 56)), 11.5, pal.muted));
+            }
+            let st_line = if sub.is_empty() {
+                format!("状态：{}", status_text)
+            } else {
+                format!("状态：{} · {}", status_text, sub)
+            };
+            ui.label(reg(st_line, 11.5, pal.muted));
+            ui.add_space(4.0);
+            let hint = if file_missing {
+                "任务记录还在，但任务里的文件已不在本地，可以重新下载。"
+            } else if open_file {
+                "该文件已下载完成，可直接打开文件或跳至任务查看。"
+            } else if locate_only {
+                "该文件正在下载，可查看任务进度。"
+            } else if st == JobStatus::Paused {
+                "该文件已暂停下载，可继续下载或跳至任务查看进度。"
+            } else {
+                "该文件已在任务列表中，可继续下载（重试）或跳至任务。"
+            };
+            ui.label(reg(hint, 11.5, pal.muted));
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if button_w(ui, &pal, primary_label, Btn::Primary, 104.0).clicked() {
+                    action = 1;
+                }
+                if !locate_only && button_w(ui, &pal, "跳至任务（定位本文件）", Btn::Soft, 176.0).clicked() {
+                    action = 2;
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if button_w(ui, &pal, "取消", Btn::Ghost, 76.0).clicked() {
+                        action = 3;
+                    }
+                });
+            });
+        });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            action = 3;
+        }
+        let focus_until = Instant::now() + std::time::Duration::from_secs(4);
+        match action {
+            1 => {
+                if file_missing {
+                    if let Some(new_job) = self.jobs.redownload(&job) {
+                        let nid = new_job.id;
+                        self.jobs_dup = None;
+                        self.toast(format!("已重新开始下载：{}", job.title), ToastKind::Info);
+                        self.jobs_open = true;
+                        self.jobs_focus = Some((nid, focus_until));
+                        self.jobs_focus_scrolled = false;
+                    } else {
+                        self.jobs_dup = None;
+                        self.toast("该任务没有可重新下载的来源", ToastKind::Warn);
+                    }
+                } else if open_file {
+                    self.jobs_dup = None;
+                    match job.out_path() {
+                        Some(p) => {
+                            if let Err(e) = open::that(&p) {
+                                self.toast(format!("无法打开文件：{}", e), ToastKind::Err);
+                            }
+                        }
+                        None => self.toast("找不到该任务对应的文件", ToastKind::Warn),
+                    }
+                } else if matches!(st, JobStatus::Paused | JobStatus::Failed | JobStatus::Cancelled) {
+                    if self.jobs.resume(&job) {
+                        self.jobs_dup = None;
+                        if st == JobStatus::Paused {
+                            self.toast(format!("已继续下载：{}", job.title), ToastKind::Info);
+                        } else {
+                            self.toast(format!("已重新开始下载：{}", job.title), ToastKind::Info);
+                        }
+                        self.jobs_open = true;
+                        self.jobs_focus = Some((job.id, focus_until));
+                        self.jobs_focus_scrolled = false;
+                    } else {
+                        self.jobs_dup = None;
+                        self.toast("任务正在收尾，请稍后再试", ToastKind::Warn);
+                    }
+                } else {
+                    // 进行中 / 排队中：主按钮「查看进度」即定位到对应任务
+                    self.jobs_dup = None;
+                    self.jobs_open = true;
+                    self.jobs_focus = Some((job.id, focus_until));
+                    self.jobs_focus_scrolled = false;
+                }
+            }
+            2 => {
+                self.jobs_dup = None;
+                self.jobs_open = true;
+                self.jobs_focus = Some((job.id, focus_until));
+                self.jobs_focus_scrolled = false;
+            }
+            3 => {
+                self.jobs_dup = None;
             }
             _ => {}
         }
@@ -9419,8 +9721,7 @@ impl App {
             });
         ui.add_space(10.0);
 
-        // 详情顺序：下载 → 最新 Release → README（SKILLS 详情页不提供下载 / 安装与 Release 资产，直接展示 README）
-        if !skills {
+        // 详情顺序：下载（SKILLS 不提供）→ 最新 Release → README
         match &state {
             KomiDetailState::Loading => {
                 ui.label(bold("最新 Release", 14.0, pal.text));
@@ -9647,7 +9948,9 @@ impl App {
                             pal.muted,
                         ));
                     }
-                    ui.label(reg(format!("{} 个资产", rel.assets.len()), 11.5, pal.muted));
+                    if !skills {
+                        ui.label(reg(format!("{} 个资产", rel.assets.len()), 11.5, pal.muted));
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if !rel.html_url.is_empty() && button(ui, pal, "Release 页面 ↗", Btn::Ghost).clicked() {
                             util::open_url(&rel.html_url);
@@ -9701,7 +10004,6 @@ impl App {
                 }
             }
         }
-        } // !skills
 
         // README（放在下载、Release 之后；可显示译文）
         ui.add_space(10.0);
@@ -10199,19 +10501,24 @@ impl App {
                     if button(ui, &pal, sort_lbl, Btn::Ghost).on_hover_text(sort_tip).clicked() {
                         sort_cycle = true;
                     }
-                    // 搜索框紧挨排序按钮左侧（搜索在排序前面）
-                    let search_resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.drive_search)
-                            .id(egui::Id::new("drive_search"))
-                            .hint_text(hint("搜索当前目录…", &pal))
-                            .desired_width(200.0),
-                    );
-                    if search_resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        self.drive_search.clear();
-                    }
-                    if !self.drive_search.is_empty() && button_w(ui, &pal, "清除", Btn::Ghost, 52.0).clicked() {
-                        self.drive_search.clear();
-                    }
+                    // 搜索框紧挨排序按钮左侧（搜索在排序前面）；输入框有内容时右侧显示「×」清空
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let search_resp = ui.add(
+                            egui::TextEdit::singleline(&mut self.drive_search)
+                                .id(egui::Id::new("drive_search"))
+                                .hint_text(hint("搜索当前目录…", &pal))
+                                .desired_width(200.0),
+                        );
+                        if search_resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            self.drive_search.clear();
+                        }
+                        // 实时过滤；回车确认后去首尾空格并退出输入焦点
+                        if search_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            self.drive_search = self.drive_search.trim().to_string();
+                        }
+                        search_clear_x(ui, &pal, &mut self.drive_search);
+                    });
                     // 目录总数 / 匹配数紧随搜索与排序一组展示
                     let q_now = self.drive_search.trim().to_lowercase();
                     if !q_now.is_empty() {
@@ -12277,6 +12584,60 @@ const STEP_BTN: f32 = 28.0; // 步进器按钮统一边长
 const DEL_BTN: f32 = 26.0; // 镜像行删除按钮统一边长
 const MIRROR_ROW_H: f32 = 30.0; // 镜像列表每行统一高度
 
+/// 在任务按钮外圈绘制琥珀色进度环：沿圆角矩形外沿按比例推进
+fn paint_task_progress_ring(ui: &Ui, rect: Rect, frac: f32, color: Color32) {
+    let rect = rect.expand(1.0);
+    let r = 7.0f32.min(rect.width() * 0.5).min(rect.height() * 0.5);
+    let (x0, y0, x1, y1) = (rect.min.x, rect.min.y, rect.max.x, rect.max.y);
+    let steps = 6usize;
+    let mut pts: Vec<egui::Pos2> = Vec::with_capacity(40);
+    pts.push(egui::pos2(x0 + r, y0));
+    pts.push(egui::pos2(x1 - r, y0));
+    fn push_arc(pts: &mut Vec<egui::Pos2>, cx: f32, cy: f32, r: f32, a0: f32, a1: f32, steps: usize) {
+        for i in 1..=steps {
+            let a = a0 + (a1 - a0) * (i as f32 / steps as f32);
+            pts.push(egui::pos2(cx + r * a.cos(), cy + r * a.sin()));
+        }
+    }
+    let q = std::f32::consts::FRAC_PI_2;
+    push_arc(&mut pts, x1 - r, y0 + r, r, -q, 0.0, steps);
+    pts.push(egui::pos2(x1, y1 - r));
+    push_arc(&mut pts, x1 - r, y1 - r, r, 0.0, q, steps);
+    pts.push(egui::pos2(x0 + r, y1));
+    push_arc(&mut pts, x0 + r, y1 - r, r, q, 2.0 * q, steps);
+    pts.push(egui::pos2(x0, y0 + r));
+    push_arc(&mut pts, x0 + r, y0 + r, r, 2.0 * q, 3.0 * q, steps);
+    // 闭合回到起点
+    pts.push(*pts.first().unwrap());
+    let total: f32 = pts.windows(2).map(|w| w[0].distance(w[1])).sum();
+    if total <= 0.0 {
+        return;
+    }
+    let target = total * frac.clamp(0.015, 1.0);
+    let mut out: Vec<egui::Pos2> = Vec::new();
+    out.push(pts[0]);
+    let mut acc = 0.0f32;
+    for w in pts.windows(2) {
+        let seg = w[0].distance(w[1]);
+        if acc + seg <= target {
+            out.push(w[1]);
+            acc += seg;
+            if acc >= target {
+                break;
+            }
+        } else {
+            let t = ((target - acc) / seg.max(0.001)).clamp(0.0, 1.0);
+            out.push(egui::pos2(w[0].x + (w[1].x - w[0].x) * t, w[0].y + (w[1].y - w[0].y) * t));
+            break;
+        }
+    }
+    if out.len() >= 2 {
+        ui.painter().add(egui::Shape::line(out, Stroke::new(2.2, color)));
+    } else {
+        ui.painter().circle_filled(pts[0], 1.2, color);
+    }
+}
+
 fn shorten(s: &str, max: usize) -> String {
     if s.chars().count() > max {
         format!("{}…", s.chars().take(max.saturating_sub(1)).collect::<String>())
@@ -14072,6 +14433,7 @@ impl eframe::App for App {
             match msg {
                 KomiRes::Feed { key, res } => {
                     if key == self.komi_key {
+                        self.komi_feed_refreshing = false;
                         match res {
                             Ok((repos, more)) => {
                                 self.komi_feed_cache.insert(
@@ -14847,6 +15209,7 @@ impl eframe::App for App {
                 || !self.drive_move_entries.is_empty()
                 || !self.drive_confirm_del.is_empty()
                 || self.jobs_del_confirm.is_some()
+                || self.jobs_dup.is_some()
                 || self.uninstall_confirm.is_some()
                 || !self.pan_modal.is_empty()
                 || self.pan_web.is_some()
@@ -14880,6 +15243,7 @@ impl eframe::App for App {
         self.topbar(ctx);
         self.jobs_panel(ctx);
         self.job_delete_modal(ctx);
+        self.job_dup_modal(ctx);
         self.uninstall_confirm_modal(ctx);
         self.central(ctx);
         if self.add_open {

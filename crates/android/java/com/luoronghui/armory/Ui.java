@@ -22,6 +22,7 @@ import android.text.TextUtils;
 import android.text.method.PasswordTransformationMethod;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -296,6 +297,12 @@ public final class Ui {
 
     public static Button btn(Context c, String label, int kind) {
         Button b = new Button(c);
+        styleBtn(b, label, kind);
+        return b;
+    }
+
+    /** 把统一按钮样式套到任意 Button（含自定义绘制的任务按钮）上。 */
+    public static void styleBtn(Button b, String label, int kind) {
         b.setText(label);
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         b.setSingleLine(false);
@@ -321,7 +328,6 @@ public final class Ui {
         states.addState(new int[]{-android.R.attr.state_enabled}, shapeStroke(dark ? bg : accentBg, border, 8));
         states.addState(new int[]{}, bgDrawable(bgC, stC, 8));
         b.setBackground(states);
-        return b;
     }
 
     public static void tintButtons(Dialog d, int color) {
@@ -399,6 +405,54 @@ public final class Ui {
         lp.setMargins(0, dp(5), 0, dp(5));
         e.setLayoutParams(lp);
         return e;
+    }
+
+    /** 搜索框按软键盘「搜索」键或实体回车键时收起键盘并执行搜索。 */
+    public static void searchAction(final EditText e, final Runnable run) {
+        e.setSingleLine(true);
+        e.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        e.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+            @Override public boolean onEditorAction(TextView v, int actionId, KeyEvent event) {
+                boolean hit = actionId == EditorInfo.IME_ACTION_SEARCH
+                        || actionId == EditorInfo.IME_ACTION_DONE
+                        || actionId == EditorInfo.IME_ACTION_GO;
+                if (!hit && event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
+                    int kc = event.getKeyCode();
+                    hit = kc == KeyEvent.KEYCODE_ENTER || kc == KeyEvent.KEYCODE_NUMPAD_ENTER;
+                }
+                if (hit) {
+                    hideKeyboard(e.getContext(), e);
+                    if (run != null) run.run();
+                    return true;
+                }
+                return false;
+            }
+        });
+    }
+
+    /** 搜索框右侧的小「×」清除按钮：输入框有内容时显示，点击清空。 */
+    public static Button clearBtn(final EditText e) {
+        final Button b = btn(e.getContext(), "×", BTN_NORMAL);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setMinHeight(dp(34));
+        b.setMinimumHeight(dp(34));
+        b.setPadding(0, 0, 0, 0);
+        b.setVisibility(View.GONE);
+        b.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                e.setText("");
+            }
+        });
+        e.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(android.text.Editable s) {
+                b.setVisibility(s != null && s.length() > 0 ? View.VISIBLE : View.GONE);
+            }
+        });
+        return b;
     }
 
     public static void setEdit(EditText e, String text) {
@@ -647,7 +701,7 @@ public final class Ui {
 
     /** 与原版 egui 导航/子页签一致的线条矢量图标：设置齿轮、下载箭头、账号人像。 */
     public static class LineIconDrawable extends Drawable {
-        public static final int KIND_GEAR = 1, KIND_DOWNLOAD = 2, KIND_ACCOUNT = 3, KIND_EYE = 4;
+        public static final int KIND_GEAR = 1, KIND_DOWNLOAD = 2, KIND_ACCOUNT = 3, KIND_EYE = 4, KIND_REFRESH = 5;
         private final int kind;
         private final int sizePx;
         private int color;
@@ -707,6 +761,22 @@ public final class Ui {
                 canvas.drawCircle(cx, cy - s * 0.17f, s * 0.19f, paint);
                 float ccY = cy + s * 0.38f, r = s * 0.33f;
                 canvas.drawArc(new android.graphics.RectF(cx - r, ccY - r, cx + r, ccY + r), 180f, 180f, false, paint);
+            } else if (kind == KIND_REFRESH) {
+                // 顺时针环形箭头：缺口在右上方，箭头指向顺时针方向（与桌面端刷新语义一致）
+                float r = s * 0.33f;
+                float start = -45f, sweep = 285f;
+                canvas.drawArc(new android.graphics.RectF(cx - r, cy - r, cx + r, cy + r), start, sweep, false, paint);
+                double a = Math.toRadians(start);
+                float px = (float)(cx + r * Math.cos(a));
+                float py = (float)(cy + r * Math.sin(a));
+                double tx = -Math.sin(a), ty = Math.cos(a);
+                double nx = -ty, ny = tx;
+                float len = s * 0.20f, half = s * 0.13f;
+                android.graphics.Path head = new android.graphics.Path();
+                head.moveTo(px - (float)(tx * len) + (float)(nx * half), py - (float)(ty * len) + (float)(ny * half));
+                head.lineTo(px, py);
+                head.lineTo(px - (float)(tx * len) - (float)(nx * half), py - (float)(ty * len) - (float)(ny * half));
+                canvas.drawPath(head, paint);
             }
         }
 

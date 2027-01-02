@@ -2,7 +2,9 @@
 //! 搜索 GitHub 上带安装包的仓库 → 自动挑选 Windows 资产 → 走多线程 + 镜像加速下载并启动安装，
 //! 安装记录保存在 %APPDATA%\SoftwareHub\komi.json。
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 pub const API: &str = "https://api.github.com";
@@ -1770,32 +1772,136 @@ pub fn zh_readme_rank(filename: &str) -> Option<usize> {
     ZH_README_NAMES.iter().position(|n| *n == lower)
 }
 
-/// 从 GitHub 根目录列表里挑出中文 README 候选名（按优先级排序，仅接受非空且正文确为中文的文件）
-fn fetch_zh_readme_from_root(agent: &ureq::Agent, full_name: &str, token: &str) -> Option<String> {
+/// 路径中的中文 README 判定：返回 (文件名优先级, 目录深度)。
+/// 例如 `README.zh-CN.md`、`i18n/README.zh-CN.md`、`docs/zh-CN/README.md` 都算中文 README。
+pub fn zh_readme_path_rank(path: &str) -> Option<(usize, usize)> {
+    let lower = path.trim().trim_start_matches('/').to_ascii_lowercase();
+    let mut parts: Vec<&str> = lower.split('/').filter(|p| !p.is_empty()).collect();
+    let base = parts.pop()?;
+    let depth = parts.len();
+    if let Some(rank) = zh_readme_rank(base) {
+        return Some((rank, depth));
+    }
+    if matches!(base, "readme.md" | "readme.markdown") {
+        if let Some(pos) = parts.iter().rposition(|d| {
+            matches!(
+                *d,
+                "zh" | "zh-cn" | "zh_cn" | "zh-hans" | "zh-hant" | "zh-tw" | "zh_tw" | "cn" | "chinese"
+            )
+        }) {
+            // 中文目录名下的默认 README 次优先于显式 README.zh-CN.md，但仍优先于英文默认 README
+            if depth - pos <= 2 {
+                return Some((ZH_README_NAMES.len() + 5, depth));
+            }
+        }
+    }
+    None
+}
+
+/// URL 路径编码：保留 `/` 分段，其余非 URL 安全字符全部 `%XX` 编码（空格编码为 `%20`）。
+fn urlenc_path(path: &str) -> String {
+    path.split('/')
+        .map(|seg| {
+            let mut out = String::new();
+            for b in seg.as_bytes() {
+                match *b {
+                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(*b as char),
+                    other => out.push_str(&format!("%{:02X}", other)),
+                }
+            }
+            out
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// 根目录列表里的中文 README 候选（文件名匹配，按文件名优先级）。
+fn zh_readme_candidates_from_root(agent: &ureq::Agent, full_name: &str, token: &str) -> Vec<(usize, usize, String)> {
     let list_url = format!("{}/repos/{}/contents/", API, full_name);
-    let list_resp = with_auth(agent.get(&list_url), token)
+    let Ok(list_resp) = with_auth(agent.get(&list_url), token)
         .set("Accept", "application/vnd.github+json")
         .call()
-        .ok()?;
-    let body = list_resp.into_string().ok()?;
-    let arr: Vec<serde_json::Value> = serde_json::from_str(&body).ok()?;
-    let mut cands: Vec<(usize, String)> = Vec::new();
+    else {
+        return Vec::new();
+    };
+    let Ok(body) = list_resp.into_string() else {
+        return Vec::new();
+    };
+    let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(&body) else {
+        return Vec::new();
+    };
+    let mut cands: Vec<(usize, usize, String)> = Vec::new();
     for item in arr {
         if item.get("type").and_then(|t| t.as_str()) != Some("file") {
             continue;
         }
         if let Some(name) = item.get("name").and_then(|n| n.as_str()) {
             if let Some(rank) = zh_readme_rank(name) {
-                cands.push((rank, name.to_string()));
+                cands.push((rank, 0, name.to_string()));
             }
         }
+    }
+    cands
+}
+
+/// 全仓库文件树中的中文 README 候选（兜底根目录没有时，覆盖 i18n/、docs/ 等子目录）。
+fn zh_readme_candidates_from_tree(agent: &ureq::Agent, full_name: &str, token: &str) -> Vec<(usize, usize, String)> {
+    let tree_url = format!("{}/repos/{}/git/trees/HEAD?recursive=1", API, full_name);
+    let Ok(resp) = with_auth(agent.get(&tree_url), token)
+        .set("Accept", "application/vnd.github+json")
+        .call()
+    else {
+        return Vec::new();
+    };
+    let Ok(body) = resp.into_string() else {
+        return Vec::new();
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) else {
+        return Vec::new();
+    };
+    let Some(arr) = v.get("tree").and_then(|t| t.as_array()) else {
+        return Vec::new();
+    };
+    let mut cands: Vec<(usize, usize, String)> = Vec::new();
+    for item in arr {
+        if item.get("type").and_then(|t| t.as_str()) != Some("blob") {
+            continue;
+        }
+        let Some(path) = item.get("path").and_then(|p| p.as_str()) else {
+            continue;
+        };
+        let lower = path.to_ascii_lowercase();
+        if lower.starts_with("node_modules/")
+            || lower.contains("/node_modules/")
+            || lower.starts_with("vendor/")
+            || lower.contains("/vendor/")
+        {
+            continue;
+        }
+        if let Some((rank, depth)) = zh_readme_path_rank(path) {
+            // 只取常见层级（根目录 / i18n / docs 等），避免示例项目里的 README 抢占
+            if depth <= 3 {
+                cands.push((rank, depth, path.to_string()));
+            }
+        }
+    }
+    cands
+}
+
+/// 全局查找中文 README：优先根目录常见中文 README 文件名，其次按文件树查找 i18n/README.zh-CN.md 等子目录版本。
+fn fetch_zh_readme(agent: &ureq::Agent, full_name: &str, token: &str) -> Option<String> {
+    let mut cands = zh_readme_candidates_from_root(agent, full_name, token);
+    if cands.is_empty() {
+        cands = zh_readme_candidates_from_tree(agent, full_name, token);
     }
     if cands.is_empty() {
         return None;
     }
-    cands.sort_by_key(|(r, _)| *r);
-    for (_, name) in cands.into_iter().take(2) {
-        let raw_url = format!("{}/repos/{}/contents/{}", API, full_name, name);
+    // 文件名优先级 > 目录深度（根目录优先）> 路径字典序
+    cands.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    cands.dedup_by(|a, b| a.2.eq_ignore_ascii_case(&b.2));
+    for (_, _, path) in cands.into_iter().take(4) {
+        let raw_url = format!("{}/repos/{}/contents/{}", API, full_name, urlenc_path(&path));
         let mut req = with_auth(agent.get(&raw_url), token).set("Accept", "application/vnd.github.raw");
         req = req.set("X-GitHub-Api-Version", "2022-11-28");
         if let Ok(resp) = req.call() {
@@ -1810,9 +1916,10 @@ fn fetch_zh_readme_from_root(agent: &ureq::Agent, full_name: &str, token: &str) 
     None
 }
 
-/// 读取仓库 README（Markdown）：优先根目录中文 README（正文确为中文），再取默认 README；优先 GitHub API raw
+/// 读取仓库 README（Markdown）：优先中文 README（根目录常见名，其次 i18n/、docs/ 等子目录；正文确为中文），
+/// 再取默认 README；优先 GitHub API raw
 pub fn fetch_readme(agent: &ureq::Agent, full_name: &str, token: &str) -> Result<String, String> {
-    if let Some(zh) = fetch_zh_readme_from_root(agent, full_name, token) {
+    if let Some(zh) = fetch_zh_readme(agent, full_name, token) {
         return Ok(zh);
     }
     let url = format!("{}/repos/{}/readme", API, full_name);
@@ -1980,67 +2087,447 @@ pub fn latest_release(agent: &ureq::Agent, full_name: &str, token: &str) -> Resu
     }
 }
 
-/// 从 Release 资产里挑最合适的 Windows 安装包（.msi > .exe > .zip），返回下标
-pub fn pick_asset(assets: &[Asset]) -> Option<usize> {
-    let mut best: Option<(i32, usize)> = None;
-    for (i, a) in assets.iter().enumerate() {
-        let n = a.name.to_lowercase();
-        if n.ends_with(".sha256")
-            || n.ends_with(".sha512")
-            || n.ends_with(".sig")
-            || n.ends_with(".asc")
-            || n.ends_with(".txt")
-            || n.ends_with(".blockmap")
-            || n.ends_with(".yml")
-            || n.ends_with(".yaml")
-            || n.ends_with(".json")
-            || n.ends_with(".md5")
-        {
-            continue;
-        }
-        let bad = [
-            "arm64", "aarch64", "armv7", "armhf", "linux", "darwin", "macos", "mac-", "osx", "apk", "aab", "deb", "rpm",
-            "appimage", "freebsd", "android", "ios", "bsd", "source", "sourcecode",
-        ];
-        if bad.iter().any(|b| n.contains(b)) {
-            continue;
-        }
-        let mut score = 0i32;
-        if n.ends_with(".msi") {
-            score += 7;
-        } else if n.ends_with(".exe") {
-            score += 6;
-        } else if n.ends_with(".zip") {
-            score += 2;
-        } else if n.ends_with(".7z") {
-            score += 1;
-        } else {
-            continue;
-        }
-        if n.contains("win") {
-            score += 5;
-        }
-        if n.contains("x64") || n.contains("x86_64") || n.contains("amd64") {
-            score += 4;
-        }
-        if n.contains("setup") || n.contains("install") {
-            score += 2;
-        }
-        if n.contains("portable") {
-            score += 1;
-        }
-        if n.contains("x86") && !n.contains("x86_64") {
-            score -= 1;
-        }
-        if n.contains("symbols") || n.contains("debug") || n.contains("cli") {
-            score -= 5;
-        }
-        match best {
-            Some((bs, _)) if bs >= score => {}
-            _ => best = Some((score, i)),
+// ================= 安装包平台判定、架构匹配与推荐排序（对齐原版 Komi Store 的 AssetPlatform / AssetArchitectureMatcher / AssetSelector） =================
+
+/// 设备 CPU 架构（对应原版 SystemArchitecture）
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SystemArch {
+    X86_64,
+    X86,
+    Aarch64,
+    Arm,
+    Unknown,
+}
+
+impl SystemArch {
+    pub fn from_abi(s: &str) -> Self {
+        let s = s.trim().to_ascii_lowercase();
+        match s.as_str() {
+            "arm64-v8a" | "aarch64" | "arm64" | "arm-v8a" => SystemArch::Aarch64,
+            "armeabi-v7a" | "armeabi" | "armv7" | "armv7a" | "armv7l" | "arm" | "arm32" => SystemArch::Arm,
+            "x86_64" | "x86-64" | "amd64" | "x64" => SystemArch::X86_64,
+            "x86" | "i386" | "i486" | "i586" | "i686" => SystemArch::X86,
+            _ => SystemArch::Unknown,
         }
     }
-    best.map(|b| b.1)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ArchMatch {
+    Known(SystemArch),
+    Universal,
+    Foreign,
+}
+
+static RE_ALPINE_APK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(^|[^a-z0-9])(alpine3\.[0-9]+|alpine[-_](3\.[0-9]+[-_])?(aarch64|x86_64|armv7)|linux|amd64|386|armhf|armel|armv7l|armv6l|arm32|riscv64|riscv|s390x|ppc64le|ppc64|powerpc|mips64|mips|loong64|loongarch|sparc64|sparc)([^a-z0-9]|$)",
+    )
+    .unwrap()
+});
+static RE_CAMEL_BOUNDARY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([a-z0-9])([A-Z])").unwrap());
+static RE_BOX_ROOT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(^|[^a-z0-9])[a-z0-9]*box(?:64|86)[a-z0-9]*").unwrap());
+static RE_ZERO_X: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"0x[a-z0-9]+").unwrap());
+static RE_LONG_HEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[0-9a-f]{16,}").unwrap());
+
+static RE_X86_64_ABI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:x86[_-]64|amd64|x64)").unwrap());
+static RE_AARCH64_ABI: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:arm64-v8a|arm64v8a|arm64v8|arm64|armv8a|armv8l|armv8|arm-v8|aarch64|v8a)").unwrap()
+});
+static RE_X86_HIGH_ABI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:i386|i586|i686)").unwrap());
+static RE_ARM_HIGH_ABI: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:armv7l|armv7a|armv7|arm-v7|armv6l|armv6|arm32v7|arm32|v7a)").unwrap()
+});
+static RE_X86_LOW_ABI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:ia32|x86)").unwrap());
+static RE_GO386: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:386)").unwrap());
+static RE_ARM_LOW_ABI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:armeabi-v7a|armeabi|armhf|armel|arm)").unwrap());
+static RE_UNIVERSAL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:universal|noarch|fat|all[-_.\s()+]+arch)").unwrap());
+static RE_UNIVERSAL2: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:universal2)").unwrap());
+static RE_FOREIGN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:riscv64|riscv|ppc64le|ppc64|powerpc|ppc|s390x|loong64|loongarch|mips64|mips|sparc64|sparc)").unwrap()
+});
+static RE_WIN64: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:win64)").unwrap());
+static RE_WIN32: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:win32)").unwrap());
+
+static RE_FLAVOR_DEBUG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:debug|dbg|profile)").unwrap());
+static RE_FLAVOR_UNSTABLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:nightly|canary|snapshot)").unwrap());
+static RE_FLAVOR_PRE_RELEASE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:^|[^a-z0-9])(?:alpha|beta|rc|preview|pre)[-_.]?[0-9]*(?:[^a-z0-9]|$)").unwrap());
+static RE_MOBILE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:mobile)").unwrap());
+static RE_SPECIAL_FORM: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:android-tv|androidtv|leanback|tv|wear|watch|automotive)").unwrap());
+static RE_HAS_SYMBOL_CLI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:symbols|cli)").unwrap());
+
+/// Alpine Linux 的 .apk 包不是 Android 应用（文件名里带 linux / amd64 / armv7l 等签名）
+pub fn is_android_apk(asset_name: &str) -> bool {
+    let lower = asset_name.to_lowercase();
+    lower.ends_with(".apk") && !RE_ALPINE_APK.is_match(&lower)
+}
+
+fn valid_token_spans(s: &str, re: &Regex, tail: bool) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    for m in re.find_iter(s) {
+        let start = m.start();
+        let end = m.end();
+        let before_ok = if start == 0 {
+            true
+        } else {
+            let prev = s[..start].chars().next_back().unwrap_or(' ');
+            if !prev.is_ascii_alphanumeric() {
+                true
+            } else {
+                // 原版 tailTokenRegex 允许高特异性 ABI token 直接贴在字母单词尾部（如 BraveMonoarm64 / BraveMonox64）
+                tail && prev.is_ascii_alphabetic()
+            }
+        };
+        let after_ok = if end == s.len() {
+            true
+        } else {
+            let next = s[end..].chars().next().unwrap_or(' ');
+            !next.is_ascii_alphanumeric()
+        };
+        if before_ok && after_ok {
+            out.push((start, end));
+        }
+    }
+    out
+}
+
+fn has_tokens(s: &str, re: &Regex, tail: bool) -> bool {
+    !valid_token_spans(s, re, tail).is_empty()
+}
+
+fn blank_spans(s: &str, spans: &[(usize, usize)]) -> String {
+    if spans.is_empty() {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut last = 0usize;
+    for &(a, b) in spans {
+        if a < last || a > s.len() || b > s.len() {
+            continue;
+        }
+        out.push_str(&s[last..a]);
+        out.push(' ');
+        last = b;
+    }
+    if last <= s.len() {
+        out.push_str(&s[last..]);
+    }
+    out
+}
+
+fn collect_high_abi(mut remaining: String, re: &Regex, arch: SystemArch, into: &mut Vec<SystemArch>) -> String {
+    let spans = valid_token_spans(&remaining, re, true);
+    if !spans.is_empty() {
+        if !into.contains(&arch) {
+            into.push(arch);
+        }
+        remaining = blank_spans(&remaining, &spans);
+    }
+    remaining
+}
+
+fn normalize_asset_name(asset_name: &str) -> String {
+    // 1) 驼峰边界插入 '-'（对应 (?<=[a-z0-9])(?=[A-Z])）
+    let chars: Vec<char> = asset_name.chars().collect();
+    let mut camel = String::with_capacity(asset_name.len() + 8);
+    for (i, c) in chars.iter().enumerate() {
+        if i > 0 {
+            let prev = chars[i - 1];
+            if (prev.is_ascii_lowercase() || prev.is_ascii_digit()) && c.is_ascii_uppercase() {
+                camel.push('-');
+            }
+        }
+        camel.push(c.to_ascii_lowercase());
+    }
+    // 2) 下划线归一成 '-'，再移除 box64/box86 词、0x 字面量、长十六进制串
+    let s = camel.replace('_', "-");
+    let s = RE_BOX_ROOT.replace_all(&s, " ");
+    let s = RE_ZERO_X.replace_all(&s, " ");
+    RE_LONG_HEX.replace_all(&s, " ").into_owned()
+}
+
+fn is_universal_mac_build(normalized: &str) -> bool {
+    has_tokens(normalized, &RE_UNIVERSAL2, false)
+        || (has_tokens(normalized, &RE_X86_64_ABI, true) && has_tokens(normalized, &RE_AARCH64_ABI, true))
+}
+
+/// 匹配资产文件名里的 CPU 架构（对齐原版 AssetArchitectureMatcher.matchArchitecture）
+pub fn match_architecture(asset_name: &str) -> ArchMatch {
+    let lower = asset_name.to_lowercase().replace('_', "-");
+    let brave = match lower.as_str() {
+        "bravemonox64.apk" => Some(SystemArch::X86_64),
+        "bravemonox86.apk" => Some(SystemArch::X86),
+        "bravemonoarm.apk" => Some(SystemArch::Arm),
+        "bravemonoarm64.apk" => Some(SystemArch::Aarch64),
+        "bravearm64universal.apk" => Some(SystemArch::Aarch64),
+        _ => None,
+    };
+    if let Some(a) = brave {
+        return ArchMatch::Known(a);
+    }
+    let mac_installer = lower.ends_with(".dmg") || lower.ends_with(".pkg");
+    let normalized = normalize_asset_name(asset_name);
+    if mac_installer && is_universal_mac_build(&normalized) {
+        return ArchMatch::Universal;
+    }
+    let mut abis: Vec<SystemArch> = Vec::new();
+    let mut remaining = normalized.clone();
+    remaining = collect_high_abi(remaining, &RE_X86_64_ABI, SystemArch::X86_64, &mut abis);
+    remaining = collect_high_abi(remaining, &RE_AARCH64_ABI, SystemArch::Aarch64, &mut abis);
+    remaining = collect_high_abi(remaining, &RE_X86_HIGH_ABI, SystemArch::X86, &mut abis);
+    remaining = collect_high_abi(remaining, &RE_ARM_HIGH_ABI, SystemArch::Arm, &mut abis);
+    if has_tokens(&remaining, &RE_X86_LOW_ABI, false) || (!mac_installer && has_tokens(&remaining, &RE_GO386, false)) {
+        if !abis.contains(&SystemArch::X86) {
+            abis.push(SystemArch::X86);
+        }
+    }
+    if has_tokens(&remaining, &RE_ARM_LOW_ABI, false) && !abis.contains(&SystemArch::Arm) {
+        abis.push(SystemArch::Arm);
+    }
+    resolve_arch_match(&abis, &normalized)
+}
+
+fn resolve_arch_match(abis: &[SystemArch], normalized: &str) -> ArchMatch {
+    if has_tokens(normalized, &RE_UNIVERSAL, false) {
+        return ArchMatch::Universal;
+    }
+    if abis.len() == 1 {
+        return ArchMatch::Known(abis[0]);
+    }
+    if abis.len() > 1 {
+        return ArchMatch::Universal;
+    }
+    let mut platform: Vec<SystemArch> = Vec::new();
+    if has_tokens(normalized, &RE_WIN64, false) {
+        platform.push(SystemArch::X86_64);
+    }
+    if has_tokens(normalized, &RE_WIN32, false) {
+        platform.push(SystemArch::X86);
+    }
+    match platform.len() {
+        1 => ArchMatch::Known(platform[0]),
+        0 => {
+            if has_tokens(normalized, &RE_FOREIGN, false) {
+                ArchMatch::Foreign
+            } else {
+                ArchMatch::Universal
+            }
+        }
+        _ => ArchMatch::Universal,
+    }
+}
+
+/// 资产架构是否可用于该设备（对齐原版 isCompatible；64 位设备可向下兼容同族 32 位）
+pub fn is_arch_compatible(asset_name: &str, device: SystemArch) -> bool {
+    match match_architecture(asset_name) {
+        ArchMatch::Universal => true,
+        ArchMatch::Foreign => false,
+        ArchMatch::Known(a) => match device {
+            SystemArch::X86_64 => a == SystemArch::X86_64 || a == SystemArch::X86,
+            SystemArch::Aarch64 => a == SystemArch::Aarch64 || a == SystemArch::Arm,
+            SystemArch::X86 => a == SystemArch::X86,
+            SystemArch::Arm => a == SystemArch::Arm,
+            SystemArch::Unknown => true,
+        },
+    }
+}
+
+fn arch_rank(asset_name: &str, device: SystemArch) -> i32 {
+    match match_architecture(asset_name) {
+        ArchMatch::Universal => 2,
+        ArchMatch::Foreign => 0,
+        ArchMatch::Known(a) => {
+            if a == device {
+                3
+            } else {
+                let fallback = matches!(
+                    (device, a),
+                    (SystemArch::Aarch64, SystemArch::Arm) | (SystemArch::X86_64, SystemArch::X86)
+                );
+                if fallback { 1 } else { 0 }
+            }
+        }
+    }
+}
+
+/// 版本通道：稳定版 3 > 预发布 2 > 不稳定通道 1 > debug/profile 0
+pub fn flavor_rank(asset_name: &str) -> i32 {
+    let name = asset_name.to_lowercase();
+    if has_tokens(&name, &RE_FLAVOR_DEBUG, false) {
+        return 0;
+    }
+    if has_tokens(&name, &RE_FLAVOR_UNSTABLE, false) {
+        return 1;
+    }
+    if RE_FLAVOR_PRE_RELEASE.is_match(&name) { 2 } else { 3 }
+}
+
+/// 设备形态：手机包 2 > 未标注 1 > TV / leanback / Wear / Watch / Automotive 0
+pub fn device_variant_rank(asset_name: &str) -> i32 {
+    let name = asset_name.to_lowercase();
+    if !name.ends_with(".apk") {
+        return 1;
+    }
+    if name == "bravemonoarm64.apk" {
+        return 0;
+    }
+    if has_tokens(&name, &RE_MOBILE, false) {
+        return 2;
+    }
+    if has_tokens(&name, &RE_SPECIAL_FORM, false) {
+        return 0;
+    }
+    1
+}
+
+fn generic_cmp(a: &Asset, b: &Asset, ext_rank: &dyn Fn(&str) -> i32, device: SystemArch) -> std::cmp::Ordering {
+    ext_rank(&b.name)
+        .cmp(&ext_rank(&a.name))
+        .then_with(|| flavor_rank(&b.name).cmp(&flavor_rank(&a.name)))
+        .then_with(|| arch_rank(&b.name, device).cmp(&arch_rank(&a.name, device)))
+        .then_with(|| device_variant_rank(&b.name).cmp(&device_variant_rank(&a.name)))
+        .then_with(|| b.size.cmp(&a.size))
+        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+}
+
+fn ext_rank_by(name: &str, priority: &[&str]) -> i32 {
+    let n = name.to_lowercase();
+    match priority.iter().position(|e| n.ends_with(e)) {
+        Some(i) => (priority.len() - i) as i32,
+        None => -1,
+    }
+}
+
+/// 当前拿到的 Android 设备支持的 ABI 列表（由 Java 启动时通过 komi.set_abis 注入）
+static ANDROID_ABIS: LazyLock<Mutex<Vec<String>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+
+pub fn set_android_abis(abis: Vec<String>) {
+    if let Ok(mut g) = ANDROID_ABIS.lock() {
+        *g = abis.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    }
+}
+
+fn android_installable(asset_name: &str, supported: &[SystemArch]) -> bool {
+    if !is_android_apk(asset_name) {
+        return false;
+    }
+    match match_architecture(asset_name) {
+        ArchMatch::Universal => true,
+        ArchMatch::Foreign => false,
+        ArchMatch::Known(a) => supported.is_empty() || supported.contains(&a),
+    }
+}
+
+fn android_cmp(a: &Asset, b: &Asset, preferred: SystemArch) -> std::cmp::Ordering {
+    let ext = |n: &str| -> i32 {
+        if n.to_lowercase().ends_with(".apk") { 1 } else { -1 }
+    };
+    ext(&b.name)
+        .cmp(&ext(&a.name))
+        .then_with(|| flavor_rank(&b.name).cmp(&flavor_rank(&a.name)))
+        .then_with(|| arch_rank(&b.name, preferred).cmp(&arch_rank(&a.name, preferred)))
+        .then_with(|| device_variant_rank(&b.name).cmp(&device_variant_rank(&a.name)))
+        .then_with(|| b.size.cmp(&a.size))
+        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+}
+
+/// 按给定设备支持的 ABI 列表挑选最合适的 Android APK（对齐原版 AndroidApkSelector）
+pub fn pick_android_asset_for_abis(assets: &[Asset], abis: &[String]) -> Option<usize> {
+    let supported: Vec<SystemArch> = abis
+        .iter()
+        .map(|s| SystemArch::from_abi(s))
+        .filter(|a| *a != SystemArch::Unknown)
+        .collect();
+    let preferred = supported.first().copied().unwrap_or(SystemArch::Unknown);
+    let mut idxs: Vec<usize> = assets
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| !is_aux_asset(&a.name) && android_installable(&a.name, &supported))
+        .map(|(i, _)| i)
+        .collect();
+    idxs.sort_by(|&i, &j| android_cmp(&assets[i], &assets[j], preferred));
+    idxs.first().copied()
+}
+
+/// 从 Release 资产里挑最适合 Android 手机安装的 APK；Android 运行时用注入的真实 ABI，其它环境用通用 ABI 集合预览
+pub fn pick_android_asset(assets: &[Asset]) -> Option<usize> {
+    let abis = ANDROID_ABIS
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    if !abis.is_empty() {
+        return pick_android_asset_for_abis(assets, &abis);
+    }
+    let fallback = vec![
+        "arm64-v8a".to_string(),
+        "armeabi-v7a".to_string(),
+        "x86_64".to_string(),
+        "x86".to_string(),
+    ];
+    pick_android_asset_for_abis(assets, &fallback)
+}
+
+fn windows_ext_rank(name: &str) -> i32 {
+    let n = name.to_lowercase();
+    let mut rank = if n.ends_with(".exe") {
+        // 保留我们此前的偏好：Setup 安装向导 exe 优先于普通 exe，再回退 MSI/MSIX
+        if n.contains("setup") || n.contains("install") { 5 } else { 4 }
+    } else if n.ends_with(".msi") || n.ends_with(".msix") || n.ends_with(".msixbundle") {
+        3
+    } else if n.ends_with(".zip") {
+        1
+    } else if n.ends_with(".7z") {
+        0
+    } else {
+        -1
+    };
+    if rank >= 0 && n.contains("portable") {
+        rank -= 2;
+    }
+    rank
+}
+
+/// 从 Release 资产里挑最合适的 Windows 安装包（Windows 优先 Setup exe，其次 exe、MSI，再回退压缩包）
+pub fn pick_asset(assets: &[Asset]) -> Option<usize> {
+    let is_candidate = |a: &Asset| {
+        if is_aux_asset(&a.name) {
+            return false;
+        }
+        let n = a.name.to_lowercase();
+        n.ends_with(".exe")
+            || n.ends_with(".msi")
+            || n.ends_with(".msix")
+            || n.ends_with(".msixbundle")
+            || n.ends_with(".zip")
+            || n.ends_with(".7z")
+    };
+    let mut idxs: Vec<usize> = assets
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| is_candidate(a) && is_arch_compatible(&a.name, SystemArch::X86_64))
+        .map(|(i, _)| i)
+        .collect();
+    if idxs.is_empty() {
+        idxs = assets.iter().enumerate().filter(|(_, a)| is_candidate(a)).map(|(i, _)| i).collect();
+    }
+    let cmp = |a: &Asset, b: &Asset| {
+        windows_ext_rank(&b.name)
+            .cmp(&windows_ext_rank(&a.name))
+            .then_with(|| {
+                let fa = if has_tokens(&a.name.to_lowercase(), &RE_HAS_SYMBOL_CLI, false) { 0 } else { flavor_rank(&a.name) };
+                let fb = if has_tokens(&b.name.to_lowercase(), &RE_HAS_SYMBOL_CLI, false) { 0 } else { flavor_rank(&b.name) };
+                fb.cmp(&fa)
+            })
+            .then_with(|| arch_rank(&b.name, SystemArch::X86_64).cmp(&arch_rank(&a.name, SystemArch::X86_64)))
+            .then_with(|| device_variant_rank(&b.name).cmp(&device_variant_rank(&a.name)))
+            .then_with(|| b.size.cmp(&a.size))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    };
+    idxs.sort_by(|&i, &j| cmp(&assets[i], &assets[j]));
+    idxs.first().copied()
 }
 
 /// 当前运行平台（详情页下载默认选中）
@@ -2056,7 +2543,7 @@ pub fn current_platform() -> &'static str {
     }
 }
 
-/// 资产所属平台（按文件名判断）：Windows / macOS / Linux / 源码 / 其他
+/// 资产所属平台：先按安装包扩展名定性（对齐原版 AssetPlatform.assetPlatformOf）
 pub fn asset_platform(name: &str) -> &'static str {
     let n = name.to_lowercase();
     let is_src = n.starts_with("source code")
@@ -2064,46 +2551,34 @@ pub fn asset_platform(name: &str) -> &'static str {
         || n.contains("source-code")
         || n.contains("source_code")
         || (n.ends_with(".zip") && n.contains("source"))
-        || (n.ends_with(".tar.gz") && n.contains("source"));
+        || (n.ends_with(".tar.gz") && n.contains("source"))
+        || (n.ends_with(".tgz") && n.contains("source"))
+        || (n.ends_with(".tar.xz") && n.contains("source"))
+        || (n.ends_with(".tar.bz2") && n.contains("source"));
     if is_src {
         return "源码";
     }
-    let mac = n.ends_with(".dmg")
-        || n.ends_with(".pkg")
-        || n.contains("darwin")
-        || n.contains("macos")
-        || n.contains("osx")
-        || n.contains("-mac")
-        || n.contains("mac-")
-        || n.contains("mac_")
-        || n.contains("universal");
-    if mac {
-        return "macOS";
+    if n.ends_with(".apk") {
+        return if is_android_apk(name) { "Android" } else { "Linux" };
     }
-    let win = n.ends_with(".msi")
-        || n.ends_with(".msix")
-        || n.ends_with(".msixbundle")
-        || n.ends_with(".exe")
-        || n.contains("windows")
-        || n.contains("win64")
-        || n.contains("win32")
-        || n.contains("-win")
-        || n.contains("win-")
-        || n.contains("win_");
-    if win {
+    if n.ends_with(".ipa") {
+        return "其他";
+    }
+    if n.ends_with(".msi") || n.ends_with(".exe") || n.ends_with(".msixbundle") || n.ends_with(".msix") {
         return "Windows";
     }
-    let linux = n.ends_with(".deb")
-        || n.ends_with(".rpm")
-        || n.ends_with(".appimage")
-        || n.ends_with(".snap")
-        || n.ends_with(".flatpak")
-        || n.contains("linux");
-    if linux {
-        return "Linux";
+    if n.ends_with(".dmg") || n.ends_with(".pkg") {
+        return "macOS";
     }
-    if n.ends_with(".apk") || n.ends_with(".aab") || n.ends_with(".apks") || n.contains("android") {
-        return "Android";
+    let rpm_ok = n.ends_with(".rpm") && !n.ends_with(".src.rpm") && !n.ends_with(".nosrc.rpm");
+    if n.ends_with(".deb")
+        || n.ends_with(".appimage")
+        || n.ends_with(".pkg.tar.zst")
+        || rpm_ok
+        || n.ends_with(".snap")
+        || n.ends_with(".flatpakref")
+    {
+        return "Linux";
     }
     "其他"
 }
@@ -2123,49 +2598,7 @@ pub fn is_aux_asset(name: &str) -> bool {
         || n.ends_with(".md5")
 }
 
-/// 从 Release 资产里挑最适合 Android 手机安装的 APK（arm64 优先 > 通用 > 32 位；跳过 .aab 与校验文件），返回下标
-pub fn pick_android_asset(assets: &[Asset]) -> Option<usize> {
-    let mut best: Option<(i32, usize)> = None;
-    for (i, a) in assets.iter().enumerate() {
-        let n = a.name.to_lowercase();
-        if is_aux_asset(&n) {
-            continue;
-        }
-        // .aab 不能直接安装，.apks 是分包集合，都跳过
-        if n.ends_with(".aab") || n.ends_with(".apks") || n.ends_with(".obb") {
-            continue;
-        }
-        if !n.ends_with(".apk") {
-            continue;
-        }
-        let mut score = 10i32;
-        if n.contains("arm64") || n.contains("aarch64") || n.contains("arm64-v8a") || n.contains("v8a") {
-            score += 8;
-        } else if n.contains("universal") || n.contains("allabi") || n.contains("noarch") {
-            score += 5;
-        } else if n.contains("x86_64") || n.contains("x64") {
-            score += 4;
-        } else if n.contains("armeabi") || n.contains("armv7") || n.contains("v7a") || n.contains("arm32") {
-            score += 2;
-        } else if n.contains("x86") {
-            score += 1;
-        }
-        if n.contains("release") || n.contains("signed") {
-            score += 2;
-        }
-        if n.contains("debug") || n.contains("symbol") || n.contains("beta") {
-            score -= 2;
-        }
-        match best {
-            Some((bs, _)) if bs >= score => {}
-            _ => best = Some((score, i)),
-        }
-    }
-    best.map(|b| b.1)
-}
-
-/// 某个平台内推荐的资产下标：Windows 用全局 pick_asset，Android 用 pick_android_asset；
-/// 其他平台取第一个有效资产
+/// 某个平台内推荐的资产下标：Windows / Android 走完整排序，macOS / Linux 按扩展名、架构、版本通道、形态、大小排序
 pub fn recommend_in(assets: &[Asset], platform: &str) -> Option<usize> {
     if platform == "Windows" {
         return pick_asset(assets);
@@ -2173,9 +2606,25 @@ pub fn recommend_in(assets: &[Asset], platform: &str) -> Option<usize> {
     if platform == "Android" {
         return pick_android_asset(assets);
     }
-    assets
+    let priority: Vec<&str> = match platform {
+        "macOS" => vec![".dmg", ".pkg"],
+        "Linux" => vec![".appimage", ".deb", ".rpm", ".pkg.tar.zst", ".snap", ".flatpakref"],
+        _ => {
+            return assets
+                .iter()
+                .position(|a| !is_aux_asset(&a.name) && asset_platform(&a.name) == platform);
+        }
+    };
+    let mut idxs: Vec<usize> = assets
         .iter()
-        .position(|a| !is_aux_asset(&a.name) && asset_platform(&a.name) == platform)
+        .enumerate()
+        .filter(|(_, a)| !is_aux_asset(&a.name) && asset_platform(&a.name) == platform)
+        .map(|(i, _)| i)
+        .collect();
+    let device = SystemArch::X86_64;
+    let ext = |n: &str| ext_rank_by(n, &priority);
+    idxs.sort_by(|&i, &j| generic_cmp(&assets[i], &assets[j], &ext, device));
+    idxs.first().copied()
 }
 
 pub fn fmt_stars(n: u64) -> String {
@@ -2199,6 +2648,16 @@ mod tests {
         assert!(zh_readme_rank("README.zh-CN.md").unwrap() < zh_readme_rank("README_zh.md").unwrap());
         assert!(zh_readme_rank("README.md").is_none());
         assert!(zh_readme_rank("README.en.md").is_none());
+        // 子目录中文 README（如 i18n/README.zh-CN.md、docs/zh-CN/README.md）同样能被识别，且根目录优先
+        let root = zh_readme_path_rank("README.zh-CN.md").expect("root zh readme");
+        let i18n = zh_readme_path_rank("i18n/README.zh-CN.md").expect("i18n zh readme");
+        let docs = zh_readme_path_rank("docs/zh-CN/README.md").expect("docs zh dir readme");
+        assert_eq!(root, (0, 0));
+        assert_eq!(i18n, (0, 1));
+        assert!(root.0 < i18n.0 || (root.0 == i18n.0 && root.1 < i18n.1));
+        assert!(i18n.0 < docs.0);
+        assert!(zh_readme_path_rank("README.md").is_none());
+        assert!(zh_readme_path_rank("examples/demo/README.zh-CN.md").is_some());
         assert!(mostly_cjk("Komi 商店\n这是一个跨平台应用商店，用于发现和安装开源软件。"));
         assert!(!mostly_cjk("Komi Store - A cross-platform app store with 支持"));
     }
@@ -2212,6 +2671,9 @@ mod tests {
         println!("lobehub zh readme head: {}", &txt.chars().take(80).collect::<String>());
         let en = fetch_readme(&ag, "komi-store/komi-store", "").expect("komi-store readme");
         println!("komi-store mostly_cjk={}", mostly_cjk(&en));
+        // 中文 README 位于子目录 i18n/README.zh-CN.md（根目录只有英文 README.md）
+        let pony = fetch_readme(&ag, "DietrichGebert/ponytail", "").expect("ponytail readme");
+        assert!(mostly_cjk(&pony), "expected Chinese i18n README for DietrichGebert/ponytail, head={}", &pony.chars().take(120).collect::<String>());
     }
 
     /// 关键词搜索的兜底查询串与原版 `buildGithubSearchQuery` 一致：不加引号、包含 fork、不叠星标 / topic 门槛
@@ -2396,5 +2858,87 @@ mod tests {
             .expect("第 2 页应返回结果");
         assert!(!page2.is_empty());
         assert!(page2.iter().all(|r| !repos.iter().any(|x| x.full_name == r.full_name)));
+    }
+
+    fn asset(name: &str) -> Asset {
+        Asset { name: name.into(), url: format!("https://example.com/{}", name), size: 1 }
+    }
+
+    #[test]
+    fn platform_and_recommend_pick_accurate_package() {
+        // universal APK 不能被当作 macOS，否则 Android 页签推荐不到它；压缩包不参与平台安装包分类
+        assert_eq!(asset_platform("App-1.2-universal.apk"), "Android");
+        assert_eq!(asset_platform("App-1.2-arm64-v8a.apk"), "Android");
+        assert_eq!(asset_platform("App-1.2-macos-universal.zip"), "其他");
+        assert_eq!(asset_platform("App-1.2-universal.dmg"), "macOS");
+        // Alpine Linux 的 .apk 不是 Android 包
+        assert_eq!(asset_platform("task_3.51.1_linux_arm64.apk"), "Linux");
+        // Windows：Setup 安装向导 exe 优先于 MSI / 便携版
+        let ws = vec![
+            asset("App-1.2-x64.msi"),
+            asset("App-1.2-win-x64-portable.zip"),
+            asset("App-Setup-1.2.exe"),
+            asset("App-1.2-arm64.exe"),
+        ];
+        assert_eq!(ws[pick_asset(&ws).unwrap()].name, "App-Setup-1.2.exe");
+        // Android：arm64 精确匹配优先于通用包与 x86_64
+        let apps = vec![
+            asset("App-arm64-v8a.apk"),
+            asset("App-universal.apk"),
+            asset("App-x86_64.apk"),
+        ];
+        assert_eq!(apps[pick_android_asset(&apps).unwrap()].name, "App-arm64-v8a.apk");
+        assert_eq!(recommend_in(&apps, "Android"), Some(0));
+    }
+
+    #[test]
+    fn arch_flavor_variant_size_follow_original_komi_store() {
+        // 稳定版优先于 debug / nightly / beta
+        let flavors = vec![
+            asset("app-aarch64-debug.apk"),
+            asset("app-aarch64-nightly.apk"),
+            asset("app-aarch64-beta.apk"),
+            asset("app-aarch64.apk"),
+        ];
+        assert_eq!(flavors[pick_android_asset(&flavors).unwrap()].name, "app-aarch64.apk");
+        // 精确 ABI 优先于更大的 universal，通用包优先于 32 位回退；64 位设备可回退同族 32 位但不选其它架构
+        let abis = vec!["arm64-v8a".to_string(), "armeabi-v7a".to_string()];
+        let exact = vec![
+            Asset { name: "rustdesk-1.4.0-aarch64.apk".into(), url: String::new(), size: 30_000_000 },
+            Asset { name: "rustdesk-1.4.0-universal.apk".into(), url: String::new(), size: 90_000_000 },
+            Asset { name: "rustdesk-1.4.0-armv7.apk".into(), url: String::new(), size: 28_000_000 },
+            Asset { name: "rustdesk-1.4.0-x86_64.apk".into(), url: String::new(), size: 32_000_000 },
+        ];
+        assert_eq!(exact[pick_android_asset_for_abis(&exact, &abis).unwrap()].name, "rustdesk-1.4.0-aarch64.apk");
+        let fallback = vec![asset("app-armeabi-v7a.apk"), asset("app-x86_64.apk")];
+        assert_eq!(fallback[pick_android_asset_for_abis(&fallback, &abis).unwrap()].name, "app-armeabi-v7a.apk");
+        // 手机形态优先 mobile，其次未标注，TV / Wear 最后
+        let form = vec![
+            asset("webhtv-1.0-leanback-arm64-v8a.apk"),
+            asset("webhtv-1.0-mobile-arm64-v8a.apk"),
+            asset("ani-6.2.0-arm64-v8a.apk"),
+        ];
+        assert_eq!(form[pick_android_asset_for_abis(&form, &["arm64-v8a".to_string()]).unwrap()].name, "webhtv-1.0-mobile-arm64-v8a.apk");
+        assert_eq!(device_variant_rank("automobile-arm64-v8a.apk"), 1);
+        assert_eq!(device_variant_rank("app_AndroidTV_arm64.apk"), 0);
+        // Brave 连写 ABI（无分隔符）与 bravearm64Universal 特判
+        let brave = vec![
+            asset("BraveMonox64.apk"),
+            asset("BraveMonoarm64.apk"),
+            asset("BraveMonox86.apk"),
+            asset("BraveMonoarm.apk"),
+            asset("Bravearm64Universal.apk"),
+        ];
+        assert_eq!(brave[pick_android_asset_for_abis(&brave, &["arm64-v8a".to_string()]).unwrap()].name, "Bravearm64Universal.apk");
+        assert_eq!(brave[pick_android_asset_for_abis(&brave, &["x86_64".to_string()]).unwrap()].name, "BraveMonox64.apk");
+        // 同档位按文件大小选择
+        let same = vec![
+            Asset { name: "app-universal-a.apk".into(), url: String::new(), size: 10 },
+            Asset { name: "app-universal-b.apk".into(), url: String::new(), size: 20 },
+        ];
+        assert_eq!(same[pick_android_asset_for_abis(&same, &["arm64-v8a".to_string()]).unwrap()].name, "app-universal-b.apk");
+        // Alpine .apk 不参与 Android 推荐安装
+        let alpine = vec![asset("task_3.51.1_linux_arm64.apk")];
+        assert_eq!(pick_android_asset_for_abis(&alpine, &["arm64-v8a".to_string()]), None);
     }
 }

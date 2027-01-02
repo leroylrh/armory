@@ -46,6 +46,7 @@ pub use sys::{
     has_notification_permission, ime_bottom_px, install_apk, is_ignoring_battery_optimizations, list_installed_apps_json,
     notification_permission_applicable, notify_download, open_app, open_app_info, open_downloads_dir, open_file_uri, open_url,
     pick_files_open, pick_files_running, pick_files_take, publish_preview_uri, publish_to_downloads,
+    published_file_exists,
     publish_to_downloads_uri, request_all_files_permission, request_ignore_battery_optimizations, request_install_permission,
     request_notification_permission, set_light_status_bar, system_font_scale, system_insets_px, system_is_dark,
     take_back_pressed, uninstall_app, wakelock_acquire, wakelock_release, web_login_close, web_login_cookies,
